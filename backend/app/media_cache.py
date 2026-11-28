@@ -22,6 +22,7 @@ from PIL import Image, ImageOps
 from . import db as storage
 from .cache_status import Cleanup, Evictions, count_activity, record
 from .security import download_url
+from .download_accounts import recovery_accounts
 
 FOLDERS = {'image': 'images', 'original': 'originals'}
 PRIVATE_FIELDS = {'image_used', 'original_used', 'image_evicted', 'original_evicted', 'cache_retry_at', 'original_failures', 'original_lost'}
@@ -213,6 +214,7 @@ def install_original(row, source, before, reserve=None):
         publish(row, 'original', before, temporary=temporary)
 
 
+@recovery_accounts()
 def recover_original(row, before, reserve=None, round_task=None):
     from .worker import download_media
     with storage.connect() as db:

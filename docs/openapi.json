@@ -5,6 +5,312 @@
     "version": "1.0.0"
   },
   "paths": {
+    "/api/v1/admin/accounts": {
+      "get": {
+        "summary": "List Accounts",
+        "operationId": "list_accounts_api_v1_admin_accounts_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DownloadAccount"
+                  },
+                  "type": "array",
+                  "title": "Response List Accounts Api V1 Admin Accounts Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create Account",
+        "operationId": "create_account_api_v1_admin_accounts_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_create_account_api_v1_admin_accounts_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/accounts/{identifier}": {
+      "put": {
+        "summary": "Update Account",
+        "operationId": "update_account_api_v1_admin_accounts__identifier__put",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_update_account_api_v1_admin_accounts__identifier__put"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/proxies": {
+      "get": {
+        "summary": "List Proxies",
+        "operationId": "list_proxies_api_v1_admin_proxies_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Proxy"
+                  },
+                  "type": "array",
+                  "title": "Response List Proxies Api V1 Admin Proxies Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create Proxy",
+        "operationId": "create_proxy_api_v1_admin_proxies_post",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_create_proxy_api_v1_admin_proxies_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/proxies/{identifier}": {
+      "put": {
+        "summary": "Update Proxy",
+        "operationId": "update_proxy_api_v1_admin_proxies__identifier__put",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_update_proxy_api_v1_admin_proxies__identifier__put"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/credentials/{kind}/{identifier}": {
+      "delete": {
+        "summary": "Delete Credential",
+        "operationId": "delete_credential_api_v1_admin_credentials__kind___identifier__delete",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "accounts",
+                "proxies"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/credentials/{kind}/{identifier}/test": {
+      "post": {
+        "summary": "Test Credential",
+        "operationId": "test_credential_api_v1_admin_credentials__kind___identifier__test_post",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "accounts",
+                "proxies"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/login": {
       "post": {
         "summary": "Login",
@@ -4059,7 +4365,8 @@
                   "rematch",
                   "restore",
                   "monitor",
-                  "avatar"
+                  "avatar",
+                  "credential_test"
                 ],
                 "type": "string"
               },
@@ -6565,6 +6872,85 @@
         ],
         "title": "Body_cookie_upload_api_v1_admin_cookies__platform__post"
       },
+      "Body_create_account_api_v1_admin_accounts_post": {
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "x",
+              "instagram"
+            ],
+            "title": "Platform"
+          },
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "proxy_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proxy Id"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "type": "string",
+                "contentMediaType": "application/octet-stream"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "platform",
+          "alias"
+        ],
+        "title": "Body_create_account_api_v1_admin_accounts_post"
+      },
+      "Body_create_proxy_api_v1_admin_proxies_post": {
+        "properties": {
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alias",
+          "url"
+        ],
+        "title": "Body_create_proxy_api_v1_admin_proxies_post"
+      },
       "Body_import_review_api_v1_admin_review_packages_imports_post": {
         "properties": {
           "file": {
@@ -6592,6 +6978,91 @@
           "file"
         ],
         "title": "Body_reference_upload_api_v1_admin_reference_upload_post"
+      },
+      "Body_update_account_api_v1_admin_accounts__identifier__put": {
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "x",
+              "instagram"
+            ],
+            "title": "Platform"
+          },
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "proxy_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proxy Id"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "type": "string",
+                "contentMediaType": "application/octet-stream"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "platform",
+          "alias"
+        ],
+        "title": "Body_update_account_api_v1_admin_accounts__identifier__put"
+      },
+      "Body_update_proxy_api_v1_admin_proxies__identifier__put": {
+        "properties": {
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alias"
+        ],
+        "title": "Body_update_proxy_api_v1_admin_proxies__identifier__put"
       },
       "BoxInput": {
         "properties": {
@@ -7247,6 +7718,94 @@
           "failures"
         ],
         "title": "Decisions"
+      },
+      "DownloadAccount": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "tested_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tested At"
+          },
+          "test_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Status"
+          },
+          "test_result": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TestResult"
+            },
+            "type": "object",
+            "title": "Test Result"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "x",
+              "instagram"
+            ],
+            "title": "Platform"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "proxy_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proxy Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "alias",
+          "hint",
+          "tested_at",
+          "test_status",
+          "test_result",
+          "platform",
+          "enabled",
+          "proxy_id"
+        ],
+        "title": "DownloadAccount"
       },
       "DuplicateInput": {
         "properties": {
@@ -9920,6 +10479,73 @@
         ],
         "title": "Proposal"
       },
+      "Proxy": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "alias": {
+            "type": "string",
+            "title": "Alias"
+          },
+          "hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "tested_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tested At"
+          },
+          "test_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Status"
+          },
+          "test_result": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/TestResult"
+            },
+            "type": "object",
+            "title": "Test Result"
+          },
+          "references_count": {
+            "type": "integer",
+            "title": "References Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "alias",
+          "hint",
+          "tested_at",
+          "test_status",
+          "test_result",
+          "references_count"
+        ],
+        "title": "Proxy"
+      },
       "PublicFace": {
         "properties": {
           "id": {
@@ -11847,6 +12473,24 @@
           "task_id"
         ],
         "title": "TaskResult"
+      },
+      "TestResult": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "milliseconds": {
+            "type": "integer",
+            "title": "Milliseconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "message",
+          "milliseconds"
+        ],
+        "title": "TestResult"
       },
       "Upload": {
         "properties": {

@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-def install(platform, report_path=None):
+def install(platform, report_path=None, *, explicit_proxy=None):
     import requests
     import urllib3.util.connection
     from requests.utils import prepend_scheme_if_needed, resolve_proxies, select_proxy
@@ -51,7 +51,9 @@ def install(platform, report_path=None):
             for key in list(request.headers):
                 if key.lower() not in ('user-agent', 'accept', 'accept-encoding', 'range'):
                     del request.headers[key]
-        if 'proxies' not in kwargs:
+        if explicit_proxy:
+            kwargs['proxies'] = {'https': explicit_proxy}
+        elif 'proxies' not in kwargs:
             kwargs['proxies'] = resolve_proxies(request, session.proxies, session.trust_env)
         proxy = select_proxy(request.url, kwargs['proxies'])
         endpoint = None
@@ -99,4 +101,17 @@ def install(platform, report_path=None):
 
     requests.Session.send = send
     urllib3.util.connection.create_connection = connect
+    import socks
+    create_socks_connection = socks.create_connection
+
+    def socks_connection(destination, **options):
+        if options.get('proxy_type') == socks.SOCKS5 and not options.get('proxy_rdns', True):
+            host, port = destination
+            records = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            if not records or any(not ipaddress.ip_address(record[4][0]).is_global for record in records):
+                deny('DNS 解析缺少安全的公网地址', host)
+            destination = (records[0][4][0], port)
+        return create_socks_connection(destination, **options)
+
+    socks.create_connection = socks_connection
     return state

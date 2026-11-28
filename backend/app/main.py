@@ -34,7 +34,8 @@ from . import announcements, game_admin, game_boards, game_rooms, list_queries, 
 from .review_format import fits
 from .group_index import GAME_THRESHOLD, REVIEW_FLAGS, REVIEW_GAME_SCORE
 from .db import DATA, IMPORT, connect, init, settings, schedule_rematch, cleanup_deleted_files, startup_phase
-from .security import download_url, cookie_bytes, save_cookie
+from .security import download_url, cookie_bytes
+from . import account_management, download_accounts
 from .feed_scope import ImportScope, effective_scope
 from .importer import validate_url, safe_directory
 from .vision import MODEL_VERSION, Vision, candidates, models_ready, validate_embedding
@@ -123,6 +124,19 @@ def admin(request: Request):
         and request.headers.get("x-gallery-request") != "1"
     ):
         fail("缺少请求校验", 403)
+
+
+app.include_router(account_management.routes(admin))
+
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, error: RequestValidationError):
+    if request.url.path.startswith(('/api/v1/admin/accounts', '/api/v1/admin/proxies', '/api/v1/admin/credentials', '/api/v1/admin/cookies')):
+        return JSONResponse({'detail': '账号或代理字段格式无效'}, status_code=422)
+    return await request_validation_exception_handler(request, error)
 
 
 class SecurityHeaders:
@@ -2203,7 +2217,7 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
 def tasks(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    kind: list[Literal["download", "import", "detect", "rematch", "restore", "monitor", "avatar"]] = Query(default=[]),
+    kind: list[Literal["download", "import", "detect", "rematch", "restore", "monitor", "avatar", "credential_test"]] = Query(default=[]),
     status: list[Literal["queued", "running", "done", "failed", "cancelled"]] = Query(default=[]),
     subtype: list[Subtype] = Query(default=[]),
     tier: list[Tier] = Query(default=[]),
@@ -2259,12 +2273,17 @@ def task_action(
             )
         elif row["status"] in ("failed", "cancelled"):
             if row['subtype'] == 'cache_restore':
-                return {'ok': True, 'task_id': queue_original_restore(db)['id']}
+                active = cache_status.latest_restore(db)
+                new_id = queue_original_restore(db)['id']
+                if not active or active['id'] != new_id:
+                    download_accounts.retry_bindings(db, task_id, new_id)
+                return {'ok': True, 'task_id': new_id}
             if row['kind'] == 'avatar' and db.execute("SELECT 1 FROM tasks WHERE kind='avatar' AND payload=? AND status IN ('queued','running')", (row['payload'],)).fetchone():
                 fail('已有头像更新任务', 409)
             if row["kind"] == "monitor":
                 from .monitors import enqueue
                 tid = enqueue(db, json.loads(row["payload"])["monitor_id"], retry=row)
+                download_accounts.retry_bindings(db, task_id, tid)
                 return {"ok": True, "task_id": tid}
             if row["kind"] in ("detect", "rematch"):
                 require_active(db, row["image_id"])
@@ -2278,6 +2297,7 @@ def task_action(
                 ).fetchone()
             ):
                 fail("该图片已有同类活动任务", 409)
+            download_accounts.retry_bindings(db, task_id, task_id)
             db.execute(
                 f"UPDATE tasks SET status='queued',started_at=NULL,round_started_at=NULL,runtime_seconds=NULL,finished_at=NULL,stage='等待重试',error=NULL,cancel_requested=0,stalled_rounds=0,done=CASE WHEN kind='download' THEN done ELSE 0 END,total=0,speed=0,queue_rank_at={NEXT_RANK} WHERE id=?",
                 (task_id,),
@@ -2298,13 +2318,15 @@ def cookie_upload(
         cookie_bytes(content, platform)
     except ValueError as error:
         fail(str(error))
-    save_cookie(DATA / "cookies" / f"{platform}.txt", content)
+    with connect(True) as db:
+        download_accounts.legacy(db, platform, content)
     return {"ok": True}
 
 
 @app.delete("/api/v1/admin/cookies/{platform}")
 def cookie_delete(platform: Literal["instagram", "x"], _: None = Depends(admin)):
-    (DATA / "cookies" / f"{platform}.txt").unlink(missing_ok=True)
+    with connect(True) as db:
+        db.execute('DELETE FROM download_accounts WHERE platform=? AND legacy=1', (platform,))
     return {"ok": True}
 
 
@@ -2342,9 +2364,8 @@ def restore_cache_originals(_: None = Depends(admin)):
 def get_settings(_: None = Depends(admin)):
     with connect() as db:
         result = settings(db)
-    result["cookies"] = {
-        p: (DATA / "cookies" / f"{p}.txt").exists() for p in ("instagram", "x")
-    }
+        result['cookies'] = {platform: bool(db.execute('SELECT 1 FROM download_accounts WHERE platform=? AND legacy=1',
+                                                     (platform,)).fetchone()) for platform in download_accounts.PLATFORMS}
     result["models_ready"] = models_ready()
     return result
 

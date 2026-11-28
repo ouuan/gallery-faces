@@ -70,6 +70,14 @@ CREATE TABLE IF NOT EXISTS pending_restore_checks(image_id INTEGER PRIMARY KEY R
 CREATE TABLE IF NOT EXISTS feedback(id INTEGER PRIMARY KEY AUTOINCREMENT, image_id INTEGER NOT NULL REFERENCES images ON DELETE CASCADE, content TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','resolved')), created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')), resolved_at TEXT);
 CREATE INDEX IF NOT EXISTS feedback_image_status ON feedback(image_id,status,id);
 CREATE TABLE IF NOT EXISTS private_config(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS download_proxies(id INTEGER PRIMARY KEY AUTOINCREMENT, alias TEXT NOT NULL, url TEXT NOT NULL, hint TEXT NOT NULL,
+    test_id INTEGER REFERENCES tasks ON DELETE SET NULL, tested_at INTEGER, test_result TEXT);
+CREATE TABLE IF NOT EXISTS download_accounts(id INTEGER PRIMARY KEY AUTOINCREMENT, platform TEXT NOT NULL, alias TEXT NOT NULL, cookies BLOB NOT NULL,
+    proxy_id INTEGER REFERENCES download_proxies, enabled INTEGER NOT NULL DEFAULT 1, legacy INTEGER, hint TEXT,
+    test_id INTEGER REFERENCES tasks ON DELETE SET NULL, tested_at INTEGER, test_result TEXT, UNIQUE(platform,legacy));
+CREATE TABLE IF NOT EXISTS download_bindings(task_id INTEGER REFERENCES tasks ON DELETE CASCADE, platform TEXT NOT NULL, account_id INTEGER,
+    reassign INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(task_id,platform));
+CREATE TABLE IF NOT EXISTS download_rotation(platform TEXT PRIMARY KEY, last_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS media_cache_activity(minute INTEGER NOT NULL, variant TEXT NOT NULL, hits INTEGER NOT NULL, misses INTEGER NOT NULL, recoveries INTEGER NOT NULL, PRIMARY KEY(minute,variant));
 CREATE TRIGGER IF NOT EXISTS expire_media_cache_activity AFTER INSERT ON media_cache_activity BEGIN
     DELETE FROM media_cache_activity WHERE minute <= NEW.minute - 1440;
@@ -307,6 +315,8 @@ def init():
         if db.execute('SELECT version FROM schema_version').fetchone()[0] < 20:
             db.execute('INSERT OR IGNORE INTO dirty_groups SELECT group_id FROM review_groups WHERE repeated_person=1')
             db.execute('UPDATE schema_version SET version=20')
+    from .download_accounts import migrate_cookies
+    migrate_cookies()
     with startup_phase('interrupted restore cleanup scan'), connect(True) as db:
         recover_hidden_files(db)
     with startup_phase('media hash backfill'):

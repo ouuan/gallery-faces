@@ -38,7 +38,7 @@ import People from "./People.vue";
 import Review from "./Review.vue";
 import DuplicateReview from "./DuplicateReview.vue";
 import DateRangeHint from "./DateRangeHint.vue";
-import CookieGuide from "./CookieGuide.vue";
+import AdminAccounts from './AdminAccounts.vue';
 const store = useLibrary();
 const { selected: publishers, accounts: publisherAccounts } = usePublisherSelection();
 const importPlatforms = ref([...feedPlatforms]);
@@ -155,7 +155,7 @@ async function refresh() {
     ]);
   } else if (section.value === "settings") {
     settings.value = await api("/admin/settings");
-  } else if (section.value !== 'announcements') {
+  } else if (!['announcements', 'accounts'].includes(section.value)) {
     await store.load();
   }
 }
@@ -231,23 +231,6 @@ async function saveSettings() {
     savingSettings.value = false;
   }
 }
-async function cookie(platform: string, event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0];
-  if (!file) return;
-  const body = new FormData();
-  body.append("file", file);
-  try {
-    await api("/admin/cookies/" + platform, { method: "POST", body });
-    settings.value = await api("/admin/settings");
-    message.success("Cookies 已替换");
-  } catch (e) {
-    message.error((e as Error).message);
-  }
-}
-async function deleteCookie(platform: string) {
-  await api("/admin/cookies/" + platform, { method: "DELETE" });
-  settings.value = await api("/admin/settings");
-}
 watch(section, () => {
   taskRequest++;
   taskRead.cancel();
@@ -312,6 +295,7 @@ onUnmounted(() => {
     <section class="admin-content">
       <h1>{{ sectionTitle }}</h1>
       <Monitors v-if="section === 'monitors'" />
+      <AdminAccounts v-else-if="section === 'accounts'" />
       <AdminGameMatches v-else-if="section === 'game-matches'" />
       <AdminAnnouncements v-else-if="section === 'announcements'" />
       <Publishers v-else-if="section === 'publishers'" />
@@ -509,32 +493,6 @@ onUnmounted(() => {
           >
         </form>
         <MediaCacheStatus />
-        <div class="cookie-heading">
-          <h2>平台 Cookies</h2>
-          <CookieGuide />
-        </div>
-        <p class="muted">
-          仅接受 Netscape cookies 文件。替换后用于后续下载任务
-        </p>
-        <div
-          v-for="platform in ['x', 'instagram']"
-          :key="platform"
-          class="cookie-row"
-        >
-          <h3>{{ platform === "x" ? "X / Twitter" : "Instagram" }}</h3>
-          <span>{{
-            settings.cookies[platform] ? "已配置" : "未配置"
-          }}</span><label class="file-label"
-            >上传 / 替换<input
-              type="file"
-              accept=".txt"
-              @change="cookie(platform, $event)" /></label
-          ><n-button
-            :disabled="!settings.cookies[platform]"
-            @click="deleteCookie(platform)"
-            >删除</n-button
-          >
-        </div>
         <h2>识别模型</h2>
         <p>
           {{
@@ -551,12 +509,6 @@ onUnmounted(() => {
 <style scoped>
 .import-dates { display: grid; gap: 8px; margin-block: 16px; }
 .import-dates :is(.inline-form, .field-label, .hint) { margin: 0; }
-.cookie-heading {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 20px;
-}
 .task-filters {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)) auto;

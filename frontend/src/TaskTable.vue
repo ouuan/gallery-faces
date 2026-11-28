@@ -40,6 +40,7 @@ function stage(task: TaskRecord) {
   return parts.join(' · ');
 }
 function progress(task: TaskRecord) {
+  if (task.kind === 'credential_test') return task.status === 'done' ? '可在账号管理查看结果' : '';
   const unit = task.kind === 'rematch' ? '个人脸' : '张';
   if (task.total > 0) return `${task.done} / ${task.total} ${unit}`;
   if (task.done > 0 || task.status === 'done') return `已处理 ${task.done} ${unit}`;

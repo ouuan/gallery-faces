@@ -10,6 +10,7 @@ export const adminSections = [
   { id: 'publishers', label: '未关联发布者', icon: AtSign },
   { id: 'game-matches', label: '游戏对局', icon: Gamepad2 },
   { id: 'announcements', label: '站点通知', icon: Bell },
+  { id: 'accounts', label: '账号管理', icon: AtSign },
   { id: 'settings', label: '设置', icon: Settings },
 ];
 </script>

@@ -5,6 +5,8 @@ import re
 import subprocess
 import sys
 import time
+import tempfile
+from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -53,12 +55,13 @@ def image_bytes(digest):
         return row[0]
 
 
-def fetch(platform, username):
+def fetch(platform, username, directory):
     from gallery_dl import config, extractor
     from PIL import Image, ImageOps
     from .download_transport import install
-    install(platform)
-    cookie = db.DATA / 'cookies' / f'{platform}.txt'
+    proxy_file = directory / 'proxy.txt'
+    install(platform, explicit_proxy=proxy_file.read_text() if proxy_file.exists() else None)
+    cookie = directory / 'cookies.txt'
     if cookie.is_file():
         config.set(('extractor',), 'cookies', str(cookie))
     config.set(('extractor',), 'cookies-update', False)
@@ -95,14 +98,17 @@ def fetch(platform, username):
         return result.getvalue()
 
 
-def refresh(payload):
+def refresh(payload, task_id=None):
     account = payload['platform'], payload['username']
     with db.connect() as conn:
         if not conn.execute('SELECT ' + public_account(), account).fetchone()[0]:
             return
     try:
-        image = subprocess.run([sys.executable, '-m', 'app.publisher_avatars', *account], stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, timeout=45, check=True).stdout
+        from .download_accounts import select_credentials, snapshot
+        with tempfile.TemporaryDirectory(dir=db.DATA / 'downloads', prefix='attempt-avatar-') as temporary:
+            snapshot(Path(temporary), account[0], select_credentials(account[0], task_id))
+            image = subprocess.run([sys.executable, '-m', 'app.publisher_avatars', *account, temporary], stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, timeout=45, check=True).stdout
         if not image:
             raise ValueError('未返回头像')
     except (ValueError, subprocess.SubprocessError):
@@ -118,4 +124,4 @@ def refresh(payload):
 
 
 if __name__ == '__main__':
-    sys.stdout.buffer.write(fetch(*sys.argv[1:]))
+    sys.stdout.buffer.write(fetch(*sys.argv[1:3], Path(sys.argv[3])))

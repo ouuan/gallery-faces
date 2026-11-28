@@ -7,7 +7,7 @@ const title = "Cookie 导出指南";
 </script>
 
 <template>
-  <button class="text-button" aria-haspopup="dialog" @click="show = true">
+  <button type="button" class="text-button" aria-haspopup="dialog" @click="show = true">
     {{ title }}
   </button>
   <n-modal v-model:show="show" preset="card" style="width: min(560px, calc(100vw - 32px)); max-height: 90dvh" closable close-focusable
@@ -79,19 +79,17 @@ const title = "Cookie 导出指南";
             </p>
             <p class="muted">
               仅导出目标平台，不要选择所有网站。文件应为 Netscape 格式的 .txt，
-              不超过 1 MiB；JSON 或复制的 Cookie 请求头无法直接上传。
+              每次最多导入 1 MiB。
             </p>
           </li>
           <li>
-            <h3>上传到对应平台</h3>
+            <h3>在对应平台添加或编辑账号</h3>
             <p>
-              关闭此指南，在 Instagram 或 X / Twitter 一栏点击「上传 / 替换」。
-              两个平台分别导出、分别上传，替换后用于后续下载任务。
+              选择「上传文件」导入 Netscape 文件，或选择「粘贴内容」输入 Cookie 请求头或 JSON 数组。
             </p>
-            <p class="muted">
-              「已配置」仅表示文件已保存。可导入一个图片帖子验证；若登录失效，
-              请在浏览器重新登录并导出，再替换文件、重试失败任务。
-            </p>
+            <pre class="guide-command"><code>Cookie: sessionid=AAA; csrftoken=BBB</code></pre>
+            <pre class="guide-command"><code>[{"domain":".instagram.com","name":"sessionid","value":"AAA"}]</code></pre>
+            <p class="muted">保存后点击「测试账号」验证登录状态</p>
           </li>
         </ol>
         <p class="guide-privacy">

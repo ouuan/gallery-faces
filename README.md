@@ -61,7 +61,7 @@ docker run --rm \
 docker compose start web worker
 ```
 
-卷名随 Compose 项目名变化，执行前用 `docker volume ls` 确认并替换 `gallery-faces_gallery-data`。备份含平台 cookies，请妥善保管。
+卷名随 Compose 项目名变化，执行前用 `docker volume ls` 确认并替换 `gallery-faces_gallery-data`。数据卷与备份含平台 Cookie 和代理认证信息，请妥善保管。
 
 恢复时，将命令中的 `backup.py backup` 改为 `backup.py restore`，并将 `/data` 挂载到一个空数据卷。恢复完成后让 web 和 worker 使用该卷，再启动服务。
 

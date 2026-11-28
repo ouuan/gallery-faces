@@ -4,6 +4,110 @@
  */
 
 export interface paths {
+    "/api/v1/admin/accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Accounts */
+        get: operations["list_accounts_api_v1_admin_accounts_get"];
+        put?: never;
+        /** Create Account */
+        post: operations["create_account_api_v1_admin_accounts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/accounts/{identifier}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Account */
+        put: operations["update_account_api_v1_admin_accounts__identifier__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/proxies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Proxies */
+        get: operations["list_proxies_api_v1_admin_proxies_get"];
+        put?: never;
+        /** Create Proxy */
+        post: operations["create_proxy_api_v1_admin_proxies_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/proxies/{identifier}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Proxy */
+        put: operations["update_proxy_api_v1_admin_proxies__identifier__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/credentials/{kind}/{identifier}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Credential */
+        delete: operations["delete_credential_api_v1_admin_credentials__kind___identifier__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/credentials/{kind}/{identifier}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test Credential */
+        post: operations["test_credential_api_v1_admin_credentials__kind___identifier__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/login": {
         parameters: {
             query?: never;
@@ -2021,6 +2125,34 @@ export interface components {
             /** File */
             file: string;
         };
+        /** Body_create_account_api_v1_admin_accounts_post */
+        Body_create_account_api_v1_admin_accounts_post: {
+            /**
+             * Platform
+             * @enum {string}
+             */
+            platform: "x" | "instagram";
+            /** Alias */
+            alias: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Proxy Id */
+            proxy_id?: number | null;
+            /** File */
+            file?: string | null;
+            /** Text */
+            text?: string | null;
+        };
+        /** Body_create_proxy_api_v1_admin_proxies_post */
+        Body_create_proxy_api_v1_admin_proxies_post: {
+            /** Alias */
+            alias: string;
+            /** Url */
+            url: string;
+        };
         /** Body_import_review_api_v1_admin_review_packages_imports_post */
         Body_import_review_api_v1_admin_review_packages_imports_post: {
             /** File */
@@ -2030,6 +2162,34 @@ export interface components {
         Body_reference_upload_api_v1_admin_reference_upload_post: {
             /** File */
             file: string;
+        };
+        /** Body_update_account_api_v1_admin_accounts__identifier__put */
+        Body_update_account_api_v1_admin_accounts__identifier__put: {
+            /**
+             * Platform
+             * @enum {string}
+             */
+            platform: "x" | "instagram";
+            /** Alias */
+            alias: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Proxy Id */
+            proxy_id?: number | null;
+            /** File */
+            file?: string | null;
+            /** Text */
+            text?: string | null;
+        };
+        /** Body_update_proxy_api_v1_admin_proxies__identifier__put */
+        Body_update_proxy_api_v1_admin_proxies__identifier__put: {
+            /** Alias */
+            alias: string;
+            /** Url */
+            url?: string | null;
         };
         /** BoxInput */
         BoxInput: {
@@ -2241,6 +2401,32 @@ export interface components {
             applied: number[];
             /** Failures */
             failures: components["schemas"]["Failure"][];
+        };
+        /** DownloadAccount */
+        DownloadAccount: {
+            /** Id */
+            id: number;
+            /** Alias */
+            alias: string;
+            /** Hint */
+            hint: string | null;
+            /** Tested At */
+            tested_at: number | null;
+            /** Test Status */
+            test_status: string | null;
+            /** Test Result */
+            test_result: {
+                [key: string]: components["schemas"]["TestResult"];
+            };
+            /**
+             * Platform
+             * @enum {string}
+             */
+            platform: "x" | "instagram";
+            /** Enabled */
+            enabled: boolean;
+            /** Proxy Id */
+            proxy_id: number | null;
         };
         /** DuplicateInput */
         DuplicateInput: {
@@ -3248,6 +3434,25 @@ export interface components {
             /** Content */
             content: string;
         };
+        /** Proxy */
+        Proxy: {
+            /** Id */
+            id: number;
+            /** Alias */
+            alias: string;
+            /** Hint */
+            hint: string | null;
+            /** Tested At */
+            tested_at: number | null;
+            /** Test Status */
+            test_status: string | null;
+            /** Test Result */
+            test_result: {
+                [key: string]: components["schemas"]["TestResult"];
+            };
+            /** References Count */
+            references_count: number;
+        };
         /** PublicFace */
         PublicFace: {
             /** Id */
@@ -3950,6 +4155,13 @@ export interface components {
             /** Task Id */
             task_id: number;
         };
+        /** TestResult */
+        TestResult: {
+            /** Message */
+            message: string;
+            /** Milliseconds */
+            milliseconds: number;
+        };
         /** Upload */
         Upload: {
             /** Nickname */
@@ -4025,6 +4237,246 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_accounts_api_v1_admin_accounts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadAccount"][];
+                };
+            };
+        };
+    };
+    create_account_api_v1_admin_accounts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_create_account_api_v1_admin_accounts_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_account_api_v1_admin_accounts__identifier__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_update_account_api_v1_admin_accounts__identifier__put"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_proxies_api_v1_admin_proxies_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Proxy"][];
+                };
+            };
+        };
+    };
+    create_proxy_api_v1_admin_proxies_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": components["schemas"]["Body_create_proxy_api_v1_admin_proxies_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_proxy_api_v1_admin_proxies__identifier__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-www-form-urlencoded": components["schemas"]["Body_update_proxy_api_v1_admin_proxies__identifier__put"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_credential_api_v1_admin_credentials__kind___identifier__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: "accounts" | "proxies";
+                identifier: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_credential_api_v1_admin_credentials__kind___identifier__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: "accounts" | "proxies";
+                identifier: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     login_api_v1_login_post: {
         parameters: {
             query?: never;
@@ -6553,7 +7005,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
-                kind?: ("download" | "import" | "detect" | "rematch" | "restore" | "monitor" | "avatar")[];
+                kind?: ("download" | "import" | "detect" | "rematch" | "restore" | "monitor" | "avatar" | "credential_test")[];
                 status?: ("queued" | "running" | "done" | "failed" | "cancelled")[];
                 subtype?: ("post" | "account" | "list" | "monitor_scheduled" | "monitor_now" | "monitor_initial" | "monitor_backfill" | "monitor" | "auto" | "highres" | "unknown" | "all_faces" | "import" | "restore" | "avatar" | "trash_restore" | "cache_restore")[];
                 tier?: ("avatar" | "single" | "scheduled" | "bulk" | "maintenance")[];

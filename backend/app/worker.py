@@ -9,7 +9,8 @@ import json
 import subprocess
 import sys
 import tempfile
-from .security import download_url, cookie_bytes, save_cookie
+from .security import download_url
+from . import download_accounts
 import time
 from pathlib import Path
 from .db import DATA, connect, init, settings, unknown_sql, cleanup_deleted_files, ACTIVE_REFERENCE
@@ -244,11 +245,10 @@ def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
         command.insert(3, '--write-metadata')
     from .downloader import date_options
     command += date_options(payload.get("start"), payload.get("end"))
-    cookie = DATA / "cookies" / f"{platform}.txt"
-    if cookie.exists():
-        snapshot = attempt / "cookies.txt"
-        save_cookie(snapshot, cookie_bytes(cookie.read_bytes(), platform))
-        command += ["--cookies", str(snapshot)]
+    credentials = download_accounts.select_credentials(platform, task['id'] if task else None)
+    download_accounts.snapshot(attempt, platform, credentials)
+    if credentials[0]:
+        command += ["--cookies", str(attempt / 'cookies.txt')]
     command += [payload["url"]]
     policy_report = attempt / "policy-error.txt"
     # Never capture downloader output: it can contain cookies, signed URLs, or credentials.
@@ -262,6 +262,7 @@ def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
             'GALLERY_FACES_ROUND': f"{task['id']}:{task['rounds']}" if sliced and restore_id is None else '',
             'GALLERY_FACES_MEDIA_DIR': str(directory),
             "GALLERY_FACES_POLICY_REPORT": str(policy_report),
+            'GALLERY_FACES_PROXY_FILE': str(attempt / 'proxy.txt') if credentials[1] else '',
             "GALLERY_FACES_SKIPPED_REPORT": str(attempt / "skipped.jsonl"),
             "GALLERY_FACES_HASHTAGS": json.dumps(payload.get("hashtags", [])),
             "GALLERY_FACES_RESTORE_IMAGE": str(restore_id) if restore_id is not None else "",
@@ -450,7 +451,7 @@ def uses_download_round(task):
     return task['kind'] in DOWNLOAD_KINDS or task.get('subtype') == 'cache_restore'
 
 
-def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor", "avatar")):
+def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor", "avatar", "credential_test")):
     with connect(True) as db:
         placeholders = ",".join("?" for _ in kinds)
         compute = {'detect', 'rematch'}
@@ -562,7 +563,10 @@ def execute(task):
             return True
         elif task['kind'] == 'avatar':
             from .publisher_avatars import refresh
-            refresh(json.loads(task['payload']))
+            refresh(json.loads(task['payload']), task['id'])
+        elif task['kind'] == 'credential_test':
+            from .credential_tests import execute_test
+            execute_test(task)
         else:
             import_task(task)
         with connect(True) as db:
@@ -785,7 +789,7 @@ def run_worker(stop, limits, min_idle):
                 next_schedule = time.monotonic() + 30
             for executor, limit, kinds in (
                 (compute, concurrency, ("detect", "rematch")),
-                (io, 1, ("download", "import", "restore", "monitor", "avatar")),
+                (io, 1, ("download", "import", "restore", "monitor", "avatar", "credential_test")),
             ):
                 finished = {future for future in running[executor] if future.done()}
                 for future in finished:

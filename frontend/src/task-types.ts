@@ -1,4 +1,5 @@
 export const taskKindLabels: Record<string, string> = {
+  credential_test: '账号与代理测试',
   download: '链接下载', import: '目录导入', monitor: '发布者监控', detect: '人脸检测',
   rematch: '人物匹配', restore: '图片恢复', avatar: '发布者头像',
 };
