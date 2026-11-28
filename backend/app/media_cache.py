@@ -226,13 +226,14 @@ def recover_original(row, before, reserve=None, round_task=None):
             continue
     last_error = 'No matching source file'
     for url in urls:
-        with tempfile.TemporaryDirectory(dir=storage.DATA / 'downloads', prefix=f'cache-fetch-{row["id"] % 256}-') as attempt:
+        with tempfile.TemporaryDirectory(dir=storage.DATA / 'downloads', prefix=f'cache-fetch-{row["id"] % 256}-') as temporary:
+            attempt = Path(temporary)
             if reserve is not None:
                 copies = 2 if device(attempt) == device(storage.DATA / 'originals') else 1
                 require_space(attempt, reserve, copies * row['file_size'])
             try:
                 kwargs = {'reserve': reserve} if reserve is not None else {}
-                directory = download_media(round_task, {'url': url}, Path(attempt), restore_id=row['id'], **kwargs)
+                directory = download_media(round_task, {'url': url}, attempt, restore_id=row['id'], **kwargs)
             except ValueError as error:
                 last_error = str(error)
                 continue

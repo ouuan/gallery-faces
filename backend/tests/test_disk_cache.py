@@ -103,6 +103,29 @@ def test_manual_restore_respects_volume_space(client, tmp_path, monkeypatch):
     assert not path.exists() and cache_status.status()['restore']['low_water']
 
 
+def test_manual_restore_remote_original(client, tmp_path, monkeypatch):
+    row, source = photo(tmp_path)
+    content = source.read_bytes()
+    source.unlink()
+    path = evict(row, 'original')
+    reserve = 100
+    available = reserve + len(content)
+    monkeypatch.setattr(cache, 'free_bytes', lambda folder: available)
+
+    def download(task, payload, attempt, restore_id, *, reserve):
+        assert restore_id == row['id']
+        (attempt / 'match.png').write_bytes(content)
+        return attempt
+
+    monkeypatch.setattr(worker, 'download_media', download)
+    with pytest.raises(cache.ReserveReached):
+        cache.recover(row['id'], 'original', reserve=reserve)
+    assert not path.exists()
+    available += len(content)
+    assert cache.recover(row['id'], 'original', reserve=reserve)
+    assert path.read_bytes() == content
+
+
 @pytest.mark.parametrize('platform,url,raw,other', [
     ('twitter', 'https://x.com/alice/status/1', {'tweet_id': '1'}, {'tweet_id': '2'}),
     ('instagram', 'https://www.instagram.com/p/SomePost/', {'post_id': '56', 'shortcode': 'SomePost'}, {'post_id': '56', 'shortcode': 'OtherPost'}),
