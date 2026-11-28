@@ -2246,7 +2246,7 @@ def tasks(
         total = db.execute("SELECT count(*) FROM tasks" + where, params).fetchone()[0]
         page = min(page, max(1, (total + page_size - 1) // page_size))
         items = [
-            dict(r)
+            dict(r, download_accounts=[])
             for r in db.execute(
                 """SELECT *,runtime_seconds + CASE WHEN status='running' THEN
                     max(0,unixepoch()-unixepoch(coalesce(round_started_at,started_at))) ELSE 0 END AS elapsed_seconds,
@@ -2255,6 +2255,14 @@ def tasks(
                 [*params, page_size, (page - 1) * page_size],
             )
         ]
+        if items:
+            by_id = {item['id']: item for item in items}
+            placeholders = ','.join('?' for _ in items)
+            bindings = db.execute(f'''SELECT b.task_id,b.platform,b.account_id,a.alias FROM download_bindings b
+                LEFT JOIN download_accounts a ON a.id=b.account_id
+                WHERE b.task_id IN ({placeholders}) AND b.reassign=0 ORDER BY b.task_id,b.platform''', list(by_id))
+            for task_id, platform, account_id, alias in bindings:
+                by_id[task_id]['download_accounts'].append(dict(platform=platform, id=account_id, alias=alias))
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 

@@ -6,6 +6,7 @@ export const taskStatusLabels: Record<string, string> = {
 };
 export interface TaskRecord {
   id: number; kind: string; subtype: string; tier: string; status: string; stage: string; image_id?: number;
+  download_accounts: { platform: string; id: number | null; alias: string | null }[];
   payload: { platform?: string; username?: string; url?: string; directory?: string; start?: string; end?: string; hashtags?: string[]; scope?: Partial<FeedScope>; mode?: string; refresh_all?: boolean };
   result: { imported?: number; skipped_existing?: number; skipped_trashed?: number; restored?: number; failed?: number; space_skipped?: number; low_water?: boolean };
   done: number; total: number; speed: number; rounds?: number; cancel_requested?: number;
@@ -102,6 +103,7 @@ function duration(seconds: number) {
           <span v-if="task.tier">调度档：{{ tierLabels[task.tier] }}</span>
           <span v-if="task.kind === 'avatar' && task.payload.username">发布者账号：{{ platformLabel(task.payload.platform) }} @{{ task.payload.username }}</span>
           <span v-if="task.payload.url || task.payload.directory">{{ task.payload.url ? '链接' : '目录' }}：{{ task.payload.url || task.payload.directory }}</span>
+          <span v-for="account in task.download_accounts" :key="account.platform">下载账号：{{ platformLabel(account.platform) }} · <template v-if="account.id === null">匿名下载</template><template v-else>{{ account.alias ?? '已删除账号' }} #{{ account.id }}</template></span>
           <span v-if="expandedScope">抓取范围：{{ expandedScope }}</span>
           <span v-if="task.payload.hashtags?.length">标签：{{ formatHashtags(task.payload.hashtags) }}</span>
           <span v-if="task.payload.start || task.payload.end">{{ task.kind === 'import' ? '导入范围' : '下载范围' }}：<template v-if="task.payload.start && !task.payload.end">自 </template><time v-if="task.payload.start" :datetime="task.payload.start">{{ dateLabel(task.payload.start) }}</time><template v-else>截至 </template><template v-if="task.payload.start && task.payload.end"> 至 </template><template v-if="task.payload.end"><time :datetime="task.payload.end">{{ dateLabel(task.payload.end) }}</time>（不含）</template><template v-else> 起</template></span>

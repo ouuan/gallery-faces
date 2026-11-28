@@ -81,6 +81,31 @@ def test_use_per_task_round_robin_and_retry(client):
         select(next(identifier for identifier, value in zip(ids, allocations) if b'first==' in value and identifier != previous))
 
 
+def test_task_details_show_selected_accounts(client):
+    with db.connect(True) as conn:
+        task_id = conn.execute("INSERT INTO tasks(kind) VALUES('download')").lastrowid
+
+    def accounts():
+        items = client.get(ADMIN + '/tasks', params={'kind': 'download'}).json()['items']
+        return next(item['download_accounts'] for item in items if item['id'] == task_id)
+
+    assert accounts() == []
+    account = create(client, 'x', '采集', 'auth_token=secret')
+    download_accounts.select_credentials('x', task_id)
+    download_accounts.select_credentials('instagram', task_id)
+    anonymous = dict(platform='instagram', id=None, alias=None)
+    assert accounts() == [anonymous, dict(platform='x', id=account, alias='采集')]
+    client.delete(ADMIN + f'/credentials/accounts/{account}')
+    assert accounts() == [anonymous, dict(platform='x', id=account, alias=None)]
+    with db.connect(True) as conn:
+        conn.execute("UPDATE tasks SET status='failed' WHERE id=?", (task_id,))
+    assert client.post(ADMIN + f'/tasks/{task_id}/retry').status_code == 200
+    assert accounts() == []
+    replacement = create(client, 'x', '备用', 'auth_token=other')
+    download_accounts.select_credentials('x', task_id)
+    assert accounts() == [dict(platform='x', id=replacement, alias='备用')]
+
+
 def test_legacy_migration_once(client):
     content = b'# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\tauth_token\told\n'
     with db.connect(True) as conn:
