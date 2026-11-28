@@ -202,7 +202,7 @@ def init():
             db.execute("DELETE FROM download_items WHERE task_id IN (SELECT id FROM tasks WHERE kind='monitor' AND status IN ('done','cancelled','failed'))")
             db.execute("DELETE FROM download_cursors WHERE task_id IN (SELECT id FROM tasks WHERE rtrim(json_extract(payload,'$.url'),'/') LIKE '%/media')")
         db.execute('''CREATE TRIGGER IF NOT EXISTS download_terminal AFTER UPDATE OF status ON tasks
-            WHEN NEW.kind IN ('download','monitor') AND NEW.status IN ('done','cancelled','failed') BEGIN
+            WHEN (NEW.kind IN ('download','monitor') OR NEW.subtype='cache_restore') AND NEW.status IN ('done','cancelled','failed') BEGIN
             DELETE FROM download_ready WHERE task_id=NEW.id;
             DELETE FROM download_parts WHERE task_id=NEW.id;
             DELETE FROM download_cursors WHERE task_id=NEW.id;

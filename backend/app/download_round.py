@@ -88,15 +88,17 @@ class DownloadRound:
             raise ValueError('下载轮次已结束')
         return row
 
-    def checkpoint(self, cursor):
+    def checkpoint(self, cursor, *, db=None):
+        if db is None:
+            with storage.connect(True) as db:
+                return self.checkpoint(cursor, db=db)
         if len(self.feeds) > 1 and (cursor or self.feed_index):
             cursor = json.dumps([self.feed_index, cursor])
-        with storage.connect(True) as db:
-            self.owner(db)
-            if cursor:
-                db.execute('INSERT OR REPLACE INTO download_cursors VALUES(?,?)', (self.task_id, cursor))
-            else:
-                db.execute('DELETE FROM download_cursors WHERE task_id=?', (self.task_id,))
+        self.owner(db)
+        if cursor:
+            db.execute('INSERT OR REPLACE INTO download_cursors VALUES(?,?)', (self.task_id, cursor))
+        else:
+            db.execute('DELETE FROM download_cursors WHERE task_id=?', (self.task_id,))
         self.advanced = True
 
     def next_feed(self):

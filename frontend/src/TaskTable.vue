@@ -7,7 +7,7 @@ export const taskStatusLabels: Record<string, string> = {
 export interface TaskRecord {
   id: number; kind: string; subtype: string; tier: string; status: string; stage: string; image_id?: number;
   payload: { platform?: string; username?: string; url?: string; directory?: string; start?: string; end?: string; hashtags?: string[]; scope?: Partial<FeedScope>; mode?: string; refresh_all?: boolean };
-  result: { imported?: number; skipped_existing?: number; skipped_trashed?: number };
+  result: { imported?: number; skipped_existing?: number; skipped_trashed?: number; restored?: number; failed?: number; space_skipped?: number; low_water?: boolean };
   done: number; total: number; speed: number; rounds?: number; cancel_requested?: number;
   created_at?: string; started_at?: string | null; round_started_at?: string | null; finished_at?: string; error?: string;
   elapsed_seconds?: number | null; round_seconds?: number | null;
@@ -46,6 +46,10 @@ function progress(task: TaskRecord) {
   return '';
 }
 function outcome(task: TaskRecord) {
+  if (task.subtype === 'cache_restore') {
+    const { restored = 0, failed = 0, space_skipped = 0, low_water } = task.result;
+    return [`已恢复 ${restored} 张`, ...(failed ? [`失败 ${failed} 张`] : []), ...(space_skipped ? [`空间不足跳过 ${space_skipped} 张`] : []), ...(low_water ? ['已达到低水位'] : [])].join(' · ');
+  }
   const { imported, skipped_existing = 0, skipped_trashed = 0 } = task.result;
   if (imported == null || (!imported && !skipped_existing && !skipped_trashed && task.status !== 'done')) return '';
   return [`新入库 ${imported} 张`, ...(skipped_existing + skipped_trashed ? [`跳过 ${skipped_existing + skipped_trashed} 张`] : [])].join(' · ');

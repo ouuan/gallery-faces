@@ -23,7 +23,7 @@ from .vision import (
     release_idle_memory,
 )
 from .importer import EXTENSIONS, import_file, safe_directory
-from .download_round import KINDS as DOWNLOAD_KINDS, ROUND_SECONDS, EMPTY_RESULT, STALL_LIMIT, RoundProgress, YieldRound, cleanup_ready, item_error_summary
+from .download_round import KINDS as DOWNLOAD_KINDS, ROUND_SECONDS, EMPTY_RESULT, STALL_LIMIT, DownloadRound, RoundProgress, YieldRound, cleanup_ready, item_error_summary
 from .task_queue import COMPUTE, NEXT_RANK, priority
 
 
@@ -212,6 +212,8 @@ def cancelled(task_id):
 
 
 def import_task(task):
+    if task.get('subtype') == 'cache_restore':
+        return restore_originals_round(task)
     if task["kind"] in ("download", "monitor"):
         root = DATA / "downloads"
         root.mkdir(parents=True, exist_ok=True)
@@ -220,8 +222,8 @@ def import_task(task):
     return _import_task(task)
 
 
-def download_media(task, payload, attempt, restore_id=None):
-    sliced = task is not None and task['kind'] in DOWNLOAD_KINDS
+def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
+    sliced = task is not None and uses_download_round(task)
     payload = dict(payload)
     platform, payload["url"] = download_url(payload["url"])
     directory = attempt / "media"
@@ -257,17 +259,24 @@ def download_media(task, payload, attempt, restore_id=None):
             **os.environ,
             "DATA_DIR": str(DATA),
             'GALLERY_FACES_PARENT': str(os.getpid()),
-            'GALLERY_FACES_ROUND': f"{task['id']}:{task['rounds']}" if sliced else '',
+            'GALLERY_FACES_ROUND': f"{task['id']}:{task['rounds']}" if sliced and restore_id is None else '',
             'GALLERY_FACES_MEDIA_DIR': str(directory),
             "GALLERY_FACES_POLICY_REPORT": str(policy_report),
             "GALLERY_FACES_SKIPPED_REPORT": str(attempt / "skipped.jsonl"),
             "GALLERY_FACES_HASHTAGS": json.dumps(payload.get("hashtags", [])),
             "GALLERY_FACES_RESTORE_IMAGE": str(restore_id) if restore_id is not None else "",
-            "GALLERY_FACES_CACHE_POST": payload['url'] if task is None and restore_id is not None else '',
+            "GALLERY_FACES_CACHE_POST": payload['url'] if restore_id is not None and (task is None or sliced) else '',
         },
     ) as process:
         deadline = task['_deadline'] if sliced else time.monotonic() + 120 if task is None else None
         while process.poll() is None:
+            if reserve is not None:
+                from .media_cache import ReserveReached, require_space
+                try:
+                    require_space(attempt, reserve, 0)
+                except (ReserveReached, OSError):
+                    process.kill()
+                    raise
             if (deadline is not None and time.monotonic() >= deadline) or (task is not None and cancelled(task["id"])):
                 if sliced:
                     try:
@@ -437,6 +446,10 @@ def restore_task(task):
             db.execute('DELETE FROM pending_restore_checks WHERE image_id=?', (row['id'],))
 
 
+def uses_download_round(task):
+    return task['kind'] in DOWNLOAD_KINDS or task.get('subtype') == 'cache_restore'
+
+
 def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor", "avatar")):
     with connect(True) as db:
         placeholders = ",".join("?" for _ in kinds)
@@ -463,13 +476,13 @@ def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor"
         if not task:
             return None
         task = dict(task)
-        if task['kind'] in DOWNLOAD_KINDS:
+        if uses_download_round(task):
             task['rounds'] += 1
             task['_deadline'] = time.monotonic() + ROUND_SECONDS
             db.execute("""UPDATE tasks SET status='running',rounds=?,round_started_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),
                 runtime_seconds=CASE WHEN rounds=0 OR stage='等待重试' THEN 0 ELSE runtime_seconds END,
                 started_at=CASE WHEN rounds=0 OR stage='等待重试' THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE started_at END,
-                finished_at=NULL,stage='下载并导入',speed=0,
+                finished_at=NULL,stage=CASE WHEN subtype='cache_restore' THEN '恢复缓存原图' ELSE '下载并导入' END,speed=0,
                 done=CASE WHEN rounds=0 THEN 0 ELSE done END,total=0,
                 result=CASE WHEN rounds=0 OR result='{}' THEN ? ELSE result END WHERE id=?""",
                        (task['rounds'], json.dumps(EMPTY_RESULT), task['id']))
@@ -533,7 +546,7 @@ def execute_download(task):
 
 
 def execute(task):
-    if task['kind'] in DOWNLOAD_KINDS:
+    if uses_download_round(task):
         execute_download(task)
         return True
     try:
@@ -578,6 +591,57 @@ def execute(task):
                     (message, task["image_id"]),
                 )
     return True
+
+
+def restore_originals_round(task):
+    from . import media_cache as cache
+    limits = cache.watermarks()
+    if not limits:
+        raise ValueError('未配置缓存低水位，不能批量恢复原图')
+    low = limits[0]
+    progress = DownloadRound(task['id'], task['rounds'])
+    cursor = int(progress.cursor or 0)
+    while True:
+        if cancelled(task['id']):
+            raise DetectionCancelled()
+        if time.monotonic() >= task['_deadline']:
+            raise YieldRound()
+        if cache.free_bytes(DATA / 'originals') <= low:
+            with connect(True) as db:
+                db.execute("UPDATE tasks SET result=json_set(result,'$.low_water',1) WHERE id=?", (task['id'],))
+            return
+        with connect() as db:
+            rows = db.execute('''SELECT id,original_filename,original_evicted,original_lost FROM images
+                WHERE id>? AND id<=? AND hidden=0 AND original_filename IS NOT NULL ORDER BY id LIMIT 128''',
+                              (cursor, progress.payload['last_id'])).fetchall()
+        if not rows:
+            return
+        for row in rows:
+            path = cache.asset_path(row, 'original')
+            if path is None or (not row['original_evicted'] and not row['original_lost'] and path.is_file()):
+                continue
+            try:
+                restored = cache.recover(row['id'], 'original', reserve=low, round_task=task)
+            except cache.ReserveReached:
+                key = 'space_skipped'
+            except FileNotFoundError:
+                continue
+            except cache.Unavailable:
+                key = 'failed'
+            else:
+                if not restored:
+                    continue
+                key = 'restored'
+            with connect(True) as db:
+                progress.checkpoint(str(row['id']), db=db)
+                field = '$.' + key
+                db.execute('UPDATE tasks SET result=json_set(result,?,coalesce(json_extract(result,?),0)+1),done=done+1 WHERE id=?',
+                           (field, field, task['id']))
+            cursor = row['id']
+            break
+        else:
+            cursor = rows[-1]['id']
+            progress.checkpoint(str(cursor))
 
 
 def main():
@@ -635,7 +699,7 @@ def cleanup_asset_temporaries():
 def recover_tasks():
     with connect(True) as db:
         db.execute("UPDATE tasks SET runtime_seconds=NULL WHERE status='running'")
-        for row in db.execute("SELECT id FROM tasks WHERE kind IN ('download','monitor') AND status='running' AND cancel_requested=0").fetchall():
+        for row in db.execute("SELECT id FROM tasks WHERE (kind IN ('download','monitor') OR subtype='cache_restore') AND status='running' AND cancel_requested=0").fetchall():
             requeue_round(db, row['id'])
         db.execute(
             "UPDATE tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'queued' END,stage=CASE WHEN cancel_requested THEN '已取消' ELSE '等待处理' END,finished_at=CASE WHEN cancel_requested THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE NULL END WHERE status='running'"

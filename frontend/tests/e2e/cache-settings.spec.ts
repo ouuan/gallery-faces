@@ -1,10 +1,16 @@
 import { expect, test } from '@playwright/test';
 
-test('cache monitoring is read-only and refresh preserves settings edits', async ({ page }) => {
+test('cache refresh preserves settings edits and original recovery requires confirmation', async ({ page }) => {
   let refreshed = false;
+  let submissions = 0;
   const gib = 2 ** 30;
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/admin/media-cache/restore-originals')) {
+      expect(route.request().method()).toBe('POST');
+      submissions++;
+      return route.fulfill({ status: 202, json: { id: 27, status: 'queued', restored: 0, failed: 0, space_skipped: 0, low_water: false, error: null } });
+    }
     if (path.endsWith('/session')) return route.fulfill({ json: { admin: true } });
     if (path.endsWith('/site')) return route.fulfill({ json: { site_title: 'Gallery' } });
     if (path.endsWith('/admin/settings')) return route.fulfill({ json: { site_title: 'Gallery', cookies: {}, models_ready: true, threshold: 0.5, margin: 0.1, phash_distance: 4, aspect_tolerance: 0.01, detection_threshold: 0.5, ssim_threshold: 0.98 } });
@@ -39,6 +45,15 @@ test('cache monitoring is read-only and refresh preserves settings edits', async
   await expect(activity.getByRole('cell', { name: '0%', exact: true })).toBeVisible();
   await expect(input).toHaveValue('0.3');
   await expect(panel.getByText('近期使用保护：已关闭（0 小时）')).toBeVisible();
+  const restore = panel.getByRole('button', { name: '尝试恢复所有原图' });
+  await restore.click();
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  expect(submissions).toBe(0);
+  await restore.click();
+  await page.getByRole('button', { name: '确认', exact: true }).click();
+  await expect(panel.getByText(/恢复任务 #27 · 排队中/)).toBeVisible();
+  await expect(restore).toBeDisabled();
+  expect(submissions).toBe(1);
   await panel.getByText('淘汰规则', { exact: true }).click();
   await expect(panel.getByText(/两种图的新帖系数相同/)).toBeVisible();
   await expect(panel.getByText(/成本就从 2 升到 42/)).toBeVisible();

@@ -1272,6 +1272,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/media-cache/restore-originals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore Cache Originals */
+        post: operations["restore_cache_originals_api_v1_admin_media_cache_restore_originals_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/settings": {
         parameters: {
             query?: never;
@@ -2041,6 +2058,7 @@ export interface components {
             activity_24h: components["schemas"]["Activity"][];
             /** Volumes */
             volumes: components["schemas"]["Volume"][];
+            restore: components["schemas"]["OriginalRestore"] | null;
         };
         /** Candidate */
         Candidate: {
@@ -2985,6 +3003,23 @@ export interface components {
             last_error: string | null;
             /** Active Task Id */
             active_task_id: number | null;
+        };
+        /** OriginalRestore */
+        OriginalRestore: {
+            /** Id */
+            id: number;
+            /** Status */
+            status: string;
+            /** Restored */
+            restored: number;
+            /** Failed */
+            failed: number;
+            /** Space Skipped */
+            space_skipped: number;
+            /** Low Water */
+            low_water: boolean;
+            /** Error */
+            error: string | null;
         };
         /** PersonFromFaceInput */
         PersonFromFaceInput: {
@@ -6520,7 +6555,7 @@ export interface operations {
                 page_size?: number;
                 kind?: ("download" | "import" | "detect" | "rematch" | "restore" | "monitor" | "avatar")[];
                 status?: ("queued" | "running" | "done" | "failed" | "cancelled")[];
-                subtype?: ("post" | "account" | "list" | "monitor_scheduled" | "monitor_now" | "monitor_initial" | "monitor_backfill" | "monitor" | "auto" | "highres" | "unknown" | "all_faces" | "import" | "restore" | "avatar")[];
+                subtype?: ("post" | "account" | "list" | "monitor_scheduled" | "monitor_now" | "monitor_initial" | "monitor_backfill" | "monitor" | "auto" | "highres" | "unknown" | "all_faces" | "import" | "restore" | "avatar" | "trash_restore" | "cache_restore")[];
                 tier?: ("avatar" | "single" | "scheduled" | "bulk" | "maintenance")[];
                 has_imported?: boolean | null;
             };
@@ -6664,6 +6699,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CacheStatus"];
+                };
+            };
+        };
+    };
+    restore_cache_originals_api_v1_admin_media_cache_restore_originals_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OriginalRestore"];
                 };
             };
         };

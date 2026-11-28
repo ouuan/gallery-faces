@@ -50,11 +50,32 @@ class Volume(TypedDict):
     last_cleanup: Cleanup | None
 
 
+class OriginalRestore(TypedDict):
+    id: int
+    status: str
+    restored: int
+    failed: int
+    space_skipped: int
+    low_water: bool
+    error: str | None
+
+
 class CacheStatus(TypedDict):
     config: CacheConfig | None
     inventory: list[Inventory]
     activity_24h: list[Activity]
     volumes: list[Volume]
+    restore: OriginalRestore | None
+
+
+def latest_restore(db):
+    task = db.execute("""SELECT id,status,result,error FROM tasks WHERE kind='restore' AND subtype='cache_restore'
+        ORDER BY (status IN ('queued','running')) DESC,id DESC LIMIT 1""").fetchone()
+    if task:
+        result = json.loads(task['result'])
+        return OriginalRestore(id=task['id'], status=task['status'], restored=result.get('restored', 0),
+                               failed=result.get('failed', 0), space_skipped=result.get('space_skipped', 0),
+                               low_water=result.get('low_water', False), error=task['error'])
 
 
 def record(key, value):
@@ -80,6 +101,7 @@ def status() -> CacheStatus:
     volumes = {}
     with storage.connect() as db:
         db.execute('BEGIN')
+        restore = latest_restore(db)
         reports = {key: json.loads(value) for key, value in db.execute("SELECT key,value FROM private_config WHERE key GLOB 'media-cache:*'")}
         minute = int(time.time() // 60)
         for variant, folder in FOLDERS.items():
@@ -112,4 +134,4 @@ def status() -> CacheStatus:
                 remaining = None
             volumes[volume] = Volume(folders=[], free_bytes=remaining, last_cleanup=reports.get(f'media-cache:volume:{volume}'))
         volumes[volume]['folders'].append(folder)
-    return CacheStatus(config=reports.get('media-cache:config'), inventory=inventory, activity_24h=activity, volumes=list(volumes.values()))
+    return CacheStatus(config=reports.get('media-cache:config'), inventory=inventory, activity_24h=activity, volumes=list(volumes.values()), restore=restore)

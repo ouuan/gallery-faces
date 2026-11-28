@@ -3,6 +3,7 @@ export const taskKindLabels: Record<string, string> = {
   rematch: '人物匹配', restore: '图片恢复', avatar: '发布者头像',
 };
 const children: Record<string, Record<string, string>> = {
+  restore: { trash_restore: '回收站恢复', cache_restore: '缓存原图恢复' },
   download: { post: '单帖下载', account: '账号／媒体页下载', list: '列表下载' },
   monitor: { monitor_scheduled: '定时更新', monitor_now: '立即更新', monitor_initial: '首次／恢复更新', monitor_backfill: '历史补齐' },
   detect: { auto: '自动人脸检测', highres: '高分辨率重检' },

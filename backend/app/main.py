@@ -2220,7 +2220,7 @@ def tasks(
                 types.append(clause)
             else:
                 conditions.append(clause)
-            params.extend(values)
+        params.extend('trash_restore' if column == 'subtype' and value == 'restore' else value for value in values)
     if types:
         conditions.insert(0, '(' + ' OR '.join(types) + ')')
     if has_imported is not None:
@@ -2258,6 +2258,8 @@ def task_action(
                 (task_id,),
             )
         elif row["status"] in ("failed", "cancelled"):
+            if row['subtype'] == 'cache_restore':
+                return {'ok': True, 'task_id': queue_original_restore(db)['id']}
             if row['kind'] == 'avatar' and db.execute("SELECT 1 FROM tasks WHERE kind='avatar' AND payload=? AND status IN ('queued','running')", (row['payload'],)).fetchone():
                 fail('已有头像更新任务', 409)
             if row["kind"] == "monitor":
@@ -2309,6 +2311,31 @@ def cookie_delete(platform: Literal["instagram", "x"], _: None = Depends(admin))
 @app.get('/api/v1/admin/media-cache', response_model=cache_status.CacheStatus)
 def get_media_cache(_: None = Depends(admin)):
     return cache_status.status()
+
+
+def queue_original_restore(db):
+    latest = cache_status.latest_restore(db)
+    if latest and latest['status'] in ('queued', 'running'):
+        return latest
+    config = db.execute("SELECT value FROM private_config WHERE key='media-cache:config'").fetchone()
+    low = json.loads(config[0]).get('low_bytes') if config else None
+    if low is None:
+        fail('未配置缓存低水位，不能批量恢复原图', 409)
+    try:
+        remaining = media_cache.free_bytes(DATA / 'originals')
+    except OSError:
+        fail('无法读取原图盘可用空间', 503)
+    if remaining <= low:
+        fail('原图盘可用空间已达到或低于低水位', 409)
+    last_id = db.execute('SELECT coalesce(max(id),0) FROM images').fetchone()[0]
+    db.execute("INSERT INTO tasks(kind,payload,tier) VALUES('restore',?,'maintenance')", (json.dumps({'mode': 'cache_restore', 'last_id': last_id}),))
+    return cache_status.latest_restore(db)
+
+
+@app.post('/api/v1/admin/media-cache/restore-originals', response_model=cache_status.OriginalRestore, status_code=202)
+def restore_cache_originals(_: None = Depends(admin)):
+    with connect(True) as db:
+        return queue_original_restore(db)
 
 
 @app.get("/api/v1/admin/settings")

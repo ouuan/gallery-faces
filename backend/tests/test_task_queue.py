@@ -38,6 +38,19 @@ def test_upgrade_active_manual_updates(client):
             'scheduled', 'scheduled', 'bulk', 'scheduled']
 
 
+def test_restore_subtype_upgrade_preserves_existing_tasks():
+    with sqlite3.connect(':memory:') as conn:
+        conn.execute('''CREATE TABLE tasks(id INTEGER PRIMARY KEY, kind, payload, tier, image_id, rounds,
+            status, queue_rank_at, subtype TEXT GENERATED ALWAYS AS (kind) VIRTUAL)''')
+        conn.execute("CREATE INDEX task_single_redetect ON tasks(id) WHERE subtype='highres'")
+        conn.execute("INSERT INTO tasks(kind,payload,tier) VALUES('restore','{}','single')")
+        task_queue.migrate(conn, {'tier'})
+        conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?)', ('restore', '{"mode":"cache_restore"}'))
+        task_queue.migrate(conn, {'tier'})
+        assert conn.execute('SELECT kind,subtype,tier FROM tasks ORDER BY id').fetchall() == [
+            ('restore', 'trash_restore', 'single'), ('restore', 'cache_restore', 'maintenance')]
+
+
 def test_manual_incremental_update_precedes_backfill(client):
     manual = create(client)
     history = create(client, username='bob')

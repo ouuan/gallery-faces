@@ -47,6 +47,17 @@ class SourceUnavailable(Exception):
     pass
 
 
+class ReserveReached(Exception):
+    pass
+
+
+def require_space(folder, reserve, size):
+    if reserve is not None:
+        remaining = free_bytes(folder)
+        if remaining <= reserve or remaining - size < reserve:
+            raise ReserveReached
+
+
 class StaleRecovery(Exception):
     pass
 
@@ -177,7 +188,7 @@ def publish(row, variant, before, *, temporary=None, digest=None, original_stamp
             count_activity(db, time.time(), variant, recoveries=1)
 
 
-def install_original(row, source, before):
+def install_original(row, source, before, reserve=None):
     with staged_asset(row, 'original') as temporary:
         digest = hashlib.sha256()
         try:
@@ -185,6 +196,8 @@ def install_original(row, source, before):
         except OSError as error:
             raise SourceUnavailable from error
         with stream, temporary.open('wb') as destination:
+            if reserve is not None:
+                require_space(temporary.parent, reserve, os.fstat(stream.fileno()).st_size)
             while True:
                 try:
                     chunk = stream.read(1024 * 1024)
@@ -192,6 +205,7 @@ def install_original(row, source, before):
                     raise SourceUnavailable from error
                 if not chunk:
                     break
+                require_space(temporary.parent, reserve, len(chunk))
                 destination.write(chunk)
                 digest.update(chunk)
         if digest.hexdigest() != row['sha256']:
@@ -199,29 +213,33 @@ def install_original(row, source, before):
         publish(row, 'original', before, temporary=temporary)
 
 
-def recover_original(row, before):
+def recover_original(row, before, reserve=None, round_task=None):
     from .worker import download_media
     with storage.connect() as db:
         sources = list(locations(db, row))
         urls = list(post_urls(db, row))
     for _, source in sources:
         try:
-            install_original(row, source, before)
+            install_original(row, source, before, reserve)
             return
         except SourceUnavailable:
             continue
     last_error = 'No matching source file'
     for url in urls:
         with tempfile.TemporaryDirectory(dir=storage.DATA / 'downloads', prefix=f'cache-fetch-{row["id"] % 256}-') as attempt:
+            if reserve is not None:
+                copies = 2 if device(attempt) == device(storage.DATA / 'originals') else 1
+                require_space(attempt, reserve, copies * row['file_size'])
             try:
-                directory = download_media(None, {'url': url}, Path(attempt), restore_id=row['id'])
+                kwargs = {'reserve': reserve} if reserve is not None else {}
+                directory = download_media(round_task, {'url': url}, Path(attempt), restore_id=row['id'], **kwargs)
             except ValueError as error:
                 last_error = str(error)
                 continue
             for source in directory.rglob('*'):
                 if source.resolve().is_relative_to(directory.resolve()) and matches_original(source, row['sha256']):
                     try:
-                        install_original(row, source, before)
+                        install_original(row, source, before, reserve)
                         return
                     except SourceUnavailable:
                         continue
@@ -251,7 +269,7 @@ def cleanup_fetches():
                     path.unlink(missing_ok=True)
 
 
-def restore_asset(row, variant):
+def restore_asset(row, variant, reserve=None, round_task=None):
     from .importer import encode_display
     target = asset_path(row, variant)
     before = stamp(target)
@@ -259,7 +277,7 @@ def restore_asset(row, variant):
     if before and storage.file_hash(target) == known_hash:
         publish(row, variant, before, digest=known_hash)
         return
-    if row['original_lost'] or row['cache_retry_at'] > time.time():
+    if reserve is None and (row['original_lost'] or row['cache_retry_at'] > time.time()):
         raise Unavailable('Original lost or in backoff', retry_at=row['cache_retry_at'])
     original = asset_path(row, 'original')
     if original is None:
@@ -268,7 +286,7 @@ def restore_asset(row, variant):
     if variant == 'image' and original_stamp and storage.file_hash(original) == row['sha256']:
         publish(row, 'original', original_stamp)
     else:
-        recover_original(row, original_stamp)
+        recover_original(row, original_stamp, reserve, round_task)
         if variant == 'original':
             return
         original_stamp = stamp(original)
@@ -282,19 +300,26 @@ def restore_asset(row, variant):
         publish(latest, 'image', before, temporary=temporary, digest=storage.file_hash(temporary), original_stamp=original_stamp)
 
 
-def recover(identifier, variant):
+def recover(identifier, variant, *, reserve=None, round_task=None):
     with stripe_lock(identifier % 256) as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with storage.connect() as db:
             row = active(db, identifier)
         target = asset_path(row, variant)
-        if target is None or not row[variant + '_evicted']:
+        if reserve is not None:
+            if variant != 'original' or target is None:
+                raise FileNotFoundError(identifier)
+            if not row['original_evicted'] and not row['original_lost'] and target.is_file():
+                return False
+            require_space(target.parent, reserve, row['file_size'])
+        elif target is None or not row[variant + '_evicted']:
             if target and target.is_file():
                 return
             raise FileNotFoundError(identifier)
         try:
             try:
-                restore_asset(row, variant)
+                restore_asset(row, variant, reserve, round_task)
+                return True
             except SourceUnavailable as error:
                 failures = row['original_failures'] + 1
                 lost = failures >= LOST_AFTER

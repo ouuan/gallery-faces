@@ -1,12 +1,37 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { NButton } from "naive-ui";
-import { RefreshCw } from "@lucide/vue";
+import { Download, RefreshCw } from "@lucide/vue";
+import { useConfirm } from './confirm';
+import { taskStatusLabels } from './TaskTable.vue';
 import { api, dateLabel } from "./api";
 import type { components } from "./schema";
 
 const status = ref<components["schemas"]["CacheStatus"] | null>(null);
 const loading = ref(false);
+const submitting = ref(false);
+const confirm = useConfirm();
+const restoreError = ref('');
+const unavailable = computed(() => {
+  const data = status.value;
+  if (data?.restore && ['queued', 'running'].includes(data.restore.status)) return '已有恢复任务';
+  if (data?.config?.low_bytes == null) return '尚未配置低水位';
+  const free = data.volumes.find(volume => volume.folders.includes('originals'))?.free_bytes;
+  if (free == null) return '无法读取原图盘可用空间';
+  if (free <= data.config.low_bytes) return '原图盘已达到低水位';
+  const originals = data.inventory.find(item => item.folder === 'originals');
+  if (originals && !originals.evicted && !originals.lost && !originals.missing && !originals.unknown) return '没有需要恢复的原图';
+  return '';
+});
+
+async function restoreOriginals() {
+  if (!status.value || unavailable.value || submitting.value || !await confirm('尝试从导入副本或来源帖恢复所有缺失原图？已标记丢失的原图也会重试，达到原图盘低水位时停止。')) return;
+  submitting.value = true;
+  restoreError.value = '';
+  try { status.value.restore = await api('/admin/media-cache/restore-originals', { method: 'POST' }); }
+  catch (cause) { restoreError.value = (cause as Error).message; }
+  finally { submitting.value = false; }
+}
 const error = ref("");
 const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
 const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 });
@@ -49,6 +74,14 @@ onMounted(refresh);
         <thead><tr><th scope="col">类型</th><th scope="col">在盘</th><th scope="col">已淘汰</th><th scope="col">已丢失</th><th scope="col">缺失</th><th v-if="status.inventory?.some(item => item.unknown)" scope="col">未核实</th></tr></thead>
         <tbody><tr v-for="item in status.inventory" :key="item.folder"><th scope="row">{{ label(item.folder) }}</th><td>{{ number.format(item.present) }}</td><td>{{ number.format(item.evicted) }}</td><td>{{ item.folder === 'originals' ? number.format(item.lost) : '—' }}</td><td>{{ number.format(item.missing) }}</td><td v-if="status.inventory.some(row => row.unknown)">{{ number.format(item.unknown) }}</td></tr></tbody>
       </table>
+      <div class="restore-action">
+        <n-button size="small" :loading="submitting" :disabled="!!unavailable || loading || submitting" @click="restoreOriginals">
+          <template #icon><Download :size="15" /></template>尝试恢复所有原图
+        </n-button>
+        <span v-if="unavailable" class="hint">{{ unavailable }}</span>
+      </div>
+      <p v-if="restoreError" role="alert">{{ restoreError }}</p>
+      <p v-if="status.restore" class="hint" role="status">恢复任务 #{{ status.restore.id }} · {{ taskStatusLabels[status.restore.status] }} · 已恢复 {{ status.restore.restored }} 张，失败 {{ status.restore.failed }} 张，空间不足跳过 {{ status.restore.space_skipped }} 张<span v-if="status.restore.low_water"> · 原图盘已达到低水位</span><span v-if="status.restore.error"> · {{ status.restore.error }}</span></p>
       <div v-for="volume in status.volumes" :key="volume.folders.join('/')" class="volume">
         <div class="volume-heading"><h3>{{ volume.folders.join(' · ') }}</h3><span>可用 {{ size(volume.free_bytes) }}</span></div>
         <template v-if="volume.last_cleanup">
@@ -82,6 +115,7 @@ td, th { padding: 6px 4px; text-align: end; border-bottom: 1px solid var(--line)
 th:first-child { text-align: start; }
 thead th { color: var(--muted); font-weight: 500; }
 .volume { margin-top: 20px; }
+.restore-action { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .volume-heading h3 { font-size: 1rem; }
 details { margin-top: 16px; color: var(--muted); }
 summary { cursor: pointer; }

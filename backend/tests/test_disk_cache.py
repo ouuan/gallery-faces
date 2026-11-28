@@ -44,6 +44,65 @@ def test_corrupt_only_original_preserves_display(client, tmp_path):
     assert db.file_hash(evict(row, 'image')) == row['image_sha256']
 
 
+def test_manual_original_restore_uses_download_rounds(client, tmp_path, monkeypatch):
+    endpoint = '/api/v1/admin/media-cache/restore-originals'
+    assert client.post(endpoint).status_code == 409
+    cache_status.report_config((100, 200), 0)
+    monkeypatch.setattr(cache, 'watermarks', lambda: (100, 200))
+    monkeypatch.setattr(cache, 'free_bytes', lambda path: 1000)
+    monkeypatch.setattr(importer, 'IMPORT', tmp_path)
+    first, _ = photo(tmp_path)
+    second, _ = photo(tmp_path, 2, 'blue')
+    first_path = evict(first, 'original')
+    second_path = cache.asset_path(second, 'original')
+    second_path.unlink()
+    with db.connect(True) as conn:
+        conn.execute('UPDATE images SET original_lost=1, original_failures=12 WHERE id=?', (first['id'],))
+    response = client.post(endpoint)
+    assert response.status_code == 202 and client.post(endpoint).json() == response.json()
+    task = worker.claim(('restore',))
+    assert (task['kind'], task['subtype'], task['tier'], task['rounds']) == ('restore', 'cache_restore', 'maintenance', 1)
+    assert time.monotonic() + 299 < task['_deadline'] <= time.monotonic() + 300
+    real_recover = cache.recover
+    def expire_after_first(*args, **kwargs):
+        restored = real_recover(*args, **kwargs)
+        task['_deadline'] = 0
+        return restored
+    monkeypatch.setattr(cache, 'recover', expire_after_first)
+    worker.execute(task)
+    assert first_path.is_file() and not second_path.is_file()
+    assert cache_status.status()['restore']['status'] == 'queued'
+    second_round = worker.claim(('restore',))
+    assert second_round['rounds'] == 2 and second_round['_progress'].cursor == str(first['id'])
+    worker.recover_tasks()
+    monkeypatch.setattr(cache, 'recover', real_recover)
+    worker.execute(worker.claim(('restore',)))
+    assert second_path.is_file()
+    assert client.get('/api/v1/admin/media-cache').json()['restore'] == {**response.json(), 'restored': 2, 'status': 'done'}
+    assert client.get('/api/v1/admin/tasks?subtype=cache_restore').json()['total'] == 1
+    client.cookies.clear()
+    assert client.post(endpoint).status_code == 401
+
+
+def test_manual_restore_respects_volume_space(client, tmp_path, monkeypatch):
+    endpoint = '/api/v1/admin/media-cache/restore-originals'
+    monkeypatch.setattr(importer, 'IMPORT', tmp_path)
+    row, _ = photo(tmp_path)
+    path = evict(row, 'original')
+    cache_status.report_config((100, 200), 0)
+    monkeypatch.setattr(cache, 'watermarks', lambda: (100, 200))
+    monkeypatch.setattr(cache, 'free_bytes', lambda folder: 100 if folder.name == 'originals' else 1000)
+    assert client.post(endpoint).status_code == 409
+    monkeypatch.setattr(cache, 'free_bytes', lambda folder: 101)
+    assert client.post(endpoint).status_code == 202
+    worker.execute(worker.claim(('restore',)))
+    assert not path.exists() and cache_status.status()['restore']['space_skipped'] == 1
+    assert client.post(endpoint).status_code == 202
+    monkeypatch.setattr(cache, 'free_bytes', lambda folder: 100)
+    worker.execute(worker.claim(('restore',)))
+    assert not path.exists() and cache_status.status()['restore']['low_water']
+
+
 @pytest.mark.parametrize('platform,url,raw,other', [
     ('twitter', 'https://x.com/alice/status/1', {'tweet_id': '1'}, {'tweet_id': '2'}),
     ('instagram', 'https://www.instagram.com/p/SomePost/', {'post_id': '56', 'shortcode': 'SomePost'}, {'post_id': '56', 'shortcode': 'OtherPost'}),
