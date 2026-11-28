@@ -154,12 +154,59 @@ def test_explicit_socks_routing(monkeypatch, scheme, remote_dns):
     assert resolutions == ([] if remote_dns else ['x.com'])
 
 
-@pytest.mark.parametrize(('status', 'body', 'message'), [(200, {'screen_name': 'privateusername'}, '账号可用'),
-    (200, {}, '无法验证登录身份'), (401, {}, 'Cookie 已失效'), (403, {'errors': [{'code': 326}]}, '需要额外验证'), (429, {}, '平台限流')])
+@pytest.mark.parametrize(('status', 'body', 'message'), [
+    (200, {'users': [{'screen_name': 'privateusername', 'is_auth_valid': True}]}, '账号可用'),
+    (200, {'users': [{'screen_name': 'privateusername', 'is_auth_valid': False}]}, 'Cookie 已失效'),
+    (200, {'users': []}, '未登录'), (200, {'users': [{}, {}]}, '无法验证登录身份（返回了多个 X 账号）'),
+    (200, {}, '无法验证登录身份（缺少有效的 is_auth_valid）'), (401, {}, 'Cookie 已失效'),
+    (403, {'errors': [{'code': 326}]}, '需要额外验证'), (429, {}, '平台限流'),
+    (403, {'errors': [{'code': 353, 'message': 'private'}]}, '平台拒绝请求（HTTP 403，平台错误码 353）')])
 def test_authenticated_response(status, body, message):
     response = requests.Response()
     response.status_code = status
     response.headers['Content-Type'] = 'application/json'
     response._content = json.dumps(body).encode()
     actual, hint = credential_tests.check_response(response, 'x', True)
-    assert actual == message and hint == ('@p•••e' if 'screen_name' in body else None)
+    assert actual == message and hint == ('@p•••e' if message == '账号可用' else None)
+
+
+@pytest.mark.parametrize(('status', 'content_type', 'body', 'detail'), [
+    (302, 'text/html', b'', '页面重定向'),
+    (200, 'text/html', b'<html>private</html>', '响应类型为 HTML'),
+    (200, 'application/json', b'{"form_data":{}}', '缺少有效的 form_data.username'),
+    (200, 'application/json', b'[]', 'JSON 顶层不是对象'),
+])
+def test_instagram_identity_diagnostics(status, content_type, body, detail):
+    response = requests.Response()
+    response.status_code = status
+    response.headers.update({'Content-Type': content_type, 'Location': '/private?token=secret'})
+    response._content = body
+    assert credential_tests.check_response(response, 'instagram', True) == (
+        f'无法验证登录身份（HTTP {status}，{detail}）', None)
+
+
+@pytest.mark.parametrize(('platform', 'cookie', 'url', 'body'), [
+    ('x', 'auth_token=example', 'https://x.com/i/api/1.1/account/multi/list.json',
+     {'users': [{'screen_name': 'alice', 'is_auth_valid': True}]}),
+    ('instagram', 'sessionid=example', 'https://www.instagram.com/api/v1/accounts/edit/web_form_data/',
+     {'form_data': {'username': 'alice'}}),
+])
+def test_account_probe_uses_saved_cookie(monkeypatch, tmp_path, platform, cookie, url, body):
+    from gallery_dl import config
+
+    cookies = download_accounts.pasted_cookies(cookie, platform)
+    download_accounts.snapshot(tmp_path, platform, (cookies, None))
+
+    def send(session, request, **kwargs):
+        assert request.url == url
+        assert cookie in request.headers['Cookie'].split('; ')
+        response = requests.Response()
+        response.status_code = 200
+        response.headers['Content-Type'] = 'application/json'
+        response._content = json.dumps(body).encode()
+        return response
+
+    monkeypatch.setattr(requests.Session, 'send', send)
+    monkeypatch.setattr('app.download_transport.install', lambda *args, **kwargs: None)
+    with config.apply([((), 'extractor', {})]):
+        assert credential_tests.probe(platform, tmp_path, True) == ('账号可用', '@a•••e')

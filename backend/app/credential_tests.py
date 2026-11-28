@@ -19,26 +19,62 @@ def check_response(response, platform, authenticated):
         return '代理认证失败', None
     if not authenticated:
         return ('连接成功' if response.ok and not response.is_redirect else '平台拒绝请求'), None
+    status = f'HTTP {response.status_code}'
     if response.is_redirect:
         location = response.headers.get('Location', '').lower()
         if 'challenge' in location or 'checkpoint' in location:
             return '需要额外验证', None
-        return ('Cookie 已失效' if 'login' in location else '无法验证登录身份'), None
-    data = response.json() if 'json' in response.headers.get('Content-Type', '') else {}
+        return ('Cookie 已失效' if 'login' in location else f'无法验证登录身份（{status}，页面重定向）'), None
+    content_type = response.headers.get('Content-Type', '').lower()
+    data = {}
+    if 'json' in content_type:
+        try:
+            data = response.json()
+        except ValueError:
+            return f'无法验证平台响应（{status}，JSON 格式无效）', None
     if not isinstance(data, dict):
-        return '无法验证登录身份', None
-    error_codes = {item.get('code') for item in data.get('errors', []) if isinstance(item, dict)}
+        return f'无法验证登录身份（{status}，JSON 顶层不是对象）', None
+    error_codes = set()
+    errors = data.get('errors')
+    if isinstance(errors, list):
+        for item in errors:
+            code = item.get('code') if isinstance(item, dict) else None
+            if type(code) is int and 0 <= code <= 9999:
+                error_codes.add(code)
     if data.get('challenge') or data.get('checkpoint_url') or data.get('message') in ('challenge_required', 'checkpoint_required') or 326 in error_codes:
         return '需要额外验证', None
     if response.status_code == 401 or data.get('message') == 'login_required' or error_codes.intersection((32, 89, 215)):
         return 'Cookie 已失效', None
     if response.status_code != 200:
-        return '平台拒绝请求', None
-    user = data.get('user') if platform == 'instagram' else data
-    name = user.get('username' if platform == 'instagram' else 'screen_name') if isinstance(user, dict) else None
+        if error_codes:
+            codes = '、'.join(map(str, sorted(error_codes)[:5]))
+            return f'平台拒绝请求（{status}，平台错误码 {codes}）', None
+        return f'平台拒绝请求（{status}）', None
+    if 'json' not in content_type:
+        detail = '响应类型为 HTML' if 'text/html' in content_type else '非 JSON 响应'
+        return f'无法验证登录身份（{status}，{detail}）', None
+    if platform == 'instagram':
+        user = data.get('form_data')
+        name = user.get('username') if isinstance(user, dict) else None
+        field = 'form_data.username'
+    else:
+        users = data.get('users')
+        if isinstance(users, list) and not users:
+            return '未登录', None
+        if isinstance(users, list) and len(users) > 1:
+            return '无法验证登录身份（返回了多个 X 账号）', None
+        user = users[0] if isinstance(users, list) and users and isinstance(users[0], dict) else {}
+        if user.get('is_auth_valid') is False:
+            return 'Cookie 已失效', None
+        if user.get('is_suspended') is True:
+            return '账号已停用', None
+        if user.get('is_auth_valid') is not True:
+            return '无法验证登录身份（缺少有效的 is_auth_valid）', None
+        field = 'users[0].screen_name'
+        name = user.get('screen_name')
     if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.]{1,30}', name):
         return '账号可用', '@' + mask(name)
-    return '无法验证登录身份', None
+    return f'无法验证登录身份（{status}，缺少有效的 {field}）', None
 
 
 def probe(platform, directory, authenticated):
@@ -52,17 +88,18 @@ def probe(platform, directory, authenticated):
             config.set(('extractor',), 'cookies', str(directory / 'cookies.txt'))
             config.set(('extractor',), 'cookies-update', False)
             config.set(('extractor',), 'netrc', False)
-            profile = extractor.find(root + '/example/')
+            timeline_path = '/example/media' if platform == 'x' else '/example/posts/'
+            profile = extractor.find(root + timeline_path)
             profile.initialize()
             if not profile.cookies_check(profile.cookies_names):
                 return '缺少登录 Cookie', None
             session = profile.session
             if platform == 'x':
-                url = root + '/i/api/1.1/account/settings.json'
+                url = root + '/i/api/1.1/account/multi/list.json'
                 headers = {key: value for key, value in profile.api.headers.items() if value is not None}
             else:
-                url = root + '/api/v1/accounts/current_user/?edit=true'
-                headers = {'X-IG-App-ID': '936619743392459'}
+                url = root + '/api/v1/accounts/edit/web_form_data/'
+                headers = {'Accept': '*/*', 'X-IG-App-ID': '936619743392459'}
         else:
             session = requests.Session()
             session.trust_env = False
