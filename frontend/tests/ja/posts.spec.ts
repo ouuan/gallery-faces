@@ -20,6 +20,7 @@ for (const width of [320, 390, 768, 1280, 1440]) {
     await expect(page.locator('a[href^="/admin"]')).toHaveCount(0);
     await expect(page.locator('iframe[title="X 投稿"]')).toBeVisible();
     await expect(page.locator('iframe[title="Instagram 投稿"]')).toBeVisible();
+    expect(requests.some(url => new URL(url).pathname === '/api/v1/announcements')).toBe(false);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     const heading = await page.getByRole('heading', {name:'投稿一覧'}).boundingBox();
     const timeline = await page.locator('.post-timeline').boundingBox();

@@ -6,12 +6,14 @@ import {
   zhCN, jaJP, dateJaJP,
   dateZhCN,
   NMessageProvider,
+  NNotificationProvider,
   NDialogProvider,
   darkTheme,
 } from "naive-ui";
 import { Code2, Images, Rss, Settings } from "@lucide/vue";
 import { feedHref, filterOnlyQuery, fromQuery } from './filters';
 import ThemePicker from './ThemePicker.vue';
+import SiteAnnouncements from './SiteAnnouncements.vue';
 import NavigationMenu from './NavigationMenu.vue';
 import GalleryLinks from './GalleryLinks.vue';
 import { currentPageTitle } from './page-title';
@@ -42,6 +44,9 @@ watchEffect(
     }"
     ><n-message-provider
       ><n-dialog-provider>
+        <n-notification-provider v-if="!ja" container-class="site-announcements" :scrollable="false">
+          <SiteAnnouncements />
+        </n-notification-provider>
         <header class="site-header">
           <div v-if="!ja" id="site-header-action"></div>
           <router-link class="brand" :to="ja || $route.path.startsWith('/admin') ? '/' : { path: '/', query: filterOnlyQuery(fromQuery($route.query)) }" :title="store.siteTitle" :aria-label="store.siteTitle"

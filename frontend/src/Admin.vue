@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import OpenGraphSettings from "./OpenGraphSettings.vue";
 import AdminGameMatches from './AdminGameMatches.vue';
+import AdminAnnouncements from './AdminAnnouncements.vue';
 import MediaCacheStatus from "./MediaCacheStatus.vue";
 import LocalDateTime from "./LocalDateTime.vue";
 import LoadingOverlay from "./LoadingOverlay.vue";
@@ -154,7 +155,7 @@ async function refresh() {
     ]);
   } else if (section.value === "settings") {
     settings.value = await api("/admin/settings");
-  } else {
+  } else if (section.value !== 'announcements') {
     await store.load();
   }
 }
@@ -312,6 +313,7 @@ onUnmounted(() => {
       <h1>{{ sectionTitle }}</h1>
       <Monitors v-if="section === 'monitors'" />
       <AdminGameMatches v-else-if="section === 'game-matches'" />
+      <AdminAnnouncements v-else-if="section === 'announcements'" />
       <Publishers v-else-if="section === 'publishers'" />
       <n-alert v-if="error" type="error" closable @close="error = ''">{{
         error

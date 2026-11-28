@@ -14,6 +14,7 @@ IMPORT = Path(os.environ.get("IMPORT_DIR", "./imports")).resolve()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version(version INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS announcements(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, content TEXT NOT NULL, published_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')), archived_at TEXT);
 INSERT INTO schema_version SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM schema_version);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS game_matches(id TEXT PRIMARY KEY, code TEXT NOT NULL, game TEXT NOT NULL, solo INTEGER NOT NULL, phase TEXT NOT NULL, touched REAL NOT NULL, state TEXT NOT NULL);

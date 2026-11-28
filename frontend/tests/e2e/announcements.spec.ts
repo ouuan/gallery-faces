@@ -1,0 +1,60 @@
+import { expect, test } from '@playwright/test';
+
+test.use({ timezoneId: 'Asia/Shanghai' });
+
+test('unread announcements persist across routes and advance only on acknowledgement', async ({ page }) => {
+  const items = [1, 2].map(id => ({ id, title: `通知 ${id}`, content: '正文一行\n'.repeat(100), published_at: `2026-01-0${id}T23:45:00Z` }));
+  let requests = 0;
+  await page.route('**/api/v1/announcements', route => { requests++; return route.fulfill({ json: items }); });
+  await page.setViewportSize({ width: 320, height: 500 });
+  await page.goto('/admin/announcements');
+  const notice = page.locator('.n-notification');
+  const read = notice.getByRole('button', { name: '已读' });
+  await expect(notice).toContainText('通知 1');
+  await expect(notice.locator('time')).toHaveText('发布时间：2026/01/02 07:45:00');
+  await expect(read).toBeInViewport({ ratio: 1 });
+  await expect(notice.locator('time')).toBeInViewport({ ratio: 1 });
+  expect(await notice.locator('pre').evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await page.screenshot({ path: '/tmp/gallery-faces/site-announcement-mobile.png' });
+  await page.clock.install();
+  await page.clock.fastForward(60_000);
+  await expect(read).toBeVisible();
+  await page.getByRole('link', { name: 'Gallery Faces' }).evaluate((el: HTMLElement) => el.click());
+  await expect(page).toHaveURL(/\/$/);
+  await expect(notice).toContainText('通知 1');
+  expect(requests).toBe(1);
+  await page.reload();
+  await expect(notice).toContainText('通知 1');
+  await read.click();
+  await expect(notice).toContainText('通知 2');
+  await page.reload();
+  await expect(notice).toContainText('通知 2');
+  await read.click();
+  await expect(notice).toHaveCount(0);
+  items.splice(0, 1, { ...items[0]!, id: 3, title: '新版通知' });
+  await page.reload();
+  await expect(notice).toContainText('新版通知');
+});
+
+test('admin publishes, replaces and archives a notification', async ({ page }) => {
+  await page.request.post('/api/v1/login', { data: { password: 'test-password' } });
+  await page.goto('/admin/announcements');
+  const active = page.getByRole('region', { name: '发布中' });
+  const history = page.getByRole('region', { name: '已归档' });
+  await page.getByLabel('标题', { exact: true }).fill('更新通知');
+  await page.getByLabel('正文', { exact: true }).fill('原始内容');
+  await page.getByRole('button', { name: '发布通知', exact: true }).click();
+  const current = active.getByRole('article').filter({ hasText: '更新通知' });
+  await current.getByRole('button', { name: '编辑' }).click();
+  await expect(page.getByLabel('正文', { exact: true })).toHaveValue('原始内容');
+  await page.getByLabel('正文', { exact: true }).fill('第二版内容');
+  await page.getByRole('button', { name: '发布新版本' }).click();
+  await expect(history).toContainText('原始内容');
+  await expect(current).toContainText('第二版内容');
+  await page.screenshot({ path: '/tmp/gallery-faces/announcements-admin.png' });
+  await current.getByRole('button', { name: '归档' }).click();
+  await page.getByRole('button', { name: '确认', exact: true }).click();
+  await expect(current).toHaveCount(0);
+  await expect(history).toContainText('第二版内容');
+  await expect(history.getByRole('button')).toHaveCount(0);
+});

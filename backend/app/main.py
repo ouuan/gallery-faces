@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, HttpUrl, TypeAdapter, field_validator, model_validator
 from .open_graph import render_open_graph
-from . import game_admin, game_boards, game_rooms, list_queries, photo_draw, publisher_avatars, publishers, review_packages, social
+from . import announcements, game_admin, game_boards, game_rooms, list_queries, photo_draw, publisher_avatars, publishers, review_packages, social
 from .review_format import fits
 from .group_index import GAME_THRESHOLD, REVIEW_FLAGS, REVIEW_GAME_SCORE
 from .db import DATA, IMPORT, connect, init, settings, schedule_rematch, cleanup_deleted_files, startup_phase
@@ -1595,6 +1595,7 @@ def save_room_feedback(question, proposal, request):
 app.include_router(game_rooms.router(draw_room_question, game_scope, save_room_feedback))
 app.include_router(game_boards.router(parse_people_publishers, date_bounds))
 app.include_router(game_admin.router(admin))
+app.include_router(announcements.router(admin))
 
 
 def draw_history_room_question(filters, previous):
