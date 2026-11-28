@@ -147,6 +147,7 @@ def test_admin_cache_inventory_and_cleanup_history(client, tmp_path, monkeypatch
     now = time.time()
     with db.connect(True) as conn:
         conn.execute('UPDATE images SET image_used=?,original_used=?', (now - 7 * cache.DAY, now))
+        conn.execute('UPDATE posts SET published_at=NULL')
     assert client.get(endpoint).json()['config'] is None
     cache_status.record('config', dict(reported_at=now, low_bytes=5, target_bytes=10))
     assert 'min_idle_seconds' not in client.get(endpoint).json()['config']
@@ -162,7 +163,7 @@ def test_admin_cache_inventory_and_cleanup_history(client, tmp_path, monkeypatch
     history = volume['last_cleanup']
     assert history['outcome'] == 'target' and (history['before_bytes'], history['after_bytes']) == (4, 12)
     removed = history['removals']['images']
-    assert removed['count'] == 1 and removed['min_idle_days'] == pytest.approx(7) and removed['min_score'] == pytest.approx(28)
+    assert removed['count'] == 1 and removed['min_idle_days'] == pytest.approx(7) and removed['min_score'] == pytest.approx(3.5)
     assert history['removals']['originals'] == dict(count=0, min_score=None, min_idle_days=None)
     assert result['inventory'][0] == dict(folder='images', present=0, evicted=1, lost=0, missing=0, unknown=0)
     assert not path.exists()
@@ -266,24 +267,111 @@ def test_pressure_with_no_recovery_source_or_active_reader(client, tmp_path, mon
     assert evict(row, 'original').exists()
 
 
-def test_publication_and_legacy_access_time(client, tmp_path):
+@pytest.mark.parametrize('age,factor', [(None, 1), (-1, .5), (0, .5), (15, .75), (30, 1), (60, 1)])
+def test_publication_and_legacy_access_time(client, tmp_path, age, factor):
     now = 1800000000
     used = now - 28 * cache.DAY
     row, _ = photo(tmp_path)
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET original_used=NULL,created_at=datetime(?,\'unixepoch\')', (now,))
-        conn.execute('UPDATE posts SET published_at=NULL')
-    original = cache.asset_path(row, 'original')
-    os.utime(original, (used, used))
-    assert cache.candidates(['original'], now, now - cache.DAY)[0][0] == 7
-    with db.connect(True) as conn:
-        conn.execute("UPDATE posts SET published_at=datetime(?, 'unixepoch')", (now - 40 * cache.DAY,))
-    assert cache.candidates(['original'], now, now - cache.DAY)[0][0] == 28
-    assert cache.cold_score('image', now - 7 * cache.DAY, now, now) == 28
-    with db.connect(True) as conn:
-        post = conn.execute("INSERT INTO posts(platform,post_key,published_at) VALUES('x','new',datetime(?,'unixepoch'))", (now + 100,)).lastrowid
+        conn.execute('UPDATE images SET image_used=NULL,original_used=NULL,created_at=datetime(?,\'unixepoch\')', (now,))
+        conn.execute("UPDATE posts SET published_at=datetime(?, 'unixepoch')", (None if age is None else now - 90 * cache.DAY,))
+        post = conn.execute("INSERT INTO posts(platform,post_key,published_at) VALUES('x','new',datetime(?,'unixepoch'))",
+                            (None if age is None else now - age * cache.DAY,)).lastrowid
         conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,'1')", (row['id'], post))
-    assert cache.candidates(['original'], now, now - cache.DAY)[0][0] == 7
+    for variant in cache.FOLDERS:
+        os.utime(cache.asset_path(row, variant), (used, used))
+    ranks = cache.candidates(cache.FOLDERS, now, now - cache.DAY)
+    assert {rank.variant: -rank.negative_score for rank in ranks} == {'image': 28 * factor / 2, 'original': 28 * factor / 40}
+
+
+@pytest.mark.parametrize('present,source,expected', [
+    ('both', 'import', {'original': 1, 'image': 2}), ('both', 'post', {'original': 40, 'image': 2}),
+    ('both', 'none', {'original': None, 'image': 2}), ('original', 'import', {'original': 1}),
+    ('original', 'post', {'original': 40}), ('original', 'none', {'original': None}),
+    ('image', 'import', {'image': 3}), ('image', 'post', {'image': 42}), ('image', 'none', {'image': None}),
+])
+def test_recovery_cost_matrix(client, tmp_path, monkeypatch, present, source, expected):
+    row, imported = photo(tmp_path)
+    monkeypatch.setattr(importer, 'IMPORT', tmp_path)
+    with db.connect(True) as conn:
+        if source == 'import':
+            importer.record_location(conn, row['id'], imported)
+        if source == 'none':
+            conn.execute('UPDATE posts SET url=NULL')
+        for variant in cache.FOLDERS:
+            if present not in ('both', variant):
+                cache.asset_path(row, variant).unlink()
+        for variant, cost in expected.items():
+            proof = cache.eviction_proof(conn, row, variant, cache.asset_path(row, variant))
+            assert (proof.cost if proof else None) == cost
+
+
+def test_cleanup_requires_verified_import_before_using_copy_cost(client, tmp_path, monkeypatch):
+    row, imported = photo(tmp_path)
+    monkeypatch.setattr(importer, 'IMPORT', tmp_path)
+    original, display = [cache.asset_path(row, variant) for variant in ('original', 'image')]
+    with db.connect(True) as conn:
+        importer.record_location(conn, row['id'], imported)
+        conn.execute('UPDATE images SET image_used=1,original_used=1')
+    content = imported.read_bytes()
+    imported.write_bytes(b'not the registered original')
+    monkeypatch.setattr(cache, 'free_bytes', lambda root: 1 if original.exists() and display.exists() else 10)
+    cache.clean(5, 10, cache.DAY)
+    assert original.exists() and not display.exists()
+    with db.connect(True) as conn:
+        conn.execute('UPDATE images SET original_failures=1')
+    assert evict(row, 'original').exists()
+    imported.write_bytes(content)
+    assert not evict(row, 'original').exists()
+
+
+@pytest.mark.parametrize('days,removed', [(39, 'image'), (40, 'image'), (41, 'original')])
+def test_download_cost_tiebreak(client, tmp_path, monkeypatch, days, removed):
+    row, _ = photo(tmp_path)
+    now = time.time()
+    paths = {variant: cache.asset_path(row, variant) for variant in cache.FOLDERS}
+    with db.connect(True) as conn:
+        conn.execute('UPDATE images SET image_used=?,original_used=?', (now - 2 * cache.DAY, now - days * cache.DAY))
+    monkeypatch.setattr(time, 'time', lambda: now)
+    monkeypatch.setattr(cache, 'free_bytes', lambda root: 4 if all(path.exists() for path in paths.values()) else 10)
+    cache.clean(5, 10, cache.DAY)
+    assert [variant for variant, path in paths.items() if not path.exists()] == [removed]
+
+
+@pytest.mark.parametrize('target,delete_last', [(10, False), (12, True)])
+def test_cleanup_reranks_after_removing_original(client, tmp_path, monkeypatch, target, delete_last):
+    first, _ = photo(tmp_path)
+    second, _ = photo(tmp_path, 2, 'blue')
+    now = time.time()
+    with db.connect(True) as conn:
+        conn.execute('UPDATE posts SET published_at=NULL')
+        conn.execute('UPDATE images SET image_used=?,original_used=? WHERE id=?',
+                     (now - 4 * cache.DAY, now - 100 * cache.DAY, first['id']))
+        conn.execute('UPDATE images SET image_used=?,original_used=? WHERE id=?', (now - 2 * cache.DAY, now, second['id']))
+    original = cache.asset_path(first, 'original')
+    first_display = cache.asset_path(first, 'image')
+    second_display = cache.asset_path(second, 'image')
+    monkeypatch.setattr(time, 'time', lambda: now)
+    monkeypatch.setattr(cache, 'free_bytes', lambda root: 4 + 3 * sum(not path.exists() for path in (original, first_display, second_display)))
+    cache.clean(5, target, cache.DAY)
+    assert not original.exists() and not second_display.exists()
+    assert (not first_display.exists()) == delete_last
+    report = cache_status.status()['volumes'][0]['last_cleanup']
+    assert report['outcome'] == 'target'
+    assert report['removals']['images']['min_score'] == pytest.approx(4 / 42 if delete_last else 1)
+
+
+def test_display_hit_and_rebuild_touch_different_files(client, tmp_path):
+    row, _ = photo(tmp_path)
+    with cache.asset(row, 'image'), db.connect() as conn:
+        latest = cache.active(conn, row['id'])
+        assert latest['image_used'] > 1 and latest['original_used'] == 1
+    with db.connect(True) as conn:
+        conn.execute('UPDATE images SET image_used=1')
+    assert not evict(row, 'image').exists()
+    with cache.asset(row, 'image'), db.connect() as conn:
+        latest = cache.active(conn, row['id'])
+        assert latest['image_used'] > 1 and latest['original_used'] > 1
 
 
 @pytest.mark.parametrize('hours,seconds', [(None, cache.DAY), ('0', 0), ('0.5', 1800), ('48', 172800)])

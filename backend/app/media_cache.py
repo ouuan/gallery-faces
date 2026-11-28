@@ -1,6 +1,7 @@
 """On-demand media leases and filesystem-local eviction for active library photos."""
 import fcntl
 import hashlib
+import heapq
 import logging
 import math
 import os
@@ -26,6 +27,9 @@ FOLDERS = {'image': 'images', 'original': 'originals'}
 PRIVATE_FIELDS = {'image_used', 'original_used', 'image_evicted', 'original_evicted', 'cache_retry_at', 'original_failures', 'original_lost'}
 LOST_AFTER = 12
 DAY = 86400
+COPY_COST = 1
+ENCODE_COST = 2
+DOWNLOAD_COST = 40
 logger = logging.getLogger(__name__)
 RECOVERY_WORKERS = 2
 pool = ThreadPoolExecutor(max_workers=RECOVERY_WORKERS, thread_name_prefix='media-cache')
@@ -438,17 +442,28 @@ def free_bytes(path):
     return shutil.disk_usage(path).free
 
 
-def cold_score(variant, used, published, now):
-    idle = (now - used) / DAY
-    published_days = max(0, (now - published) / DAY)
-    return idle * (4 if variant == 'image' else 0.25 + 0.75 * min(published_days / 30, 1))
+EVICTION_ROWS = '''SELECT i.*, (SELECT max(unixepoch(p.published_at)) FROM sources s
+    JOIN posts p ON p.id=s.post_id WHERE s.image_id=i.id) AS published,
+    EXISTS(SELECT 1 FROM import_locations WHERE image_id=i.id) AS has_import FROM images i WHERE i.hidden=0'''
+
+
+@dataclass(frozen=True, order=True)
+class Candidate:
+    negative_score: float
+    cost: int
+    identifier: int
+    variant: str
+
+    @classmethod
+    def ranked(cls, row, variant, used, cost, now):
+        published = row['published']
+        factor = 1 if published is None else 0.5 + 0.5 * min(1, max(0, (now - published) / (30 * DAY)))
+        return cls(-((now - used) / DAY) * factor / cost, cost, row['id'], variant)
 
 
 def candidates(variants, now, cutoff):
     with storage.connect() as db:
-        rows = db.execute('''SELECT i.*, coalesce((SELECT max(unixepoch(p.published_at)) FROM sources s
-            JOIN posts p ON p.id=s.post_id WHERE s.image_id=i.id), unixepoch(i.created_at), ?) AS published
-            FROM images i WHERE hidden=0''', (now,)).fetchall()
+        rows = db.execute(EVICTION_ROWS).fetchall()
     result = []
     for row in rows:
         for variant in variants:
@@ -463,12 +478,16 @@ def candidates(variants, now, cutoff):
                 logger.warning('Skipping inaccessible cache file %s: %s', path, error)
                 continue
             if used <= cutoff and path.is_file():
-                result.append((cold_score(variant, used, row['published'], now), row['id'], variant))
-    return sorted(result, reverse=True)
+                # An optimistic cost keeps hashing off the full-library scan. Verify when popped.
+                cost = ENCODE_COST if variant == 'image' else COPY_COST if row['has_import'] else DOWNLOAD_COST
+                result.append(Candidate.ranked(row, variant, used, cost, now))
+    heapq.heapify(result)
+    return result
 
 
 @dataclass(frozen=True)
 class EvictionSource:
+    cost: int
     url: str | None = None
     path: Path | None = None
     signature: tuple | None = None
@@ -488,28 +507,38 @@ class EvictionSource:
 
 
 def eviction_proof(db, row, variant, path):
-    url = next(post_urls(db, row), None)
-    if url:
-        return EvictionSource(url=url)
+    encoding = ENCODE_COST if variant == 'image' else 0
+    failed = row['original_failures'] or row['original_lost']
+    if encoding and failed:
+        return None
     sources = locations(db, row)
-    if variant == 'image':
+    if encoding:
         sources = chain([(None, asset_path(row, 'original'))], sources)
     for relative, source in sources:
-        before = stamp(source)
+        try:
+            before = stamp(source)
+        except OSError as error:
+            logger.warning('Cannot inspect recovery source %s: %s', source, error)
+            continue
         if before and matches_original(source, row['sha256'], excluding=path):
-            return EvictionSource(path=source, signature=before, relative=relative)
+            cost = encoding + (COPY_COST if relative is not None else 0)
+            return EvictionSource(cost, path=source, signature=before, relative=relative)
+    if not failed and (url := next(post_urls(db, row), None)):
+        return EvictionSource(DOWNLOAD_COST + encoding, url=url)
 
 
-def evict(identifier, variant, volume, now, cutoff):
+def evict(identifier, variant, volume, now, cutoff, *, queued=None):
     with stripe_lock(identifier % 256) as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
         with storage.connect() as db:
-            row = active(db, identifier)
+            row = db.execute(EVICTION_ROWS + ' AND i.id=?', (identifier,)).fetchone()
+            if row is None:
+                return
             path = asset_path(row, variant)
-            if not path or not asset_path(row, 'original') or (variant == 'image' and row['original_failures']):
+            if not path or not asset_path(row, 'original'):
                 return
             if path.is_symlink() or device(path.parent) != volume or device(path) != volume:
                 return
@@ -523,25 +552,29 @@ def evict(identifier, variant, volume, now, cutoff):
             except BlockingIOError:
                 return
             info = os.fstat(handle.fileno())
+            used = row[variant + '_used'] or info.st_mtime
+            if used > cutoff:
+                return
+            rank = Candidate.ranked(row, variant, used, proof.cost, now)
+            if queued is not None and rank != queued:
+                return rank
             def eligible(db):
-                latest = active(db, identifier)
-                return (asset_path(latest, variant) == path and latest['original_filename'] == row['original_filename']
+                latest = db.execute(EVICTION_ROWS + ' AND i.id=?', (identifier,)).fetchone()
+                return (latest is not None and asset_path(latest, variant) == path and latest['original_filename'] == row['original_filename']
                         and latest['sha256'] == row['sha256'] and latest['image_sha256'] == row['image_sha256']
-                        and not (variant == 'image' and latest['original_failures'])
-                        and (latest[variant + '_used'] or info.st_mtime) <= cutoff
+                        and not ((variant == 'image' or proof.url) and (latest['original_failures'] or latest['original_lost']))
+                        and latest['published'] == row['published'] and (latest[variant + '_used'] or info.st_mtime) == used
                         and not path.is_symlink() and stamp(path) == before and os.path.samestat(path.stat(), info)
-                        and device(path.parent) == volume and proof.registered(db, latest))
+                        and device(path.parent) == volume and proof.registered(db, latest) and proof.unchanged())
             with storage.connect(True) as db:
                 if not eligible(db):
                     return
                 db.execute(f'UPDATE images SET {variant}_evicted=1 WHERE id=?', (identifier,))
-            if not proof.unchanged():
-                return
             with storage.connect(True) as db:
                 if not active(db, identifier)[variant + '_evicted'] or not eligible(db):
                     return
                 path.unlink()
-                return (now - (row[variant + '_used'] or info.st_mtime)) / DAY
+                return (now - used) / DAY, -rank.negative_score
 
 
 def clean(low, target, min_idle):
@@ -566,19 +599,25 @@ def clean(low, target, min_idle):
             cutoff = now - min_idle
             report = Cleanup(finished_at=now, before_bytes=before, after_bytes=None, target_bytes=target, outcome='error',
                              removals={FOLDERS[key]: Evictions(count=0, min_idle_days=None, min_score=None) for key in variants})
-            for score, identifier, variant in candidates(variants, now, cutoff) if variants else ():
+            queue = candidates(variants, now, cutoff) if variants else []
+            while queue:
                 if device(root) != volume:
                     raise OSError('Cache mount changed')
                 if free_bytes(root) >= target:
                     break
+                candidate = heapq.heappop(queue)
+                identifier, variant = candidate.identifier, candidate.variant
                 try:
-                    days = evict(identifier, variant, volume, now, cutoff)
+                    result = evict(identifier, variant, volume, now, cutoff, queued=candidate)
                 except FileNotFoundError:
                     continue
                 except PermissionError as error:
                     logger.warning('Skipping inaccessible %s for image %s: %s', variant, identifier, error)
                     continue
-                if days is not None:
+                if isinstance(result, Candidate):
+                    heapq.heappush(queue, result)
+                elif result is not None:
+                    days, score = result
                     item = report['removals'][FOLDERS[variant]]
                     item['count'] += 1
                     for key, value in [('min_idle_days', days), ('min_score', score)]:

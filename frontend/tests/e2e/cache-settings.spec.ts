@@ -39,6 +39,9 @@ test('cache monitoring is read-only and refresh preserves settings edits', async
   await expect(activity.getByRole('cell', { name: '0%', exact: true })).toBeVisible();
   await expect(input).toHaveValue('0.3');
   await expect(panel.getByText('近期使用保护：已关闭（0 小时）')).toBeVisible();
+  await panel.getByText('淘汰规则', { exact: true }).click();
+  await expect(panel.getByText(/两种图的新帖系数相同/)).toBeVisible();
+  await expect(panel.getByText(/成本就从 2 升到 42/)).toBeVisible();
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => panel.evaluate(el => el.scrollWidth - el.clientWidth), {
