@@ -161,12 +161,10 @@ def test_failed_check_preserves_updated_credentials(client, monkeypatch, tmp_pat
 @pytest.mark.parametrize(('result', 'minutes'), [('done', 1), ('yield', 2), ('limited', 15)])
 def test_round_pauses_and_resumes_account(client, monkeypatch, result, minutes):
     account = create(client, 'x', 'A', 'auth_token=first')
-    settings = client.get(ADMIN + '/settings').json()
-    assert int(settings['download_round_pause_minutes']) == 1
-    assert int(settings['download_rate_limit_pause_minutes']) == 15
+    record, = client.get(ADMIN + '/accounts').json()
+    assert (record['round_pause_minutes'], record['rate_limit_pause_minutes']) == (1, 15)
     if result == 'yield':
-        settings.update(download_round_pause_minutes=2)
-        assert client.put(ADMIN + '/settings', json=settings).status_code == 200
+        assert client.put(ADMIN + f'/accounts/{account}', data=dict(platform='x', alias='A', round_pause_minutes=2)).status_code == 200
     with db.connect(True) as conn:
         task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?)',
                                ('download', json.dumps({'url': 'https://x.com/alice'}))).lastrowid
@@ -216,6 +214,20 @@ def test_download_rate_limit_signals(platform, status, body, limited):
     response.headers['Content-Type'] = 'application/json'
     response._content = json.dumps(body).encode()
     assert is_rate_limited(response, platform, False) == limited
+
+
+def test_bulk_pause_settings_preserve_individual_values(client):
+    first = create(client, 'x', 'A', 'auth_token=first', rate_limit_pause_minutes=9)
+    second = create(client, 'x', 'B', 'auth_token=second')
+    create(client, 'x', 'C', 'auth_token=third')
+    endpoint = ADMIN + '/accounts/batch/pauses'
+    assert client.patch(endpoint, json=dict(ids=[first, second], round_pause_minutes=0)).status_code == 200
+    assert client.patch(endpoint, json=dict(ids=[first, 999], rate_limit_pause_minutes=3)).status_code == 404
+    assert client.patch(endpoint, json=dict(ids=[first], round_pause_minutes=-1)).status_code == 422
+    assert client.patch(endpoint, json=dict(ids=[first])).status_code == 422
+    assert [(item['round_pause_minutes'], item['rate_limit_pause_minutes']) for item in client.get(ADMIN + '/accounts').json()] == [(0, 9), (0, 15), (1, 15)]
+    assert download_accounts.select_credentials('x').rate_limit_minutes == 9
+    assert download_accounts.select_credentials('x').rate_limit_minutes == 15
 
 
 def test_task_details_show_selected_accounts(client):

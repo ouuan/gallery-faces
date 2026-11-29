@@ -29,7 +29,6 @@ INSERT OR IGNORE INTO settings VALUES('site_title','Gallery Faces');
 INSERT OR IGNORE INTO settings VALUES('agent_review_rules','');
 INSERT OR IGNORE INTO settings VALUES('og_title',''),('og_description',''),('og_image',''),('og_url',''),('og_title_ja',''),('og_description_ja',''),('og_image_ja',''),('og_url_ja','');
 INSERT OR IGNORE INTO settings VALUES('detection_threshold','0.5');
-INSERT OR IGNORE INTO settings VALUES('download_round_pause_minutes','1'),('download_rate_limit_pause_minutes','15');
 INSERT OR IGNORE INTO settings VALUES('face_game_threshold','0.3');
 INSERT OR IGNORE INTO settings SELECT 'review_ssim_threshold',CAST(min(0.5,CAST(value AS REAL)) AS TEXT) FROM settings WHERE key='ssim_threshold';
 CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT NOT NULL CHECK(length(trim(name))>0));
@@ -161,7 +160,12 @@ def init():
         db.execute("PRAGMA journal_mode=WAL")
         db.executescript(SCHEMA)
     with startup_phase('database migrations'), connect(True) as db:
-        if 'paused_until' not in {row[1] for row in db.execute('PRAGMA table_info(download_accounts)')}:
+        account_columns = {row[1] for row in db.execute('PRAGMA table_info(download_accounts)')}
+        if 'round_pause_minutes' not in account_columns:
+            db.execute('ALTER TABLE download_accounts ADD COLUMN round_pause_minutes INTEGER NOT NULL DEFAULT 1')
+            db.execute('ALTER TABLE download_accounts ADD COLUMN rate_limit_pause_minutes INTEGER NOT NULL DEFAULT 15')
+            db.execute("DELETE FROM settings WHERE key IN ('download_round_pause_minutes','download_rate_limit_pause_minutes')")
+        if 'paused_until' not in account_columns:
             db.execute('ALTER TABLE download_accounts ADD COLUMN paused_until INTEGER NOT NULL DEFAULT 0')
         if 'face_revision' not in {row[1] for row in db.execute('PRAGMA table_info(feedback)')}:
             for column in ('face_id INTEGER REFERENCES faces ON DELETE SET NULL', 'face_revision INTEGER',

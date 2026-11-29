@@ -31,17 +31,17 @@ class AccountPaused(Exception):
         self.until = until
 
 
-def pause_account(conn, identifier, minutes):
-    if minutes and identifier is not None:
-        row = conn.execute('''UPDATE download_accounts SET paused_until=max(paused_until, unixepoch()+60*?)
-            WHERE id=? AND enabled RETURNING paused_until''', (minutes, identifier)).fetchone()
-        if row:
-            return row[0]
+def pause_account(conn, identifier, *, rate_limit=False):
+    duration = 'rate_limit_pause_minutes' if rate_limit else 'round_pause_minutes'
+    row = conn.execute(f'''UPDATE download_accounts SET paused_until=max(paused_until, unixepoch()+60*{duration})
+        WHERE id=? AND enabled AND {duration}>0 RETURNING paused_until''', (identifier,)).fetchone()
+    if row:
+        return row[0]
 
 
 def rate_limited(credentials):
     with db.connect(True) as conn:
-        until = pause_account(conn, credentials.account_id, credentials.rate_limit_minutes)
+        until = pause_account(conn, credentials.account_id, rate_limit=True)
     if until:
         raise AccountPaused(until)
 
@@ -132,7 +132,7 @@ def lookup(conn, kind, identifier):
 
 
 def listing(conn, kind):
-    fields = ('r.platform,r.enabled,r.proxy_id,r.paused_until' if kind == 'accounts' else
+    fields = ('r.platform,r.enabled,r.proxy_id,r.paused_until,r.round_pause_minutes,r.rate_limit_pause_minutes' if kind == 'accounts' else
               '(SELECT count(*) FROM download_accounts a WHERE a.proxy_id=r.id) AS references_count')
     rows = conn.execute(f'''SELECT r.id,r.alias,r.hint,r.tested_at,r.test_result,t.status AS test_status,{fields}
         FROM {TABLES[kind]} r LEFT JOIN tasks t ON t.id=r.test_id ORDER BY r.id''')
@@ -174,14 +174,13 @@ def select_credentials(platform, task_id=None):
                 recovery[platform] = identifier
         if identifier is None:
             return Credentials(None, None)
-        row = conn.execute('''SELECT a.cookies,p.url,a.paused_until,unixepoch() AS now FROM download_accounts a LEFT JOIN download_proxies p ON p.id=a.proxy_id
+        row = conn.execute('''SELECT a.cookies,p.url,a.paused_until,a.rate_limit_pause_minutes,unixepoch() AS now FROM download_accounts a LEFT JOIN download_proxies p ON p.id=a.proxy_id
             WHERE a.id=? AND a.enabled''', (identifier,)).fetchone()
         if not row:
             raise ValueError('绑定账号已停用或删除，请重试任务')
         if row['paused_until'] > row['now']:
             raise AccountPaused(row['paused_until'])
-        minutes = int(conn.execute("SELECT value FROM settings WHERE key='download_rate_limit_pause_minutes'").fetchone()[0])
-        return Credentials(row['cookies'], row['url'], identifier, minutes)
+        return Credentials(row['cookies'], row['url'], identifier, row['rate_limit_pause_minutes'])
 
 
 def retry_bindings(conn, task_id, new_id):

@@ -54,7 +54,7 @@ The admin Accounts page manages platform-specific download identities and shared
 
 After a download failure, the worker can check the selected account with the same cookies and proxy. If the platform confirms the session is missing, expired, suspended or requires verification, the worker disables the account and records the reason in the account list and task error. The update applies only if the account still uses those credentials.
 
-Accounts pause for one minute after a download round and for 15 minutes after a platform rate limit by default. Administrators can change either duration or set it to zero to disable that pause. A pause lasts until the later applicable deadline. New tasks skip paused accounts, and tasks bound to a paused account stay queued until it becomes available. Pause deadlines survive restarts.
+Each account defaults to a one-minute pause after a download round and a 15-minute pause after a platform rate limit. Administrators can change either duration for one account or for a selection of accounts. Zero disables the corresponding pause. A pause lasts until the later applicable deadline. New tasks skip paused accounts, and tasks bound to a paused account stay queued until it becomes available. Pause deadlines survive restarts.
 
 RequestGuard bounds admission, request-body buffering and per-client state before parsing, including unauthenticated admin uploads. It operates on the trusted ASGI client address and assumes one API process. Public database connections use a progress-handler deadline and reduced lock wait; feedback quotas remain transactional and persistent. Limits are configured only by deployment environment.
 

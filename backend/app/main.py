@@ -2379,8 +2379,6 @@ def get_settings(_: None = Depends(admin)):
 
 
 class SettingsInput(BaseModel):
-    download_round_pause_minutes: int = Field(default=1, ge=0, le=10080)
-    download_rate_limit_pause_minutes: int = Field(default=15, ge=0, le=10080)
     site_title: str = Field(default="Gallery Faces", min_length=1, max_length=100)
     agent_review_rules: str = Field(default='', max_length=4000)
     og_title: str = Field(default="", max_length=100)

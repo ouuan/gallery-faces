@@ -541,9 +541,8 @@ def execute_download(task):
             return
         round_pause = 0
         if identifiers := task.get('_round_accounts'):
-            minutes = int(settings(db)['download_round_pause_minutes'])
             for identifier in identifiers:
-                until = download_accounts.pause_account(db, identifier, minutes)
+                until = download_accounts.pause_account(db, identifier)
                 round_pause = max(round_pause, until or 0)
         if row['cancel_requested']:
             status, error = 'cancelled', None

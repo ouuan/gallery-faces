@@ -7,6 +7,7 @@ import { useConfirm } from './confirm';
 import ListSelectionBar from './ListSelectionBar.vue';
 import type { components } from './schema';
 import CookieGuide from './CookieGuide.vue';
+import AccountPauseFields from './AccountPauseFields.vue';
 
 type Account = components['schemas']['DownloadAccount'];
 type Proxy = components['schemas']['Proxy'];
@@ -25,6 +26,8 @@ const rows = computed<Row[]>(() => isProxy.value ? proxies.value : platformAccou
 const selectedRows = computed(() => rows.value.filter(row => selected.value.includes(row.id)));
 const proxyOptions = computed(() => [{ value: 0, label: '继承部署环境' }, ...proxies.value.map(row => ({ value: row.id, label: `${row.alias} · ${row.hint}` }))]);
 const formOpen = ref(false), editing = ref<Row>(), alias = ref(''), proxyId = ref(0);
+const roundMinutes = ref<number | null>(1), limitMinutes = ref<number | null>(15);
+const batchOpen = ref(false), batchIds = ref<number[]>([]);
 const mode = ref<'file' | 'text'>('file'), text = ref(''), url = ref(''), file = ref<File>();
 const busy = ref(false), loaded = ref(false), error = ref(''), formError = ref('');
 const pending = (row: Row) => row.test_status === 'queued' || row.test_status === 'running';
@@ -54,12 +57,14 @@ function openForm(row?: Row) {
   editing.value = row;
   alias.value = row?.alias || '';
   proxyId.value = row && 'proxy_id' in row ? row.proxy_id || 0 : 0;
+  roundMinutes.value = row && 'enabled' in row ? row.round_pause_minutes : 1;
+  limitMinutes.value = row && 'enabled' in row ? row.rate_limit_pause_minutes : 15;
   mode.value = 'file';
   formError.value = '';
   formOpen.value = true;
 }
 watch(formOpen, open => { if (!open) { text.value = ''; url.value = ''; file.value = undefined; } });
-watch(tab, () => { formOpen.value = false; selected.value = []; });
+watch(tab, () => { formOpen.value = false; batchOpen.value = false; selected.value = []; });
 watch(rows, () => { selected.value = selectedRows.value.map(row => row.id); });
 watch(mode, () => { file.value = undefined; text.value = ''; });
 async function save() {
@@ -71,6 +76,8 @@ async function save() {
     if (url.value) body.set('url', url.value.trim());
   } else {
     body.set('platform', tab.value);
+    body.set('round_pause_minutes', String(roundMinutes.value));
+    body.set('rate_limit_pause_minutes', String(limitMinutes.value));
     if (proxyId.value) body.set('proxy_id', String(proxyId.value));
     if (mode.value === 'file' && file.value) body.set('file', file.value);
     if (mode.value === 'text' && text.value) body.set('text', text.value);
@@ -80,6 +87,24 @@ async function save() {
     await api(`/admin/${kind.value}${row ? `/${row.id}` : ''}`, { method: row ? 'PUT' : 'POST', body });
     formOpen.value = false;
     message.success('已保存');
+    await load();
+  } catch (failure) { formError.value = (failure as Error).message; }
+  finally { busy.value = false; }
+}
+function openBatch() {
+  batchIds.value = selectedRows.value.map(row => row.id);
+  roundMinutes.value = limitMinutes.value = null;
+  formError.value = '';
+  batchOpen.value = true;
+}
+async function saveBatch() {
+  busy.value = true;
+  formError.value = '';
+  try {
+    await send('/admin/accounts/batch/pauses', { ids: batchIds.value, round_pause_minutes: roundMinutes.value,
+      rate_limit_pause_minutes: limitMinutes.value }, 'PATCH');
+    batchOpen.value = false;
+    message.success(`已更新 ${batchIds.value.length} 个账号的暂停时长`);
     await load();
   } catch (failure) { formError.value = (failure as Error).message; }
   finally { busy.value = false; }
@@ -131,6 +156,7 @@ async function act(targets: Row[], action: 'test' | 'delete') {
   <p v-else-if="!rows.length" class="hint">{{ isProxy ? '尚未添加代理' : disabledCount ? '当前平台的账号均已停用' : `尚未添加 ${platformLabel(tab)} 账号` }}</p>
   <ListSelectionBar :count="selectedRows.length" :total="rows.length" label="全选当前列表" @toggle="selected = $event ? rows.map(row => row.id) : []">
     <n-button :disabled="busy || selectedRows.every(pending)" @click="act(selectedRows.filter(row => !pending(row)), 'test')">批量测试</n-button>
+    <n-button v-if="!isProxy" :disabled="busy" @click="openBatch">修改暂停时长</n-button>
     <n-button type="error" secondary :disabled="busy" @click="act(selectedRows, 'delete')">批量删除</n-button>
   </ListSelectionBar>
   <article v-for="row in rows" :key="kind + row.id" class="account-row">
@@ -168,6 +194,7 @@ async function act(targets: Row[], action: 'test' | 'delete') {
       </template>
       <template v-else>
         <label class="field-label">使用代理<n-select v-model:value="proxyId" :options="proxyOptions" /></label>
+        <AccountPauseFields v-model:round="roundMinutes" v-model:limit="limitMinutes" />
         <fieldset><legend>{{ editing ? '替换 Cookie（可选）' : 'Cookie' }}</legend>
           <div class="cookie-controls"><label><input v-model="mode" type="radio" value="file">上传文件</label><label><input v-model="mode" type="radio" value="text">粘贴内容</label><CookieGuide /></div>
           <input v-if="mode === 'file'" type="file" accept=".txt" aria-label="Netscape Cookie 文件" @change="file = ($event.target as HTMLInputElement).files?.[0]">
@@ -177,7 +204,16 @@ async function act(targets: Row[], action: 'test' | 'delete') {
       </template>
       <p v-if="formError" role="alert" class="error-text">{{ formError }}</p>
     </form>
-    <template #footer><div class="form-actions"><n-button v-if="editing" class="delete-action" type="error" secondary :disabled="busy" @click="act([editing], 'delete')">删除</n-button><n-button :disabled="busy" @click="formOpen = false">取消</n-button><n-button type="primary" attr-type="submit" form="credential-editor" :loading="busy" :disabled="busy || !alias.trim() || (!editing && !(isProxy ? url.trim() : mode === 'file' ? file : text.trim()))">保存</n-button></div></template>
+    <template #footer><div class="form-actions"><n-button v-if="editing" class="delete-action" type="error" secondary :disabled="busy" @click="act([editing], 'delete')">删除</n-button><n-button :disabled="busy" @click="formOpen = false">取消</n-button><n-button type="primary" attr-type="submit" form="credential-editor" :loading="busy" :disabled="busy || !alias.trim() || (!isProxy && (roundMinutes == null || limitMinutes == null)) || (!editing && !(isProxy ? url.trim() : mode === 'file' ? file : text.trim()))">保存</n-button></div></template>
+  </n-modal>
+  <n-modal v-model:show="batchOpen" preset="card" class="credential-dialog" :title="`修改 ${batchIds.length} 个账号的暂停时长`" aria-label="批量修改暂停时长"
+    :mask-closable="!busy" :closable="!busy" :close-on-esc="!busy" :content-style="{ overflowY: 'auto', minHeight: 0 }">
+    <form id="batch-pauses" class="credential-form" @submit.prevent="saveBatch">
+      <AccountPauseFields v-model:round="roundMinutes" v-model:limit="limitMinutes" batch />
+      <p v-if="formError" role="alert" class="error-text">{{ formError }}</p>
+    </form>
+    <template #footer><div class="form-actions"><n-button :disabled="busy" @click="batchOpen = false">取消</n-button>
+      <n-button type="primary" attr-type="submit" form="batch-pauses" :loading="busy" :disabled="busy || (roundMinutes == null && limitMinutes == null)">保存</n-button></div></template>
   </n-modal>
 </template>
 

@@ -190,7 +190,7 @@ def execute_test(task):
         changed = conn.execute(f'UPDATE {TABLES[kind]} SET tested_at=unixepoch(),test_result=? WHERE id=? AND test_id=?',
                      (json.dumps(results), identifier, task['id']))
         if changed.rowcount and authenticated and results[platform]['message'] == '平台限流':
-            pause_account(conn, identifier, int(db.settings(conn)['download_rate_limit_pause_minutes']))
+            pause_account(conn, identifier, rate_limit=True)
 
 
 if __name__ == '__main__':

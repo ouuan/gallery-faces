@@ -1,8 +1,8 @@
 import json
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import db, download_accounts as accounts
 from .security import cookie_bytes
@@ -10,6 +10,13 @@ from .security import cookie_bytes
 
 Platform = Literal['x', 'instagram']
 Kind = Literal['accounts', 'proxies']
+PauseMinutes = Annotated[int, Field(ge=0, le=10080)]
+
+
+class BatchPauseSettings(BaseModel):
+    ids: set[int] = Field(min_length=1, max_length=1000)
+    round_pause_minutes: PauseMinutes | None = None
+    rate_limit_pause_minutes: PauseMinutes | None = None
 
 
 class TestResult(BaseModel):
@@ -27,6 +34,8 @@ class Entry(BaseModel):
 
 
 class DownloadAccount(Entry):
+    round_pause_minutes: PauseMinutes
+    rate_limit_pause_minutes: PauseMinutes
     paused_until: int
     platform: Platform
     enabled: bool
@@ -45,6 +54,7 @@ def alias_value(value):
 
 
 def account_form(platform: Platform = Form(), alias: str = Form(), enabled: bool | None = Form(None),
+                 round_pause_minutes: PauseMinutes | None = Form(None), rate_limit_pause_minutes: PauseMinutes | None = Form(None),
                  proxy_id: int | None = Form(None), file: UploadFile | None = File(None), text: str | None = Form(None)):
     if file and text:
         raise HTTPException(400, '请选择一种 Cookie 输入方式')
@@ -56,17 +66,18 @@ def account_form(platform: Platform = Form(), alias: str = Form(), enabled: bool
             cookies = accounts.pasted_cookies(text, platform)
     except ValueError as error:
         raise HTTPException(400, str(error)) from None
-    return platform, alias_value(alias), enabled, proxy_id, cookies
+    return platform, alias_value(alias), enabled, proxy_id, cookies, round_pause_minutes, rate_limit_pause_minutes
 
 
 def save_account(conn, identifier, form):
-    platform, alias, enabled, proxy_id, cookies = form
+    platform, alias, enabled, proxy_id, cookies, round_minutes, limit_minutes = form
     if proxy_id is not None:
         accounts.lookup(conn, 'proxies', proxy_id)
     if identifier is None:
         if not cookies:
             raise HTTPException(400, '请上传或粘贴 Cookie')
-        return conn.execute('INSERT INTO download_accounts(platform,alias,enabled,proxy_id,cookies) VALUES(?,?,coalesce(?,1),?,?)', form).lastrowid
+        return conn.execute('''INSERT INTO download_accounts(platform,alias,enabled,proxy_id,cookies,round_pause_minutes,rate_limit_pause_minutes)
+            VALUES(?,?,coalesce(?,1),?,?,coalesce(?,1),coalesce(?,15))''', form).lastrowid
     previous = accounts.lookup(conn, 'accounts', identifier)
     if previous['platform'] != platform:
         raise HTTPException(400, '账号平台不可更改')
@@ -74,7 +85,9 @@ def save_account(conn, identifier, form):
         conn.execute(f'UPDATE download_accounts SET {accounts.RESET_TEST} WHERE id=?', (identifier,))
     if cookies:
         conn.execute('UPDATE download_accounts SET cookies=?,hint=NULL WHERE id=?', (cookies, identifier))
-    conn.execute('UPDATE download_accounts SET alias=?,enabled=coalesce(?,enabled),proxy_id=? WHERE id=?', (alias, enabled, proxy_id, identifier))
+    conn.execute('''UPDATE download_accounts SET alias=?,enabled=coalesce(?,enabled),proxy_id=?,
+        round_pause_minutes=coalesce(?,round_pause_minutes),rate_limit_pause_minutes=coalesce(?,rate_limit_pause_minutes)
+        WHERE id=?''', (alias, enabled, proxy_id, round_minutes, limit_minutes, identifier))
     return identifier
 
 
@@ -102,6 +115,18 @@ def routes(admin):
             accounts.lookup(conn, 'accounts', identifier)
             conn.execute('UPDATE download_accounts SET enabled=? WHERE id=?', (enabled, identifier))
         return {'enabled': enabled}
+
+    @router.patch('/accounts/batch/pauses')
+    def batch_pauses(body: BatchPauseSettings):
+        if body.round_pause_minutes is None and body.rate_limit_pause_minutes is None:
+            raise HTTPException(422, '请填写至少一项暂停时长')
+        with db.connect(True) as conn:
+            updated = conn.execute('''UPDATE download_accounts SET round_pause_minutes=coalesce(?,round_pause_minutes),
+                rate_limit_pause_minutes=coalesce(?,rate_limit_pause_minutes) WHERE id IN (SELECT value FROM json_each(?))''',
+                (body.round_pause_minutes, body.rate_limit_pause_minutes, json.dumps(sorted(body.ids))))
+            if updated.rowcount != len(body.ids):
+                raise HTTPException(404, '所选账号已变更，请刷新列表')
+        return {'updated': updated.rowcount}
 
     @router.get('/proxies', response_model=list[Proxy])
     def list_proxies():

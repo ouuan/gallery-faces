@@ -153,6 +153,42 @@
         }
       }
     },
+    "/api/v1/admin/accounts/batch/pauses": {
+      "patch": {
+        "summary": "Batch Pauses",
+        "operationId": "batch_pauses_api_v1_admin_accounts_batch_pauses_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchPauseSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/proxies": {
       "get": {
         "summary": "List Proxies",
@@ -6685,6 +6721,51 @@
         ],
         "title": "BatchFaceEditResult"
       },
+      "BatchPauseSettings": {
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "minItems": 1,
+            "uniqueItems": true,
+            "title": "Ids"
+          },
+          "round_pause_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10080.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Round Pause Minutes"
+          },
+          "rate_limit_pause_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10080.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Limit Pause Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ids"
+        ],
+        "title": "BatchPauseSettings"
+      },
       "BatchPurge": {
         "properties": {
           "usernames": {
@@ -6942,6 +7023,32 @@
             ],
             "title": "Enabled"
           },
+          "round_pause_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10080.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Round Pause Minutes"
+          },
+          "rate_limit_pause_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10080.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Limit Pause Minutes"
+          },
           "proxy_id": {
             "anyOf": [
               {
@@ -7067,6 +7174,32 @@
               }
             ],
             "title": "Enabled"
+          },
+          "round_pause_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10080.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Round Pause Minutes"
+          },
+          "rate_limit_pause_minutes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10080.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Limit Pause Minutes"
           },
           "proxy_id": {
             "anyOf": [
@@ -7839,6 +7972,18 @@
             "type": "object",
             "title": "Test Result"
           },
+          "round_pause_minutes": {
+            "type": "integer",
+            "maximum": 10080.0,
+            "minimum": 0.0,
+            "title": "Round Pause Minutes"
+          },
+          "rate_limit_pause_minutes": {
+            "type": "integer",
+            "maximum": 10080.0,
+            "minimum": 0.0,
+            "title": "Rate Limit Pause Minutes"
+          },
           "paused_until": {
             "type": "integer",
             "title": "Paused Until"
@@ -7875,6 +8020,8 @@
           "tested_at",
           "test_status",
           "test_result",
+          "round_pause_minutes",
+          "rate_limit_pause_minutes",
           "paused_until",
           "platform",
           "enabled",
@@ -12413,20 +12560,6 @@
       },
       "SettingsInput": {
         "properties": {
-          "download_round_pause_minutes": {
-            "type": "integer",
-            "maximum": 10080.0,
-            "minimum": 0.0,
-            "title": "Download Round Pause Minutes",
-            "default": 1
-          },
-          "download_rate_limit_pause_minutes": {
-            "type": "integer",
-            "maximum": 10080.0,
-            "minimum": 0.0,
-            "title": "Download Rate Limit Pause Minutes",
-            "default": 15
-          },
           "site_title": {
             "type": "string",
             "maxLength": 100,

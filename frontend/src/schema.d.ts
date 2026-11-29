@@ -40,6 +40,23 @@ export interface paths {
         patch: operations["set_enabled_api_v1_admin_accounts__identifier__patch"];
         trace?: never;
     };
+    "/api/v1/admin/accounts/batch/pauses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Batch Pauses */
+        patch: operations["batch_pauses_api_v1_admin_accounts_batch_pauses_patch"];
+        trace?: never;
+    };
     "/api/v1/admin/proxies": {
         parameters: {
             query?: never;
@@ -2058,6 +2075,15 @@ export interface components {
             /** Failures */
             failures: components["schemas"]["FaceEditFailure"][];
         };
+        /** BatchPauseSettings */
+        BatchPauseSettings: {
+            /** Ids */
+            ids: number[];
+            /** Round Pause Minutes */
+            round_pause_minutes?: number | null;
+            /** Rate Limit Pause Minutes */
+            rate_limit_pause_minutes?: number | null;
+        };
         /** BatchPurge */
         BatchPurge: {
             /** Usernames */
@@ -2137,6 +2163,10 @@ export interface components {
             alias: string;
             /** Enabled */
             enabled?: boolean | null;
+            /** Round Pause Minutes */
+            round_pause_minutes?: number | null;
+            /** Rate Limit Pause Minutes */
+            rate_limit_pause_minutes?: number | null;
             /** Proxy Id */
             proxy_id?: number | null;
             /** File */
@@ -2177,6 +2207,10 @@ export interface components {
             alias: string;
             /** Enabled */
             enabled?: boolean | null;
+            /** Round Pause Minutes */
+            round_pause_minutes?: number | null;
+            /** Rate Limit Pause Minutes */
+            rate_limit_pause_minutes?: number | null;
             /** Proxy Id */
             proxy_id?: number | null;
             /** File */
@@ -2418,6 +2452,10 @@ export interface components {
             test_result: {
                 [key: string]: components["schemas"]["TestResult"];
             };
+            /** Round Pause Minutes */
+            round_pause_minutes: number;
+            /** Rate Limit Pause Minutes */
+            rate_limit_pause_minutes: number;
             /** Paused Until */
             paused_until: number;
             /**
@@ -4077,16 +4115,6 @@ export interface components {
         /** SettingsInput */
         SettingsInput: {
             /**
-             * Download Round Pause Minutes
-             * @default 1
-             */
-            download_round_pause_minutes: number;
-            /**
-             * Download Rate Limit Pause Minutes
-             * @default 15
-             */
-            download_rate_limit_pause_minutes: number;
-            /**
              * Site Title
              * @default Gallery Faces
              */
@@ -4349,6 +4377,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Body_set_enabled_api_v1_admin_accounts__identifier__patch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    batch_pauses_api_v1_admin_accounts_batch_pauses_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchPauseSettings"];
             };
         };
         responses: {
