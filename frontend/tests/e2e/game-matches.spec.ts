@@ -83,16 +83,25 @@ test('admin can inspect both matches from one room without uploading', async ({ 
   await page.goto('/admin/game-matches');
   const result = await page.evaluate(async () => {
     async function request(path: string, body?: object, token?: string) {
-      return fetch('/api/v1' + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'X-Gallery-Request': '1', ...(token && { 'X-Room-Token': token }) }, body: JSON.stringify(body) });
+      const response = await fetch('/api/v1' + path, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'X-Gallery-Request': '1', ...(token && { 'X-Room-Token': token }) }, body: JSON.stringify(body) });
+      if (!response.ok) throw new Error(`${path} returned ${response.status}: ${await response.text()}`);
+      return response;
     }
-    const unauthorized = (await request('/admin/game-matches')).status;
+    const unauthorized = (await fetch('/api/v1/admin/game-matches')).status;
     const base = '/face-game/rooms';
     const host = await (await request(base, { nickname: '甲' })).json();
     const path = `${base}/${host.code}`;
-    await request(path + '/join', { nickname: '乙' });
+    const guest = await (await request(path + '/join', { nickname: '乙' })).json();
     let view = await (await request(path, undefined, host.token)).json();
     const firstMatch = view.match_id;
-    for (const action of ['start', 'finish', 'restart']) view = await (await request(path + '/actions', { action, stage: view.stage, match_id: view.match_id }, host.token)).json();
+    async function act(action: string, token: string) {
+      const response = await request(path + '/actions', { action, stage: view.stage, match_id: view.match_id }, token);
+      view = await response.json();
+    }
+    await act('start', host.token);
+    await act('finish', host.token);
+    await act('finish', guest.token);
+    await act('restart', host.token);
     await request('/login', { password: 'test-password' });
     return { unauthorized, code: host.code, firstMatch, secondMatch: view.match_id };
   });
