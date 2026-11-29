@@ -71,8 +71,8 @@ watch([endpoint, refresh], async ([path], [previousPath], cleanup) => {
       <p v-for="member in detail.players" :key="member.name" class="player-result">
         <strong>{{ member.name || '未填写昵称' }}</strong>
         <template v-if="detail.game === 'history-quiz'">
-          <span v-if="!detail.solo">{{ formatPoints(member.points) }} 分</span><span>平均偏差 {{ average(member.deviation, detail.settled) }}</span>
-          <span>已答 {{ detail.settled - member.unanswered }} 题</span>
+          <span v-if="!detail.solo">{{ formatPoints(member.points) }} 分</span><span>平均偏差 {{ average(member.deviation, member.settled_rounds) }}</span>
+          <span>已答 {{ member.settled_rounds - member.unanswered }} 题</span>
         </template>
         <template v-else>
           <template v-if="detail.solo">

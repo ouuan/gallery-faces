@@ -118,7 +118,6 @@ def router(parse, bounds):
             state = games.MatchState.model_validate_json(row['state'])
             player = next((member for member in state.players.values() if secrets.compare_digest(member.token.encode(), x_room_token.encode())), None)
             games.check(player, '没有此对局的参赛凭据', 403)
-            settled_before_streak = state.streak_winner is not None and player.id != state.streak_winner
             games.check(games.upload_eligible(state, player, game, row['solo'], row['phase']), '本局成绩不能上传')
             nickname = body.nickname if row['solo'] else player.name
             games.check(nickname and (row['solo'] or body.nickname in (None, nickname)), '请使用自己的昵称', 422)
@@ -128,12 +127,13 @@ def router(parse, bounds):
             conn.execute('INSERT OR IGNORE INTO game_boards VALUES(?,?,?,?)',
                          (board.id, game, board.settings.model_dump_json(), board.filters.model_dump_json()))
             best = conn.execute('SELECT * FROM game_records WHERE board=? AND nickname=?', (board.id, nickname)).fetchone()
-            rounds = state.streak_start_round if settled_before_streak and state.streak_start_round is not None else state.public_round
+            rounds = games.settled_rounds(state, player, game)
             deviation = player.deviation
             if game == 'history-quiz':
+                if rounds < state.settings.round_limit:
+                    span = player.locked_range_days if player.locked_rounds is not None else state.range_days
+                    deviation += (state.settings.round_limit - rounds) * span / 2
                 rounds = state.settings.round_limit
-                if state.settled < rounds:
-                    deviation += (rounds - state.settled) * state.range_days / 2
             result = Record(nickname=nickname, correct=player.public_correct, cells=player.correct_cells, deviation=deviation,
                             rounds=rounds, recorded_at=datetime.now(timezone.utc))
             updated = best is None or (prior is None and rank_key(board, result) < rank_key(board, Record(**best)))

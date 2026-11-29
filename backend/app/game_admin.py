@@ -21,6 +21,7 @@ class MatchSummary(BaseModel):
 
 class MemberResult(BaseModel):
     name: str
+    settled_rounds: int
     correct: int
     wrong: int
     disputed: int
@@ -78,7 +79,8 @@ def router(admin):
         games.check(row, '对局不存在或已失效', 404)
         state = games.MatchState.model_validate_json(row['state'])
         return MatchDetail(**summary(row, state), created_at=state.created_at, settings=state.settings, filters=state.filters, settled=state.settled,
-            players=[MemberResult(**vars(member), eliminated=member.eliminated(state.settings.single_life),
+            players=[MemberResult(**vars(member), settled_rounds=games.settled_rounds(state, member, row['game']),
+                eliminated=member.eliminated(state.settings.single_life, state.streak_winner),
                 points=float(state.scores.get(member.id, 0))) for member in state.players.values()])
 
     return routes

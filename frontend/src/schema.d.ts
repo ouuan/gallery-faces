@@ -3167,6 +3167,8 @@ export interface components {
         MemberResult: {
             /** Name */
             name: string;
+            /** Settled Rounds */
+            settled_rounds: number;
             /** Correct */
             correct: number;
             /** Wrong */
@@ -3379,6 +3381,13 @@ export interface components {
             answered: boolean;
             /** Ready */
             ready: boolean;
+            /**
+             * Settlement
+             * @enum {string}
+             */
+            settlement: "active" | "pending" | "settled";
+            /** Settled Rounds */
+            settled_rounds: number;
             /**
              * Public Correct
              * @default 0

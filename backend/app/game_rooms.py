@@ -115,6 +115,8 @@ class PlayerView(BaseModel):
     playing: bool
     answered: bool
     ready: bool
+    settlement: Literal['active', 'pending', 'settled']
+    settled_rounds: int
     public_correct: int = 0
     eligible: bool = False
     disputed: int = 0
@@ -224,9 +226,12 @@ class Player:
     disputed: int = 0
     early: int = 0
     late: int = 0
+    finishing: bool = False
+    locked_rounds: int | None = None
+    locked_range_days: int | None = None
 
-    def eliminated(self, single_life):
-        return single_life and (self.withdrawn or self.wrong + self.unanswered > 0)
+    def eliminated(self, single_life, winner=None):
+        return single_life and (self.withdrawn or self.wrong + self.unanswered > 0 or (self.finishing and self.id != winner))
 
 
 def check(condition, message, status=409):
@@ -272,14 +277,24 @@ class GridRound:
         return True
 
 
+def settled_rounds(match, player, game):
+    if player.locked_rounds is not None:
+        return player.locked_rounds
+    if match.streak_winner and player.id != match.streak_winner and match.streak_start_round is not None:
+        return match.streak_start_round
+    return match.settled if game == 'history-quiz' else match.public_round
+
+
 def upload_eligible(match, player, game, solo, phase):
     if not (player.eligible and match.round and (match.settings.single_life or match.settings.round_limit)):
         return False
     if match.settings.grid and not solo:
         return False
-    if game == 'history-quiz' and match.settled < match.settings.round_limit and match.range_days is None:
-        return False
-    return phase == 'finished' or (match.streak_winner is not None and player.id != match.streak_winner)
+    if game == 'history-quiz':
+        span = match.range_days if player.locked_rounds is None else player.locked_range_days
+        if settled_rounds(match, player, game) < match.settings.round_limit and span is None:
+            return False
+    return player.locked_rounds is not None or phase == 'finished' or (match.streak_winner is not None and player.id != match.streak_winner)
 
 
 class Room:
@@ -354,7 +369,10 @@ class Room:
         return {player.id for player in self.players.values() if player.online}
 
     def survivors(self):
-        return {player.id for player in self.players.values() if not player.eliminated(self.settings.single_life)}
+        return {player.id for player in self.players.values() if not player.finishing and not player.eliminated(self.settings.single_life)}
+
+    def active_playing(self):
+        return {key for key in self.playing if not self.players[key].finishing}
 
     def grid_gap(self):
         if self.solo or not (self.settings.grid and self.settings.single_life):
@@ -390,17 +408,41 @@ class Room:
         if self.round > self.public_round:
             self.public_round = self.round
             if self.game == 'face-game':
-                for key, player in self.players.items():
-                    if player.public_stopped:
-                        continue
-                    right = not self.accepted and not self.void and key in self.answers and self.answers[key] == self.correct
-                    player.public_correct += int(right)
-                    if self.settings.single_life and not right:
-                        player.public_stopped = True
+                for player in self.players.values():
+                    self.record_public_answer(player)
+            for player in self.players.values():
+                if player.finishing and player.locked_rounds is None:
+                    self.lock_result(player, self.round)
+
+    def record_public_answer(self, player):
+        if player.public_stopped or player.locked_rounds is not None:
+            return
+        right = not self.accepted and not self.void and player.id in self.answers and self.answers[player.id] == self.correct
+        player.public_correct += int(right)
+        if self.settings.single_life and not right:
+            player.public_stopped = True
+
+    def lock_result(self, player, rounds):
+        player.locked_rounds = rounds
+        player.locked_range_days = getattr(self, 'range_days', None)
+        if not self.round:
+            player.eligible = False
+
+    def lock_scored_result(self, player):
+        if self.game == 'face-game':
+            self.record_public_answer(player)
+        self.lock_result(player, self.round)
+
+    def settlement_status(self, player):
+        if self.phase == 'finished' or player.locked_rounds is not None or (self.streak_winner and player.id != self.streak_winner):
+            return 'settled'
+        return 'pending' if player.finishing else 'active'
 
     async def next_question(self):
         self.record_public_round()
-        participants = self.survivors() if self.settings.single_life else self.online()
+        participants = self.survivors()
+        if not self.settings.single_life:
+            participants &= self.online()
         minimum = self.minimum
         if self.round and len(participants) == 1:
             survivor = next(iter(participants))
@@ -416,7 +458,7 @@ class Room:
             self.enter('finished')
             return
         if len(participants) < minimum:
-            self.message = '等待至少两位玩家在线'
+            self.message = '等待参赛玩家上线' if minimum == 1 else '等待至少两位玩家在线'
             self.enter('waiting')
             return
         try:
@@ -429,7 +471,7 @@ class Room:
         self.push_requested = False
         self.round += 1
         for key, player in self.players.items():
-            if key not in participants and not player.eliminated(self.settings.single_life):
+            if key not in participants and not player.finishing and not player.eliminated(self.settings.single_life):
                 player.eligible = False
         self.playing, self.answers, self.ready, self.outcomes = participants, {}, set(), {}
         self.proposer = self.proposal = self.accepted = None
@@ -442,7 +484,9 @@ class Room:
 
     @property
     def minimum(self):
-        return 1 if self.solo else 2
+        if self.solo or (not self.settings.single_life and self.phase not in ('lobby', 'finished')):
+            return 1
+        return 2
 
     def score(self):
         person = self.question['face']['person_id']
@@ -469,6 +513,10 @@ class Room:
         return body.choice
 
     def reveal(self):
+        if self.game == 'history-quiz' or self.accepted is not None:
+            for player in self.players.values():
+                if player.finishing and player.locked_rounds is None:
+                    self.lock_scored_result(player)
         final_round = self.settings.single_life and len(self.survivors()) < self.minimum and not self.grid_gap()
         self.enter('reveal', None if self.solo else self.settings.continue_seconds or (10 if final_round else None))
 
@@ -484,8 +532,9 @@ class Room:
 
     async def advance(self):
         expired = self.deadline is not None and clock() >= self.deadline
+        active = self.active_playing()
         if self.phase == 'loading':
-            if expired or (self.online() & self.playing) <= self.loaded:
+            if expired or (self.online() & active) <= self.loaded:
                 started = min(clock(), self.deadline)
                 if self.grid:
                     self.grid.started = started
@@ -494,25 +543,56 @@ class Room:
                 expired = clock() >= self.deadline
         if self.phase == 'answer':
             if self.grid:
-                eligible = self.online() & self.playing
-                if not expired and (not eligible or not eligible <= self.grid.passed):
+                eligible = self.online() & active
+                if not expired and not self.ending and (not eligible or not eligible <= self.grid.passed):
                     return
                 self.grid.ended_by_pass = True
                 if self.solo and not self.grid.attempts:
                     self.players[self.host].unanswered += 1
-            elif not expired and not all(key in self.answers or self.players[key].withdrawn for key in self.playing):
+            elif not expired and not self.ending and not all(key in self.answers or self.players[key].withdrawn for key in active):
                 return
             self.score()
             self.reveal()
+            if self.ending:
+                self.enter('finished')
         elif self.phase == 'reveal':
-            eligible = self.online() & self.playing
-            if expired or (eligible and eligible <= self.ready) or (not eligible and len(self.online()) >= 2):
+            eligible = self.online() & active
+            if self.ending:
+                self.enter('finished')
+            elif expired or (eligible and eligible <= self.ready) or (not eligible and self.online() & self.survivors()):
                 await self.next_question()
         elif self.phase == 'draft' and expired:
             self.proposer = None
             self.reveal()
-        elif self.phase == 'vote' and (expired or self.playing <= self.votes.keys()):
+        elif self.phase == 'vote' and (expired or active <= self.votes.keys()):
             self.settle()
+
+    def finish_player(self, player):
+        check(self.phase not in ('lobby', 'finished'), '当前无法结算')
+        if player.finishing:
+            return
+        key = player.id
+        if (self.phase == 'reveal' and self.settings.single_life and self.survivors() == {key}
+                and not self.grid_gap() and self.streak_winner is None):
+            self.streak_winner, self.streak_start_round = key, self.round
+        player.finishing = True
+        submitted = key in self.answers or (self.grid and any(member == key for member, _, _ in self.grid.attempts))
+        if self.phase in ('loading', 'answer') and not submitted:
+            self.playing.discard(key)
+        if key not in self.playing or self.phase == 'waiting' or self.round == self.public_round:
+            self.lock_result(player, settled_rounds(self, player, self.game))
+        elif self.phase == 'reveal' and (self.game == 'history-quiz' or self.accepted is not None):
+            self.lock_scored_result(player)
+        if self.phase == 'draft' and self.proposer == key:
+            self.proposer = None
+            self.reveal()
+        self.ending = all(member.finishing for member in self.players.values()) or self.streak_winner == key
+        if self.ending and self.phase != 'vote':
+            if self.phase in ('answer', 'loading') and (self.answers or (self.grid and self.grid.attempts)):
+                return
+            if self.phase in ('answer', 'loading'):
+                self.question = None
+            self.enter('finished')
 
     async def act(self, player, body, save):
         action, key = body.action, player.id
@@ -535,6 +615,7 @@ class Room:
         if action in ('start', 'restart', 'settings', 'kick'):
             check(key == self.host, '仅房主可操作', 403)
         if action in ('image_loaded', 'answer', 'give_up', 'ready', 'draft', 'cancel', 'submit', 'vote'):
+            check(not player.finishing, '你已结束本局，正在观战', 403)
             check(key in self.playing and not player.withdrawn, '已淘汰，只能观战' if self.settings.single_life else '从下一题起参赛', 403)
         if action == 'kick':
             check(self.phase == 'lobby', '仅可在开局前移出玩家')
@@ -551,7 +632,7 @@ class Room:
                     self.settings.round_limit = 0
         elif action == 'start':
             minimum = 1 if self.phase == 'waiting' and (self.grid_gap() or self.streak_winner) else self.minimum
-            check(self.phase in ('lobby', 'waiting') and len(self.online()) >= minimum, '在线人数不足')
+            check(self.phase in ('lobby', 'waiting') and len(self.online() & self.survivors()) >= minimum, '在线人数不足')
             await self.next_question()
         elif action == 'restart':
             check(self.phase == 'finished', '仅可在对战结束后重新开始')
@@ -559,6 +640,8 @@ class Room:
             for member in self.players.values():
                 member.correct = member.wrong = member.correct_cells = member.unanswered = member.deviation = 0
                 member.withdrawn = False
+                member.finishing = False
+                member.locked_rounds = member.locked_range_days = None
                 member.eligible = True
                 member.public_correct = 0
                 member.public_stopped = False
@@ -639,6 +722,8 @@ class Room:
         elif action == 'vote':
             check(self.phase == 'vote' and key not in self.votes and body.support is not None, '当前不能投票')
             self.votes[key] = body.support
+        elif action == 'finish' and not self.solo:
+            self.finish_player(player)
         elif action == 'finish':
             check(self.phase != 'finished', '对战已经结束')
             check(key == (self.streak_winner or self.host), '仅冲榜玩家可结算' if self.streak_winner else '仅房主可操作', 403)
@@ -648,10 +733,10 @@ class Room:
                     self.question = None
                 self.enter('finished')
         elif action == 'leave':
-            if self.phase != 'finished' and not self.can_upload(player):
+            if self.phase != 'finished' and not player.finishing and not self.can_upload(player):
                 player.eligible = False
             player.seen = clock() - RETENTION
-            if self.settings.single_life and self.round and self.phase != 'finished':
+            if self.settings.single_life and self.round and self.phase != 'finished' and not player.finishing:
                 player.withdrawn = True
                 survivors = self.survivors()
                 if len(survivors) <= 1 and not self.grid_gap() and (self.streak_winner is None or self.streak_winner == key):
@@ -698,8 +783,10 @@ class Room:
                         remaining=None if self.deadline is None else max(0, self.deadline - clock()),
                         grid=grid, players=[PlayerView(id=item.id, name=item.name, correct=item.correct, correct_cells=item.correct_cells,
                                             wrong=item.wrong + (len(grid.wrong_choices) if grid and not revealed and item == player else 0),
-                                            unanswered=item.unanswered, eliminated=item.eliminated(self.settings.single_life), online=item.online,
-                                            playing=item.id in self.playing, answered=item.id in self.answers,
+                                            unanswered=item.unanswered, eliminated=item.eliminated(self.settings.single_life, self.streak_winner), online=item.online,
+                                            playing=item.id in self.playing and not item.finishing, answered=item.id in self.answers,
+                                            settlement=self.settlement_status(item),
+                                            settled_rounds=settled_rounds(self, item, self.game),
                                             ready=item.id in self.ready, public_correct=item.public_correct, disputed=item.disputed,
                                             early=item.early, late=item.late,
                                             eligible=self.can_upload(item)) for item in self.players.values()],
@@ -760,6 +847,8 @@ class HistoryRoom(Room):
         midpoint_deviation = abs((midpoint - correct).days)
         self.midpoint_total += midpoint_deviation
         for key, player in self.players.items():
+            if player.locked_rounds is not None:
+                continue
             player.deviation += deviations.get(key, midpoint_deviation)
             if key in self.answers:
                 player.early += int(self.answers[key] < correct)
@@ -770,7 +859,8 @@ class HistoryRoom(Room):
     def question_view(self, player, question, revealed):
         history = HistoryStatus(photo=HistoryPhoto(**question) if question else None,
                                 my_guess=self.answers.get(player.id), guesses=self.answers if revealed else None,
-                                correct_date=question['correct_date'] if revealed else None, settled=self.settled, range_days=self.range_days,
+                                correct_date=question['correct_date'] if revealed else None, settled=self.settled,
+                                range_days=player.locked_range_days if player.locked_rounds is not None else self.range_days,
                                 scores={key: float(self.scores.get(key, 0)) for key in self.players},
                                 closest=self.closest if revealed else None,
                                 total_deviations={key: member.deviation for key, member in self.players.items()})

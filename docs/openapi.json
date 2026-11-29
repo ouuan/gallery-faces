@@ -9853,6 +9853,10 @@
             "type": "string",
             "title": "Name"
           },
+          "settled_rounds": {
+            "type": "integer",
+            "title": "Settled Rounds"
+          },
           "correct": {
             "type": "integer",
             "title": "Correct"
@@ -9893,6 +9897,7 @@
         "type": "object",
         "required": [
           "name",
+          "settled_rounds",
           "correct",
           "wrong",
           "disputed",
@@ -10432,6 +10437,19 @@
             "type": "boolean",
             "title": "Ready"
           },
+          "settlement": {
+            "type": "string",
+            "enum": [
+              "active",
+              "pending",
+              "settled"
+            ],
+            "title": "Settlement"
+          },
+          "settled_rounds": {
+            "type": "integer",
+            "title": "Settled Rounds"
+          },
           "public_correct": {
             "type": "integer",
             "title": "Public Correct",
@@ -10469,7 +10487,9 @@
           "online",
           "playing",
           "answered",
-          "ready"
+          "ready",
+          "settlement",
+          "settled_rounds"
         ],
         "title": "PlayerView"
       },

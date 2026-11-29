@@ -37,8 +37,8 @@ async function upload() {
 <template>
   <section aria-labelledby="public-score-title" class="upload">
     <h2 id="public-score-title">公开成绩</h2>
-    <p v-if="room.history && room.history.settled < room.settings.round_limit && room.history.range_days != null">
-      公开榜按全部 {{ room.settings.round_limit }} 题计算平均偏差。剩余 {{ room.settings.round_limit - room.history.settled }} 题，每题计 {{ room.history.range_days / 2 }} 天偏差。
+    <p v-if="room.history && player.settled_rounds < room.settings.round_limit && room.history.range_days != null">
+      公开榜按全部 {{ room.settings.round_limit }} 题计算平均偏差。剩余 {{ room.settings.round_limit - player.settled_rounds }} 题，每题计 {{ room.history.range_days / 2 }} 天偏差。
     </p>
     <strong v-if="!room.history && player.public_correct !== player.correct">房内答对 {{ player.correct }} 题 · 公开成绩 {{ player.public_correct }} 题</strong>
     <form @submit.prevent="upload"><label v-if="room.solo">上榜昵称<n-input :value="submittedName || nickname" :disabled="!!submittedName || busy" :maxlength="24" :input-props="{ autocomplete: 'nickname' }" @update:value="nickname = $event" /></label>

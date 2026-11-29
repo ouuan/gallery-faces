@@ -8,8 +8,12 @@ export const middleDay = (photo: HistoryPhoto) => Math.floor((dayNumber(photo.fi
 export const average = (total: number, count: number) => count ? `${(total / count).toFixed(1)} 天` : '—';
 export const formatPoints = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 5 }).format;
 type HistoryStatus = components['schemas']['HistoryStatus'];
-export function compareHistory(history: HistoryStatus, first: number, second: number) {
-  return history.scores[second]! - history.scores[first]! || history.total_deviations[first]! - history.total_deviations[second]!;
+type RankedPlayer = Pick<components['schemas']['PlayerView'], 'id' | 'settled_rounds'>;
+export function compareHistory(history: HistoryStatus, first: RankedPlayer, second: RankedPlayer) {
+  const points = history.scores[second.id]! - history.scores[first.id]!;
+  if (points) return points;
+  if (!first.settled_rounds || !second.settled_rounds) return second.settled_rounds - first.settled_rounds;
+  return history.total_deviations[first.id]! * second.settled_rounds - history.total_deviations[second.id]! * first.settled_rounds;
 }
 export function closestResult(history: HistoryStatus, players: { id: number; name: string }[], me: number) {
   const { closest, correct_date, guesses } = history;

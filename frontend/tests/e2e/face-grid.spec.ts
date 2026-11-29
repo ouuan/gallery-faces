@@ -169,7 +169,7 @@ test('grid players can retry privately and see all attempted options after the r
   await host.keyboard.up('Space');
   await expect(host.locator('.grid-mask')).toHaveCount(0);
   await expect(host.getByRole('button', { name: '都不是', exact: true }).locator('.option-tally')).toHaveCount(0);
-  await host.getByRole('button', { name: '结束对战' }).click();
+  for (const player of [host, guest, late]) await player.getByRole('button', { name: '结束我的游戏' }).click();
   await expect(late.getByRole('group', { name: '我的战绩' })).toContainText('第 1 名');
   await expect(late.getByRole('group', { name: '我的战绩' })).toContainText('每边 10 格');
   await expect(host.getByRole('group', { name: '我的战绩' })).toContainText('并列第 2 名');

@@ -12,6 +12,43 @@ from test_workflows import client
 ROOMS = '/api/v1/history-quiz/rooms'
 
 
+def test_personal_date_result_survives_later_questions_and_upload(client, monkeypatch):
+    with db.connect(True) as conn:
+        for day in ('01', '08', '10'):
+            photo(conn, date=f'2026-01-{day}T12:00:00Z')
+    monkeypatch.setattr(photo_draw, 'draw', lambda *args, **kwargs: [(2, 2)])
+    host = client.post(ROOMS, json={'nickname': '甲', 'settings': {'round_limit': 4}}).json()
+    path = f"{ROOMS}/{host['code']}"
+    def join(name):
+        return client.post(path + '/join', json={'nickname': name}).json()
+    guest, spectator = join('乙'), join('丙')
+    view = client.get(path, headers={'X-Room-Token': host['token']}).json()
+    def act(who, action, **fields):
+        nonlocal view
+        response = client.post(path + '/actions', headers={'X-Room-Token': who['token']}, json={
+            'action': action, 'stage': view['stage'], 'match_id': view['match_id'], **fields})
+        assert response.status_code == 200, response.text
+        view = response.json()
+    def upload(who):
+        return client.post(f"/api/v1/history-quiz/matches/{view['match_id']}/score", json={}, headers={'X-Room-Token': who['token']})
+    act(host, 'start'); act(spectator, 'finish')
+    act(host, 'image_loaded'); act(guest, 'image_loaded')
+    act(guest, 'answer', guess_date='2026-01-07'); act(guest, 'finish')
+    assert view['players'][1]['settlement'] == 'pending' and upload(guest).status_code == 409
+    game_rooms.rooms.clear()
+    act(host, 'answer', guess_date='2026-01-03')
+    assert view['history']['closest'] == [2] and view['history']['scores']['2'] == 1
+    assert view['players'][1]['settled_rounds'] == 1 and view['players'][1]['settlement'] == 'settled'
+    result = upload(guest).json()
+    assert (result['deviation'], result['rounds']) == (14.5, 4)
+    assert upload(spectator).json()['deviation'] == 18
+    act(host, 'ready'); act(host, 'image_loaded'); act(host, 'answer', guess_date='2026-01-08')
+    assert view['history']['total_deviations'] == {'1': 5, '2': 1, '3': 0}
+    assert [player['settled_rounds'] for player in view['players']] == [2, 1, 0]
+    assert all(player['unanswered'] == 0 for player in view['players'])
+    assert upload(guest).json() == result | {'updated': False}
+
+
 @pytest.mark.parametrize('finish_at', ['first_loading', 'reveal', 'next_answer', 'failed_draw'])
 def test_early_upload_counts_half_the_date_span_per_unsettled_question(client, monkeypatch, finish_at):
     with db.connect(True) as conn:
@@ -163,8 +200,11 @@ def test_history_room_midpoint_timeout_backfill_and_reconnect(client, monkeypatc
         act(who, 'ready')
     preload(member, guest, late)
     now[0] += 3
-    empty = read(guest)['history']
+    view = read(guest)
+    empty = view['history']
     assert empty['closest'] == [] and empty['scores'] == tied['scores']
-    act(member, 'finish'); restarted = act(member, 'restart')
+    for who in (member, guest, late):
+        view = act(who, 'finish', view=view)
+    restarted = act(member, 'restart', view=view)
     assert restarted['history']['settled'] == 0 and not any(restarted['history']['total_deviations'].values())
     assert restarted['history']['closest'] is None and not any(restarted['history']['scores'].values())

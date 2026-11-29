@@ -6,9 +6,10 @@ const history = { photo: null, my_guess: null, correct_date: '2026-01-10', settl
   scores: { 1: 1.5, 2: 0.5, 3: 0.5 }, total_deviations: { 1: 12, 2: 8, 3: 3 } };
 const players = [{ id: 1, name: '甲' }, { id: 2, name: '乙' }, { id: 3, name: '丙' }];
 
-test('points take priority over total deviation; equal records share a rank', () => {
-  expect([2, 3, 1].sort((first, second) => compareHistory(history, first, second))).toEqual([1, 3, 2]);
-  expect(compareHistory({ ...history, total_deviations: { 2: 3, 3: 3 } }, 2, 3)).toBe(0);
+test('points take priority over personal mean deviation and equal means share a rank', () => {
+  const ranked = players.map(player => ({ ...player, settled_rounds: player.id === 2 ? 4 : 1 }));
+  expect([...ranked].sort((first, second) => compareHistory(history, first, second)).map(player => player.id)).toEqual([1, 2, 3]);
+  expect(compareHistory({ ...history, total_deviations: { 2: 12, 3: 3 } }, ranked[1], ranked[2])).toBe(0);
 });
 
 test('reveal names the closest players and avoids repeating the viewer’s own result', () => {

@@ -86,7 +86,7 @@ def test_host_restarts_finished_room(match, single_life):
     if single_life:
         act('ready'); finished = act('ready', 1)
     else:
-        finished = act('finish')
+        act('finish'); finished = act('finish', 1)
     assert finished['phase'] == 'finished'
     act('restart', 1, status=403)
     new = act('restart')
@@ -127,7 +127,7 @@ def test_round_limit_finishes_after_last_reveal(match, automatic):
 
 def test_restart_alone_reopens_lobby(match):
     join, state, act, _ = match
-    act('start'); act('finish'); act('leave', 1)
+    act('start'); act('finish', 1); act('finish'); act('leave', 1)
     new = act('restart')
     assert new['phase'] == 'lobby' and new['round'] == 0 and new['photo'] is None
     assert [player['name'] for player in new['players']] == ['甲']
@@ -178,7 +178,9 @@ def test_shared_round_feedback_and_reconnect(match):
     act('ready')
     assert act('ready', 1)['phase'] == 'answer'
     assert state(2)['players'][2]['playing']
-    assert act('finish')['phase'] == 'finished'
+    assert act('finish')['phase'] == 'answer'
+    act('finish', 2)
+    assert act('finish', 1)['phase'] == 'finished'
 
 
 @pytest.mark.parametrize(('proposal', 'choice', 'void'), [({'suggested_person_id': 7}, None, False), ({'not_face': True}, None, True), ({}, None, True)])
@@ -188,7 +190,8 @@ def test_vote_effect_and_pending_finish(match, proposal, choice, void):
     act('draft'); act('submit', **proposal)
     assert act('finish')['phase'] == 'vote'
     final = act('vote', 1, support=True)
-    assert final['phase'] == 'finished' and final['void'] == void and final['correct_choice'] == choice
+    assert final['phase'] == 'reveal' and final['void'] == void and final['correct_choice'] == choice
+    assert final['players'][0]['settlement'] == 'settled' and final['players'][0]['eligible']
     assert [player['correct'] for player in final['players']] == [0, int(not void)]
     assert [player['wrong'] for player in final['players']] == [int(not void), 0]
 
@@ -288,6 +291,17 @@ def test_start_and_kick_share_the_lobby_lock(client, match):
     assert len(state()['players']) == (2 if start == 200 else 1)
 
 
+def test_lone_player_continues_to_limit_after_unanswered_finish(match):
+    _, state, act, _ = match
+    act('settings', settings={'round_limit': 2})
+    act('start')
+    settled = act('finish', 1)['players'][1]
+    assert settled['settlement'] == 'settled' and settled['settled_rounds'] == 0 and settled['eligible']
+    act('answer', 1, choice=1, status=403)
+    for _ in range(2):
+        act('answer', choice=1); act('ready')
+    assert state()['phase'] == 'finished' and state()['players'][0]['correct'] == 2
+    assert state()['players'][1] == settled
 
 
 def test_tallies_exclude_unanswered_but_include_none(match):
@@ -402,7 +416,9 @@ def test_grid_round_privacy_timing_and_rescore(match):
     load_grid(act, 3)
     now[0] += 0.5
     act('answer', choice=None)
-    assert scores(act('finish')) == scores(corrected)
+    assert act('finish')['players'][0]['settlement'] == 'pending'
+    act('finish', 1)
+    assert scores(act('finish', 2)) == [(0, 2, 0), (0, 0, 0), (1, 0, 2)]
     assert scores(act('restart')) == [(0, 0, 0)] * 3
 
 
@@ -500,7 +516,7 @@ def test_grid_life_only_eliminates_attempted_wrong_answer(match):
     now[0] += 3
     players = state()['players']
     assert [player['eliminated'] for player in players] == [True, False, False]
-    act('finish'); again = act('restart')
+    act('finish'); act('finish', 1); act('finish', 2); again = act('restart')
     assert again['match_id'] != start['match_id']
     with db.connect() as conn:
         assert conn.execute('SELECT count(*) FROM game_matches WHERE code=?', (start['code'],)).fetchone()[0] == 2
@@ -536,17 +552,24 @@ def test_grid_life_last_survivor_chases_leader(match, last_action):
 
 
 @pytest.mark.parametrize('advance_before_finish', [False, True])
-def test_face_early_finish_uploads_only_settled_answers(client, match, advance_before_finish):
-    _, _, act, _ = match
+def test_face_early_finish_keeps_submitted_answers(client, match, advance_before_finish):
+    _, state, act, _ = match
     start = act('start'); act('answer', choice=1); act('answer', 1, choice=1)
     if advance_before_finish:
         act('ready'); act('ready', 1); act('answer', choice=1)
-    final = act('finish')
-    assert final['players'][0]['eligible'] and final['players'][0]['public_correct'] == 1
+    assert act('finish')['players'][0]['settlement'] == 'pending'
+    game_rooms.rooms.clear()
+    if advance_before_finish:
+        act('answer', 1, choice=1)
+    final = act('ready', 1)
+    rounds = 2 if advance_before_finish else 1
+    assert final['players'][0]['eligible'] and final['players'][0]['public_correct'] == rounds
     room = game_rooms.rooms[start['code']]
     response = client.post(f"/api/v1/face-game/matches/{final['match_id']}/score", json={},
                            headers={'X-Room-Token': room.players[1].token})
-    assert response.status_code == 200 and response.json()['rounds'] == 1 and response.json()['correct'] == 1
+    assert response.status_code == 200 and response.json()['rounds'] == response.json()['correct'] == rounds
+    act('answer', 1, choice=1); act('ready', 1)
+    assert state()['players'][0] == final['players'][0]
 
 
 def test_direct_life_winner_can_extend_public_streak(client, match):
@@ -587,7 +610,7 @@ def test_streak_winner_banks_after_failed_draw(client, match, monkeypatch, winne
     assert act('push_streak', winner)['phase'] == 'waiting'
     assert act('start')['phase'] == 'waiting'
     game_rooms.rooms.clear()
-    act('finish', opponent, status=403)
+    assert act('finish', opponent)['phase'] == 'waiting'
     final = act('finish', winner)
     assert final['phase'] == 'finished' and state(winner)['players'][winner]['eligible']
     response = client.post(f"/api/v1/face-game/matches/{start['match_id']}/score", json={},
@@ -609,6 +632,31 @@ def test_correction_can_restore_room_life_but_never_public_streak(match):
     act('ready'); final = act('ready', 1)
     assert final['phase'] == 'finished'
     assert [(player['correct'], player['public_correct'], player['eligible']) for player in state()['players']] == [(3, 1, True), (2, 1, True)]
+
+
+def test_eliminated_host_can_bank_without_ending_survivors_streak(match):
+    _, state, act, _ = match
+    act('settings', settings={'single_life': True})
+    act('start'); act('answer', choice=2); act('answer', 1, choice=1)
+    assert act('finish')['phase'] == 'reveal' and state(1)['can_push_streak']
+    assert act('push_streak', 1)['streak_winner'] == 2
+    frozen = state()['players'][0]
+    assert frozen['eligible'] and frozen['settled_rounds'] == 1
+    act('answer', 1, choice=1)
+    final = act('finish', 1)
+    assert final['phase'] == 'finished' and final['streak_winner'] == 2
+    assert final['players'][0] == frozen and final['players'][1]['public_correct'] == 2
+
+
+def test_all_finish_during_vote_counts_votes_already_cast(match):
+    join, _, act, _ = match
+    join('丙')
+    act('start'); act('answer', choice=1); act('answer', 1, choice=2); act('answer', 2, choice=2)
+    act('draft'); act('submit', suggested_person_id=2); act('vote', 1, support=True)
+    act('finish'); act('finish', 1); final = act('finish', 2)
+    assert final['phase'] == 'finished' and final['accepted']
+    assert [player['correct'] for player in final['players']] == [0, 1, 1]
+    assert all(player['settled_rounds'] == 1 and player['public_correct'] == 0 for player in final['players'])
 
 
 def test_single_life_spectators_and_locked_roster(client, match):

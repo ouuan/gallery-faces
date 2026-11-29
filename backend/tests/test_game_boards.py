@@ -28,6 +28,20 @@ def test_only_active_grid_settings_distinguish_boards():
     assert (direct.grid_size, direct.grid_seconds) == (defaults.grid_size, defaults.grid_seconds)
 
 
+def test_face_board_ranks_by_correct_then_grid_cells_only():
+    def record(correct, cells, rounds):
+        return game_boards.Record(nickname='甲', correct=correct, cells=cells, rounds=rounds,
+                                  deviation=0, recorded_at=datetime.fromisoformat('2026-11-29'))
+    for grid in (False, True):
+        board = game_boards.Board(id='test', game='face-game', settings=game_rooms.RoomSettings(grid=grid), filters=game_rooms.GameFilters())
+        def rank(correct, cells, rounds):
+            return game_boards.rank_key(board, record(correct, cells, rounds))
+        assert rank(2, 9, 10) < rank(1, 1, 1)
+        assert rank(2, 8, 2) == rank(2, 8, 10)
+        assert (rank(2, 8, 2) < rank(2, 9, 2)) == grid
+        assert (rank(2, 8, 2) == rank(2, 9, 2)) != grid
+
+
 def test_upload_atomic_best_and_time_survive_cleanup(client, monkeypatch):
     monkeypatch.setattr('app.photo_draw.random.random', lambda: 1)
     with db.connect(True) as conn:
