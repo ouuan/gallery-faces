@@ -505,23 +505,26 @@ def test_grid_life_last_survivor_chases_leader(match, last_action):
 
 
 def test_direct_life_winner_can_extend_public_streak(client, match):
-    _, state, act, _ = match
+    join, state, act, _ = match
+    join('丙')
     act('settings', settings={'single_life': True, 'continue_seconds': 0})
-    start = act('start'); act('answer', choice=2); act('answer', 1, choice=1)
+    start = act('start'); act('answer', choice=2); act('answer', 1, choice=1); act('answer', 2, choice=2)
     assert not state()['can_push_streak'] and state(1)['can_push_streak']
-    act('push_streak', status=409); act('ready'); act('push_streak', 1)
+    act('push_streak', status=409); act('ready'); act('ready', 2); act('push_streak', 1)
     game_rooms.rooms.clear()
     view = state(1)
     assert view['phase'] == 'answer' and view['streak_winner'] == 2
-    assert [player['eligible'] for player in view['players']] == [True, False]
+    assert [player['eligible'] for player in view['players']] == [True, False, True]
     room = game_rooms.rooms[start['code']]
     def upload(who):
         return client.post(f"/api/v1/face-game/matches/{start['match_id']}/score", json={}, headers={'X-Room-Token': room.players[who].token})
-    assert upload(1).status_code == 200 and upload(2).status_code == 409
+    assert upload(1).json()['rounds'] == 1 and upload(2).status_code == 409
     act('leave'); act('answer', 1, choice=1); act('push_streak', 1)
     act('answer', 1, choice=2); final = act('ready', 1)
     assert final['phase'] == 'finished' and final['streak_winner'] == 2
-    assert upload(2).json()['correct'] == 2
+    assert upload(3).json()['rounds'] == 1
+    winner = upload(2).json()
+    assert (winner['correct'], winner['rounds']) == (2, 3)
 
 
 def test_correction_can_restore_room_life_but_never_public_streak(match):

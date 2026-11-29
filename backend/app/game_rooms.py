@@ -292,6 +292,7 @@ class Room:
         self.loaded = set()
         self.public_round = 0
         self.streak_winner = None
+        self.streak_start_round = None
         self.push_requested = False
         self.natural = False
         self.grid = None
@@ -387,7 +388,9 @@ class Room:
         if self.round and len(participants) == 1:
             survivor = next(iter(participants))
             if self.push_requested and not self.players[survivor].public_stopped:
-                self.streak_winner = survivor
+                if self.streak_winner is None:
+                    self.streak_winner = survivor
+                    self.streak_start_round = self.round
                 minimum = 1
             elif self.grid_gap():
                 minimum = 1
@@ -757,6 +760,7 @@ polls = 0
 
 class MatchState(BaseModel):
     streak_winner: int | None = None
+    streak_start_round: int | None = None
     push_requested: bool = False
     created_at: datetime | None = None
     natural: bool
