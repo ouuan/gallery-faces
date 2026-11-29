@@ -259,6 +259,37 @@ def test_capacity_visibility_and_expiry(client, match):
     assert state()['detail'] == '房间不存在或已失效'
 
 
+def test_lobby_kick_revokes_old_seat_and_allows_rejoin(client, match):
+    join, state, act, _ = match
+    act('kick', 1, status=403, target_id=1)
+    for target in (1, 99, None):
+        act('kick', status=422, target_id=target)
+    lobby = state()
+    assert len(act('kick', target_id=2)['players']) == 1
+    game_rooms.rooms.clear()
+    assert state(1)['detail'] == '你已被房主移出房间'
+    assert act('start', 1, status=403, stage=lobby['stage'])['detail'] == '你已被房主移出房间'
+    join('乙')
+    assert state(2)['me'] == 3
+    act('start'); act('kick', target_id=3, status=409)
+    assert state(1)['detail'] == '你已被房主移出房间'
+
+
+def test_start_and_kick_share_the_lobby_lock(client, match):
+    _, state, _, _ = match
+    view = state()
+    headers = {'X-Room-Token': game_rooms.rooms[view['code']].players[1].token}
+    def send(action):
+        return client.post(f"{BASE}/{view['code']}/actions", headers=headers, json={
+            'action': action, 'stage': view['stage'], 'match_id': view['match_id'], 'target_id': 2}).status_code
+    with ThreadPoolExecutor(2) as pool:
+        start, kick = pool.map(send, ('start', 'kick'))
+    assert (start, kick, state()['phase']) in ((200, 409, 'answer'), (409, 200, 'lobby'))
+    assert len(state()['players']) == (2 if start == 200 else 1)
+
+
+
+
 def test_tallies_exclude_unanswered_but_include_none(match):
     join, state, act, now = match
     join('丙'); join('丁')

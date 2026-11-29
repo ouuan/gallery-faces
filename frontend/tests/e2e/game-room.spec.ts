@@ -76,6 +76,9 @@ test('three guests share a cropped round, a correction and the final score', asy
     await expect(guest.getByText('房间不存在或已失效')).toBeVisible();
     await expect(guest.getByRole('region', { name: '出题筛选' })).toHaveCount(0);
     await join(guest, '玩家乙');
+    await host.getByRole('button', { name: '移出玩家乙' }).click();
+    await expect(guest.getByRole('alert')).toContainText('你已被房主移出房间');
+    await guest.getByRole('button', { name: '进入房间' }).click();
     const filters = guest.getByRole('region', { name: '出题筛选' });
     await expect(filters).toContainText('人1、人2（任一入镜，可含他人）');
     await expect(filters).toContainText('X @alice');

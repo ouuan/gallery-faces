@@ -3900,11 +3900,13 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "settings" | "start" | "restart" | "image_loaded" | "answer" | "give_up" | "ready" | "push_streak" | "draft" | "cancel" | "submit" | "vote" | "dispute" | "finish" | "leave";
+            action: "settings" | "start" | "restart" | "image_loaded" | "answer" | "give_up" | "ready" | "push_streak" | "draft" | "cancel" | "submit" | "vote" | "dispute" | "finish" | "leave" | "kick";
             /** Stage */
             stage: number;
             /** Match Id */
             match_id: string;
+            /** Target Id */
+            target_id?: number | null;
             settings?: components["schemas"]["RoomSettings-Input"] | null;
             filters?: components["schemas"]["GameFilters"] | null;
             /** Choice */

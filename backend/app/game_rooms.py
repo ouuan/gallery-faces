@@ -75,9 +75,10 @@ class Membership(BaseModel):
 
 
 class RoomAction(BaseModel):
-    action: Literal['settings', 'start', 'restart', 'image_loaded', 'answer', 'give_up', 'ready', 'push_streak', 'draft', 'cancel', 'submit', 'vote', 'dispute', 'finish', 'leave']
+    action: Literal['settings', 'start', 'restart', 'image_loaded', 'answer', 'give_up', 'ready', 'push_streak', 'draft', 'cancel', 'submit', 'vote', 'dispute', 'finish', 'leave', 'kick']
     stage: int
     match_id: str
+    target_id: int | None = None
     settings: RoomSettings | None = None
     filters: GameFilters | None = None
     choice: int | None = None
@@ -291,6 +292,7 @@ class Room:
             self.settings.round_limit = 0
         self.validate_filters = validate
         self.players = {}
+        self.kicked_tokens = set()
         self.host = self.serial = self.version = self.stage = 0
         self.phase = 'lobby'
         self.lock, self.event = asyncio.Lock(), asyncio.Event()
@@ -530,11 +532,15 @@ class Room:
             if action == 'vote':
                 raise HTTPException(409, '投票已结束，本次投票未计入')
             raise HTTPException(409, '房间状态已更新，请确认当前题目')
-        if action in ('start', 'restart', 'settings'):
+        if action in ('start', 'restart', 'settings', 'kick'):
             check(key == self.host, '仅房主可操作', 403)
         if action in ('image_loaded', 'answer', 'give_up', 'ready', 'draft', 'cancel', 'submit', 'vote'):
             check(key in self.playing and not player.withdrawn, '已淘汰，只能观战' if self.settings.single_life else '从下一题起参赛', 403)
-        if action == 'settings':
+        if action == 'kick':
+            check(self.phase == 'lobby', '仅可在开局前移出玩家')
+            check(body.target_id != key and body.target_id in self.players, '请选择其他房间成员', 422)
+            self.kicked_tokens.add(self.players.pop(body.target_id).token)
+        elif action == 'settings':
             check(self.phase == 'lobby' and (body.settings or body.filters), '仅可在开局前设置')
             if body.filters is not None:
                 self.validate_filters(body.filters)
@@ -776,6 +782,7 @@ polls = 0
 
 
 class MatchState(BaseModel):
+    kicked_tokens: set[str] = Field(default_factory=set)
     range_days: int | None = None
     streak_winner: int | None = None
     streak_start_round: int | None = None
@@ -876,6 +883,7 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
         return room
 
     def identify(room, token):
+        check(token not in room.kicked_tokens, '你已被房主移出房间', 403)
         player = next((item for item in room.players.values() if item.token == token), None)
         check(player, '请重新加入房间', 403)
         room.presence(player)
@@ -939,6 +947,7 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
         finally:
             polls -= 1
         async with room.lock:
+            check(x_room_token not in room.kicked_tokens, '你已被房主移出房间', 403)
             room.presence()
             await room.advance()
             persist(room)

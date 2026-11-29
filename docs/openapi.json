@@ -11977,7 +11977,8 @@
               "vote",
               "dispute",
               "finish",
-              "leave"
+              "leave",
+              "kick"
             ],
             "title": "Action"
           },
@@ -11988,6 +11989,17 @@
           "match_id": {
             "type": "string",
             "title": "Match Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
           },
           "settings": {
             "anyOf": [
