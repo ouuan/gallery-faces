@@ -270,6 +270,16 @@ class GridRound:
         return True
 
 
+def upload_eligible(match, player, game, solo, phase):
+    if not (player.eligible and match.round and (match.settings.single_life or match.settings.round_limit)):
+        return False
+    if match.settings.grid and not solo:
+        return False
+    if game == 'history-quiz' and not match.natural:
+        return False
+    return phase == 'finished' or (match.streak_winner is not None and player.id != match.streak_winner)
+
+
 class Room:
     game = 'face-game'
 
@@ -309,6 +319,8 @@ class Room:
         self.event = asyncio.Event()
 
     def enter(self, phase, seconds=None):
+        if phase == 'finished' and self.phase in ('reveal', 'draft', 'vote'):
+            self.record_public_round()
         self.phase = phase
         self.deadline = None if seconds is None else clock() + seconds
         self.stage += 1
@@ -372,7 +384,7 @@ class Room:
             self.host = min(online)
             self.changed()
 
-    async def next_question(self):
+    def record_public_round(self):
         if self.round > self.public_round:
             self.public_round = self.round
             if self.game == 'face-game':
@@ -383,6 +395,9 @@ class Room:
                     player.public_correct += int(right)
                     if self.settings.single_life and not right:
                         player.public_stopped = True
+
+    async def next_question(self):
+        self.record_public_round()
         participants = self.survivors() if self.settings.single_life else self.online()
         minimum = self.minimum
         if self.round and len(participants) == 1:
@@ -516,7 +531,7 @@ class Room:
             if action == 'vote':
                 raise HTTPException(409, '投票已结束，本次投票未计入')
             raise HTTPException(409, '房间状态已更新，请确认当前题目')
-        if action in ('start', 'restart', 'settings', 'finish'):
+        if action in ('start', 'restart', 'settings'):
             check(key == self.host, '仅房主可操作', 403)
         if action in ('image_loaded', 'answer', 'give_up', 'ready', 'draft', 'cancel', 'submit', 'vote'):
             check(key in self.playing and not player.withdrawn, '已淘汰，只能观战' if self.settings.single_life else '从下一题起参赛', 403)
@@ -621,7 +636,7 @@ class Room:
             self.votes[key] = body.support
         elif action == 'finish':
             check(self.phase != 'finished', '对战已经结束')
-            check(self.streak_winner is None, '请由冲榜玩家结算')
+            check(key == (self.streak_winner or self.host), '仅冲榜玩家可结算' if self.streak_winner else '仅房主可操作', 403)
             self.ending = True
             if self.phase != 'vote':
                 if self.phase in ('loading', 'answer'):
@@ -692,10 +707,7 @@ class Room:
                         ending=self.ending, message=self.message)
 
     def can_upload(self, player):
-        if self.streak_winner is not None and player.id != self.streak_winner:
-            return player.eligible
-        return bool(self.phase == 'finished' and self.natural and player.eligible and self.round and
-                    (self.settings.round_limit or self.settings.single_life) and (self.solo or not self.settings.grid))
+        return upload_eligible(self, player, self.game, self.solo, self.phase)
 
 
 class HistoryRoom(Room):

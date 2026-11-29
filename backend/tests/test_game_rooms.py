@@ -504,6 +504,20 @@ def test_grid_life_last_survivor_chases_leader(match, last_action):
     assert not any(player['eligible'] for player in final['players'])
 
 
+@pytest.mark.parametrize('advance_before_finish', [False, True])
+def test_face_early_finish_uploads_only_settled_answers(client, match, advance_before_finish):
+    _, _, act, _ = match
+    start = act('start'); act('answer', choice=1); act('answer', 1, choice=1)
+    if advance_before_finish:
+        act('ready'); act('ready', 1); act('answer', choice=1)
+    final = act('finish')
+    assert final['players'][0]['eligible'] and final['players'][0]['public_correct'] == 1
+    room = game_rooms.rooms[start['code']]
+    response = client.post(f"/api/v1/face-game/matches/{final['match_id']}/score", json={},
+                           headers={'X-Room-Token': room.players[1].token})
+    assert response.status_code == 200 and response.json()['rounds'] == 1 and response.json()['correct'] == 1
+
+
 def test_direct_life_winner_can_extend_public_streak(client, match):
     join, state, act, _ = match
     join('丙')
@@ -525,6 +539,30 @@ def test_direct_life_winner_can_extend_public_streak(client, match):
     assert upload(3).json()['rounds'] == 1
     winner = upload(2).json()
     assert (winner['correct'], winner['rounds']) == (2, 3)
+
+
+@pytest.mark.parametrize('winner', [0, 1])
+def test_streak_winner_banks_after_failed_draw(client, match, monkeypatch, winner):
+    _, state, act, _ = match
+    opponent = 1 - winner
+    act('settings', settings={'single_life': True, 'continue_seconds': 0})
+    start = act('start')
+    act('answer', winner, choice=1); act('answer', opponent, choice=2)
+    room = game_rooms.rooms[start['code']]
+    def fail_draw(*args):
+        raise game_rooms.HTTPException(404, '没有符合条件的题目')
+    monkeypatch.setattr(room, 'draw', fail_draw)
+    act('ready', opponent)
+    assert act('push_streak', winner)['phase'] == 'waiting'
+    assert act('start')['phase'] == 'waiting'
+    game_rooms.rooms.clear()
+    act('finish', opponent, status=403)
+    final = act('finish', winner)
+    assert final['phase'] == 'finished' and state(winner)['players'][winner]['eligible']
+    response = client.post(f"/api/v1/face-game/matches/{start['match_id']}/score", json={},
+                           headers={'X-Room-Token': room.players[winner + 1].token})
+    assert response.status_code == 200
+    assert (response.json()['correct'], response.json()['rounds']) == (1, 1)
 
 
 def test_correction_can_restore_room_life_but_never_public_streak(match):
