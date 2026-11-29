@@ -7,6 +7,14 @@ from datetime import datetime
 SPARSE_LIMIT = 512
 
 
+def canonical_people_match(count, match):
+    if count == 0:
+        return 'any'
+    if count == 1:
+        return {'all': 'any', 'exact': 'subset'}.get(match, match)
+    return match
+
+
 def matching_groups(scope, people, match, *, group_id=None):
     table = f'{scope}_group_people'
     marks = ','.join('?' for _ in people)

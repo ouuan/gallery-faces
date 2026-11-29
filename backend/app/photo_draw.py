@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 from . import face_draw
 from .db import connect
-from .list_queries import gallery_matches
+from .list_queries import canonical_people_match, gallery_matches
 
 
 def local_day():
@@ -149,10 +149,7 @@ def resolve(key, filters, pin):
 
 
 def filter_key(people, match, accounts, bounds, include_no_faces):
-    if not people:
-        match = 'any'
-    elif len(people) == 1:
-        match = {'all': 'any', 'exact': 'subset'}.get(match, match)
+    match = canonical_people_match(len(people), match)
     publishers = sorted({(platform, str(int(author)) if platform == 'person' else
                           author.translate(_ASCII_LOWER)) for platform, author in accounts})
     return json.dumps([people, match, publishers, bounds, include_no_faces and not people], separators=(',', ':'))

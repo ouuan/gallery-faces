@@ -9,6 +9,7 @@ from fastapi import APIRouter, Header, Request
 from pydantic import BaseModel, Field
 
 from . import db, game_rooms as games
+from .list_queries import canonical_people_match
 
 
 Game = Literal['face-game', 'history-quiz']
@@ -58,8 +59,14 @@ def board_for(game, rules, parse, bounds):
     start, end = bounds(rules.filters.start, rules.filters.end)
     filters = rules.filters.model_copy(update=dict(people=','.join(map(str, ids)),
         publishers=','.join(sorted({f'{platform}:{author.lower()}' for platform, author in accounts})), start=start or '', end=end or ''))
-    source = rules.settings
+    return canonical_board(game, rules.settings, filters)
+
+
+def canonical_board(game, source, filters):
     face = game == 'face-game'
+    people_count = filters.people.count(',') + 1 if filters.people else 0
+    filters = filters.model_copy(update=dict(match=canonical_people_match(people_count, filters.match),
+        include_no_faces=not face and not people_count and filters.include_no_faces))
     life = face and source.single_life
     grid = face and source.grid
     rules_key = dict(round_limit=0 if life else source.round_limit, answer_seconds=source.answer_seconds)
@@ -78,6 +85,33 @@ def rank_key(board, record):
     if board.game == 'history-quiz':
         return (Fraction(record.deviation) / record.rounds,)
     return (-record.correct, Fraction(record.cells, record.correct) if board.settings.grid and record.correct else 0)
+
+
+def store_board(conn, board):
+    conn.execute('INSERT OR IGNORE INTO game_boards VALUES(?,?,?,?)',
+                 (board.id, board.game, board.settings.model_dump_json(), board.filters.model_dump_json()))
+
+
+def merge_equivalent_boards(conn):
+    for row in conn.execute('SELECT * FROM game_boards').fetchall():
+        board = canonical_board(row['game'], games.RoomSettings.model_validate_json(row['settings']),
+                                games.GameFilters.model_validate_json(row['filters']))
+        old_id = row['id']
+        if board.id == old_id:
+            continue
+        store_board(conn, board)
+        for entry in conn.execute('SELECT * FROM game_records WHERE board=?', (old_id,)).fetchall():
+            best = conn.execute('SELECT * FROM game_records WHERE board=? AND nickname=?',
+                                (board.id, entry['nickname'])).fetchone()
+            candidate = Record(**entry)
+            if best:
+                incumbent = Record(**best)
+                if (rank_key(board, incumbent), incumbent.recorded_at) <= (rank_key(board, candidate), candidate.recorded_at):
+                    continue
+            conn.execute('UPDATE OR REPLACE game_records SET board=? WHERE board=? AND nickname=?',
+                         (board.id, old_id, candidate.nickname))
+        conn.execute('DELETE FROM game_records WHERE board=?', (old_id,))
+        conn.execute('DELETE FROM game_boards WHERE id=?', (old_id,))
 
 
 def router(parse, bounds):
@@ -124,8 +158,7 @@ def router(parse, bounds):
             board = board_for(game, state, parse, bounds)
             prior = conn.execute('SELECT nickname FROM game_uploads WHERE match_id=? AND player=?', (match_id, player.id)).fetchone()
             games.check(not prior or prior[0] == nickname, '本局成绩已经使用其他昵称上传')
-            conn.execute('INSERT OR IGNORE INTO game_boards VALUES(?,?,?,?)',
-                         (board.id, game, board.settings.model_dump_json(), board.filters.model_dump_json()))
+            store_board(conn, board)
             best = conn.execute('SELECT * FROM game_records WHERE board=? AND nickname=?', (board.id, nickname)).fetchone()
             rounds = games.settled_rounds(state, player, game)
             deviation = player.deviation

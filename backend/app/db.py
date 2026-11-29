@@ -323,6 +323,10 @@ def init():
         if db.execute('SELECT version FROM schema_version').fetchone()[0] < 20:
             db.execute('INSERT OR IGNORE INTO dirty_groups SELECT group_id FROM review_groups WHERE repeated_person=1')
             db.execute('UPDATE schema_version SET version=20')
+        if db.execute('SELECT version FROM schema_version').fetchone()[0] < 21:
+            from .game_boards import merge_equivalent_boards
+            merge_equivalent_boards(db)
+            db.execute('UPDATE schema_version SET version=21')
     from .download_accounts import migrate_cookies
     migrate_cookies()
     with startup_phase('interrupted restore cleanup scan'), connect(True) as db:
