@@ -612,7 +612,7 @@ class Room:
             if action == 'vote':
                 raise HTTPException(409, '投票已结束，本次投票未计入')
             raise HTTPException(409, '房间状态已更新，请确认当前题目')
-        if action in ('start', 'restart', 'settings', 'kick'):
+        if action in ('restart', 'settings', 'kick') or (action == 'start' and self.phase == 'lobby'):
             check(key == self.host, '仅房主可操作', 403)
         if action in ('image_loaded', 'answer', 'give_up', 'ready', 'draft', 'cancel', 'submit', 'vote'):
             check(not player.finishing, '你已结束本局，正在观战', 403)

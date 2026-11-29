@@ -188,7 +188,7 @@ async function saveSettings() {
         <GameFilterSummary v-if="!editing" :filter="activeFilter" />
       </section>
       <template v-else-if="room.phase !== 'finished'">
-        <div v-if="room.phase === 'waiting'" class="actions"><p role="status">{{ room.message }}</p><n-button v-if="host" :disabled="busy || !room.players.some(player => player.online && player.settlement === 'active' && !player.eliminated)" @click="act('start')">重新出题</n-button></div>
+        <div v-if="room.phase === 'waiting'" class="actions"><p role="status">{{ room.message }}</p><n-button :disabled="busy" @click="act('start')">重新出题</n-button></div>
         <HistoryBoard v-else-if="record?.photo" :key="room.round" :preloading="room.phase === 'loading'" @loaded="me?.playing && act('image_loaded')" :photo="record.photo" :selected="record.my_guess" :correct="record.correct_date"
           :unanswered="!!record.correct_date && !!me?.playing && !me.answered" :locked="busy || room.phase !== 'answer' || !me?.playing || me.answered" @choose="guess_date => act('answer', { guess_date })">
           <template #result><span v-if="!solo">{{ closestResult(record, room.players, room.me) }}</span></template>

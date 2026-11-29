@@ -75,6 +75,49 @@ def test_filter_changes_are_validated_before_start(match):
     act('settings', status=409, filters={})
 
 
+def fail_draw(*args):
+    raise game_rooms.HTTPException(404, '没有符合条件的题目')
+
+
+def test_two_guests_retry_the_same_stage_once(client, match, monkeypatch):
+    join, state, act, _ = match
+    join('丙')
+    room = game_rooms.rooms[state()['code']]
+    with monkeypatch.context() as patch:
+        patch.setattr(room, 'draw', fail_draw)
+        waiting = act('start')
+    assert waiting['phase'] == 'waiting'
+
+    def retry(player):
+        return client.post(f'{BASE}/{room.code}/actions', headers={'X-Room-Token': player.token},
+                           json={'action': 'start', 'stage': waiting['stage'], 'match_id': waiting['match_id']})
+
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(retry, [room.players[2], room.players[3]]))
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    assert state()['round'] == 1
+
+
+def test_settled_guest_can_retry_without_rejoining_round(match, monkeypatch):
+    _, state, act, now = match
+    first = act('start')
+    act('answer', choice=1); act('answer', 1, choice=1); act('finish', 1)
+    with monkeypatch.context() as patch:
+        patch.setattr(game_rooms.rooms[first['code']], 'draw', fail_draw)
+        waiting = act('ready')
+    assert waiting['phase'] == 'waiting'
+    frozen = waiting['players'][1]
+    assert frozen['settlement'] == 'settled' and frozen['eligible']
+    now[0] += 31
+    assert act('start', 1, status=409)['detail'] == '在线人数不足'
+    state(0)
+    second = act('start', 1)
+    assert second['round'] == 2 and second['phase'] == 'answer' and not second['players'][1]['playing']
+    act('answer', choice=1); act('finish')
+    player = state()['players'][1]
+    assert (player['settled_rounds'], player['public_correct']) == (frozen['settled_rounds'], frozen['public_correct']) == (1, 1)
+
+
 @pytest.mark.parametrize('single_life', [True, False])
 def test_host_restarts_finished_room(match, single_life):
     _, state, act, _ = match
@@ -572,15 +615,18 @@ def test_face_early_finish_keeps_submitted_answers(client, match, advance_before
     assert state()['players'][0] == final['players'][0]
 
 
-def test_direct_life_winner_can_extend_public_streak(client, match):
+def test_direct_life_winner_can_extend_public_streak(client, match, monkeypatch):
     join, state, act, _ = match
     join('丙')
     act('settings', settings={'single_life': True, 'continue_seconds': 0})
     start = act('start'); act('answer', choice=2); act('answer', 1, choice=1); act('answer', 2, choice=2)
     assert not state()['can_push_streak'] and state(1)['can_push_streak']
-    act('push_streak', status=409); act('ready'); act('ready', 2); act('push_streak', 1)
+    act('push_streak', status=409); act('ready'); act('ready', 2)
+    with monkeypatch.context() as patch:
+        patch.setattr(game_rooms.rooms[start['code']], 'draw', fail_draw)
+        assert act('push_streak', 1)['phase'] == 'waiting'
     game_rooms.rooms.clear()
-    view = state(1)
+    view = act('start', 1)
     assert view['phase'] == 'answer' and view['streak_winner'] == 2
     assert [player['eligible'] for player in view['players']] == [True, False, True]
     room = game_rooms.rooms[start['code']]
@@ -603,12 +649,11 @@ def test_streak_winner_banks_after_failed_draw(client, match, monkeypatch, winne
     start = act('start')
     act('answer', winner, choice=1); act('answer', opponent, choice=2)
     room = game_rooms.rooms[start['code']]
-    def fail_draw(*args):
-        raise game_rooms.HTTPException(404, '没有符合条件的题目')
     monkeypatch.setattr(room, 'draw', fail_draw)
     act('ready', opponent)
     assert act('push_streak', winner)['phase'] == 'waiting'
-    assert act('start')['phase'] == 'waiting'
+    assert act('start', opponent)['phase'] == 'waiting'
+    assert act('start', winner)['phase'] == 'waiting'
     game_rooms.rooms.clear()
     assert act('finish', opponent)['phase'] == 'waiting'
     final = act('finish', winner)
