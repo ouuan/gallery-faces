@@ -118,7 +118,8 @@ def router(parse, bounds):
             state = games.MatchState.model_validate_json(row['state'])
             player = next((member for member in state.players.values() if secrets.compare_digest(member.token.encode(), x_room_token.encode())), None)
             games.check(player, '没有此对局的参赛凭据', 403)
-            games.check(row['phase'] == 'finished' and state.natural and player.eligible and state.round and
+            settled = (row['phase'] == 'finished' and state.natural) or (state.streak_winner is not None and player.id != state.streak_winner)
+            games.check(settled and player.eligible and state.round and
                         (state.settings.single_life or state.settings.round_limit) and (row['solo'] or not state.settings.grid), '本局成绩不能上传')
             nickname = body.nickname if row['solo'] else player.name
             games.check(nickname and (row['solo'] or body.nickname in (None, nickname)), '请使用自己的昵称', 422)

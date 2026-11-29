@@ -3898,7 +3898,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "settings" | "start" | "restart" | "image_loaded" | "answer" | "give_up" | "ready" | "draft" | "cancel" | "submit" | "vote" | "dispute" | "finish" | "leave";
+            action: "settings" | "start" | "restart" | "image_loaded" | "answer" | "give_up" | "ready" | "push_streak" | "draft" | "cancel" | "submit" | "vote" | "dispute" | "finish" | "leave";
             /** Stage */
             stage: number;
             /** Match Id */
@@ -4053,6 +4053,15 @@ export interface components {
         };
         /** RoomView */
         RoomView: {
+            /** Grid Gap */
+            grid_gap?: number | null;
+            /** Streak Winner */
+            streak_winner?: number | null;
+            /**
+             * Can Push Streak
+             * @default false
+             */
+            can_push_streak: boolean;
             /** Match Id */
             match_id: string;
             /** Solo */

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { cropBox, faceAccuracy, faceZoom, gridViewport } from '../src/face-game';
-import { averageCells, compareGrid, visibleCells } from '../src/face-grid';
+import { averageCells, compareGrid, compareGridLife, visibleCells } from '../src/face-grid';
 
 it('excludes disputed answers from face accuracy', () => {
   expect(faceAccuracy(2, 2, 1)).toBe('67%');
@@ -19,6 +19,15 @@ it('ranks by points, wins and exact mean, retaining true ties', () => {
   expect(compareGrid(record, { ...record, correct_cells: 91 })).toBeLessThan(0);
   expect(compareGrid(record, { ...record })).toBe(0);
   expect(averageCells(0, 0)).toBe('—');
+});
+
+it('gives a lone survivor first place as soon as they catch the one-life grid leader', () => {
+  const leader = { correct: 5, wrong: 1, correct_cells: 10, eliminated: true };
+  const survivor = { correct: 4, wrong: 0, correct_cells: 16, eliminated: false };
+  expect(compareGridLife(leader, survivor)).toBeLessThan(0);
+  expect(compareGridLife(leader, { ...survivor, correct: 5 })).toBeGreaterThan(0);
+  expect(compareGridLife(leader, { ...leader, correct_cells: 15 })).toBeLessThan(0);
+  expect(compareGridLife(leader, { ...leader })).toBe(0);
 });
 
 it('clips the target to photo edges without stretching or creating an empty viewport', () => {

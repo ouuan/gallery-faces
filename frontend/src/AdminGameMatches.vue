@@ -83,8 +83,8 @@ watch([endpoint, refresh], async ([path], [previousPath], cleanup) => {
             <span>已通过 {{ member.correct }} 题</span><span>{{ member.eliminated ? '已淘汰' : '存活' }}</span>
           </template>
           <template v-else>
-            <span v-if="detail.settings.grid">{{ member.correct - member.wrong }} 分</span>
-            <span v-else>正确率 {{ faceAccuracy(member.correct, member.wrong) }}</span>
+            <span v-if="detail.settings.grid && !detail.settings.single_life">{{ member.correct - member.wrong }} 分</span>
+            <span v-else-if="!detail.settings.grid">正确率 {{ faceAccuracy(member.correct, member.wrong) }}</span>
             <span>正确 {{ member.correct }}</span><span>错误 {{ member.wrong }}</span>
           </template>
           <span v-if="detail.settings.grid">答对时平均 {{ averageCells(member.correct_cells, member.correct) }}</span>

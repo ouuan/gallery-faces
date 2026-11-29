@@ -14,3 +14,9 @@ export function compareGrid(first: Record, second: Record) {
   return (second.correct - second.wrong) - (first.correct - first.wrong) || second.correct - first.correct
     || (first.correct_cells ?? 0) - (second.correct_cells ?? 0);
 }
+
+type LifeRecord = Record & { eliminated: boolean };
+export function compareGridLife(first: LifeRecord, second: LifeRecord) {
+  return second.correct - first.correct || Number(first.eliminated) - Number(second.eliminated)
+    || (first.correct_cells ?? 0) - (second.correct_cells ?? 0);
+}

@@ -11959,6 +11959,7 @@
               "answer",
               "give_up",
               "ready",
+              "push_streak",
               "draft",
               "cancel",
               "submit",
@@ -12300,6 +12301,33 @@
       },
       "RoomView": {
         "properties": {
+          "grid_gap": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Gap"
+          },
+          "streak_winner": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Streak Winner"
+          },
+          "can_push_streak": {
+            "type": "boolean",
+            "title": "Can Push Streak",
+            "default": false
+          },
           "match_id": {
             "type": "string",
             "title": "Match Id"

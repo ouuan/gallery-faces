@@ -23,7 +23,7 @@ onMounted(() => {
         <template v-if="room.history"><strong>{{ formatPoints(room.history.scores[player.id]!) }} 分</strong>
           <div><span>平均偏差 {{ average(totalDeviation, room.history.settled) }}</span><span>已答 {{ room.history.settled - player.unanswered }} 题</span><span>未答 {{ player.unanswered }} 题</span></div>
           <small v-if="player.unanswered">未答不得分，按居中日期计算偏差</small></template>
-        <template v-else-if="room.settings.grid"><strong>{{ player.correct - player.wrong }} 分</strong>
+        <template v-else-if="room.settings.grid"><strong>{{ room.settings.single_life ? `答对 ${player.correct} 题` : `${player.correct - player.wrong} 分` }}</strong>
           <div><span>正确 {{ player.correct }}</span><span>错误 {{ player.wrong }}</span><span>每边 {{ room.settings.grid_size }} 格</span><span>答对时平均 {{ averageCells(player.correct_cells ?? 0, player.correct) }}</span></div></template>
         <template v-else><strong v-if="room.settings.single_life">已通过 {{ player.correct }} 题 · {{ player.eliminated ? '已淘汰' : '存活' }}</strong>
           <strong v-else>答对 {{ player.correct }} 题</strong>

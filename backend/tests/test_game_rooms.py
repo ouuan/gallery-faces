@@ -475,6 +475,55 @@ def test_grid_life_only_eliminates_attempted_wrong_answer(match):
         assert conn.execute('SELECT count(*) FROM game_matches WHERE code=?', (start['code'],)).fetchone()[0] == 2
 
 
+@pytest.mark.parametrize('last_action', ['correct', 'wrong', 'timeout'])
+def test_grid_life_last_survivor_chases_leader(match, last_action):
+    _, state, act, now = match
+    act('settings', settings={'grid': True, 'single_life': True, 'continue_seconds': 0, 'grid_size': 2})
+    act('start')
+    for _ in range(2):
+        load_grid(act); now[0] += 1
+        act('answer', choice=1); act('ready'); act('ready', 1)
+    load_grid(act); now[0] += 1
+    act('answer', choice=2)
+    assert act('answer', 1, choice=1)['grid_gap'] == 1
+    act('ready'); act('ready', 1); game_rooms.rooms.clear()
+    assert state(1)['grid_gap'] == 1
+    act('image_loaded', 1); now[0] += 1
+    act('give_up', 1, status=409)
+    assert not state(1)['grid']['gave_up']
+    if last_action in ('correct', 'wrong'):
+        act('answer', 1, choice=1 if last_action == 'correct' else 2)
+    else:
+        now[0] += 15
+    reveal = state(1)
+    assert reveal['phase'] == 'reveal' and not reveal['grid_gap']
+    now[0] += 10
+    final = state(1)
+    assert final['phase'] == 'finished' and final['round'] == 4
+    assert final['players'][1]['correct'] == (2 if last_action == 'correct' else 1)
+    assert not any(player['eligible'] for player in final['players'])
+
+
+def test_direct_life_winner_can_extend_public_streak(client, match):
+    _, state, act, _ = match
+    act('settings', settings={'single_life': True, 'continue_seconds': 0})
+    start = act('start'); act('answer', choice=2); act('answer', 1, choice=1)
+    assert not state()['can_push_streak'] and state(1)['can_push_streak']
+    act('push_streak', status=409); act('ready'); act('push_streak', 1)
+    game_rooms.rooms.clear()
+    view = state(1)
+    assert view['phase'] == 'answer' and view['streak_winner'] == 2
+    assert [player['eligible'] for player in view['players']] == [True, False]
+    room = game_rooms.rooms[start['code']]
+    def upload(who):
+        return client.post(f"/api/v1/face-game/matches/{start['match_id']}/score", json={}, headers={'X-Room-Token': room.players[who].token})
+    assert upload(1).status_code == 200 and upload(2).status_code == 409
+    act('leave'); act('answer', 1, choice=1); act('push_streak', 1)
+    act('answer', 1, choice=2); final = act('ready', 1)
+    assert final['phase'] == 'finished' and final['streak_winner'] == 2
+    assert upload(2).json()['correct'] == 2
+
+
 def test_correction_can_restore_room_life_but_never_public_streak(match):
     _, state, act, _ = match
     act('settings', settings={'single_life': True, 'continue_seconds': 0})

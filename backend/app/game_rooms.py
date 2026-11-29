@@ -75,7 +75,7 @@ class Membership(BaseModel):
 
 
 class RoomAction(BaseModel):
-    action: Literal['settings', 'start', 'restart', 'image_loaded', 'answer', 'give_up', 'ready', 'draft', 'cancel', 'submit', 'vote', 'dispute', 'finish', 'leave']
+    action: Literal['settings', 'start', 'restart', 'image_loaded', 'answer', 'give_up', 'ready', 'push_streak', 'draft', 'cancel', 'submit', 'vote', 'dispute', 'finish', 'leave']
     stage: int
     match_id: str
     settings: RoomSettings | None = None
@@ -167,6 +167,9 @@ class GridView(BaseModel):
 
 
 class RoomView(BaseModel):
+    grid_gap: int | None = None
+    streak_winner: int | None = None
+    can_push_streak: bool = False
     match_id: str
     solo: bool
     code: str
@@ -288,6 +291,8 @@ class Room:
         self.created_at = datetime.fromtimestamp(self.touched, timezone.utc)
         self.loaded = set()
         self.public_round = 0
+        self.streak_winner = None
+        self.push_requested = False
         self.natural = False
         self.grid = None
         self.round = 0
@@ -336,6 +341,22 @@ class Room:
     def survivors(self):
         return {player.id for player in self.players.values() if not player.eliminated(self.settings.single_life)}
 
+    def grid_gap(self):
+        if self.solo or not (self.settings.grid and self.settings.single_life):
+            return None
+        survivors = self.survivors()
+        if len(survivors) != 1:
+            return None
+        survivor = self.players[next(iter(survivors))]
+        if self.playing == survivors and self.grid and self.grid.ended_by_pass and not self.void and not self.grid.credited:
+            return None
+        return max(player.correct for player in self.players.values()) - survivor.correct
+
+    def can_push_streak(self, player):
+        return (self.phase == 'reveal' and not self.solo and self.settings.single_life and not self.settings.grid
+                and self.survivors() == {player.id} and player.eligible and not player.public_stopped
+                and not self.accepted and not self.void and player.id in self.answers and self.answers[player.id] == self.correct)
+
     def presence(self, current=None):
         now = clock()
         if current:
@@ -362,12 +383,20 @@ class Room:
                     if self.settings.single_life and not right:
                         player.public_stopped = True
         participants = self.survivors() if self.settings.single_life else self.online()
+        minimum = self.minimum
+        if self.round and len(participants) == 1:
+            survivor = next(iter(participants))
+            if self.push_requested and not self.players[survivor].public_stopped:
+                self.streak_winner = survivor
+                minimum = 1
+            elif self.grid_gap():
+                minimum = 1
         if (self.settings.round_limit and self.round >= self.settings.round_limit) or (
-                self.settings.single_life and self.round and len(participants) < self.minimum):
+                self.settings.single_life and self.round and len(participants) < minimum):
             self.natural = True
             self.enter('finished')
             return
-        if len(participants) < self.minimum:
+        if len(participants) < minimum:
             self.message = '等待至少两位玩家在线'
             self.enter('waiting')
             return
@@ -378,6 +407,7 @@ class Room:
             self.enter('waiting')
             return
         self.question, self.message = question, ''
+        self.push_requested = False
         self.round += 1
         for key, player in self.players.items():
             if key not in participants and not player.eliminated(self.settings.single_life):
@@ -420,11 +450,12 @@ class Room:
         return body.choice
 
     def reveal(self):
-        final_round = self.settings.single_life and len(self.survivors()) < self.minimum
+        final_round = self.settings.single_life and len(self.survivors()) < self.minimum and not self.grid_gap()
         self.enter('reveal', None if self.solo else self.settings.continue_seconds or (10 if final_round else None))
 
     def settle(self):
         self.accepted = len(self.votes) >= 2 and sum(self.votes.values()) * 2 > len(self.votes)
+        self.push_requested = False
         self.score()
         self.ready.clear()
         if self.ending:
@@ -450,7 +481,7 @@ class Room:
                 self.grid.ended_by_pass = True
                 if self.solo and not self.grid.attempts:
                     self.players[self.host].unanswered += 1
-            elif not expired and not self.playing <= self.answers.keys():
+            elif not expired and not all(key in self.answers or self.players[key].withdrawn for key in self.playing):
                 return
             self.score()
             self.reveal()
@@ -496,7 +527,8 @@ class Room:
                 if self.settings.single_life:
                     self.settings.round_limit = 0
         elif action == 'start':
-            check(self.phase in ('lobby', 'waiting') and len(self.online()) >= self.minimum, '在线人数不足')
+            minimum = 1 if self.phase == 'waiting' and (self.grid_gap() or self.streak_winner) else self.minimum
+            check(self.phase in ('lobby', 'waiting') and len(self.online()) >= minimum, '在线人数不足')
             await self.next_question()
         elif action == 'restart':
             check(self.phase == 'finished', '仅可在对战结束后重新开始')
@@ -540,9 +572,14 @@ class Room:
                 self.answers[key] = choice
         elif action == 'give_up':
             check(self.phase == 'answer' and self.grid, '当前不能放弃作答')
+            check(self.solo or not self.settings.single_life or len(self.survivors()) > 1, '仅剩一人时不能放弃作答')
             check(self.grid.visible_cells(self.settings.grid_seconds) == len(self.grid.order), '达到显示格数后才能放弃作答')
             check(key not in self.grid.passed, '本题已放弃作答')
             self.grid.passed.add(key)
+        elif action == 'push_streak':
+            check(self.can_push_streak(player), '当前无法继续冲榜')
+            self.push_requested = True
+            self.ready.add(key)
         elif action == 'ready':
             check(self.phase == 'reveal', '尚不能进入下一题')
             self.ready.add(key)
@@ -581,22 +618,24 @@ class Room:
             self.votes[key] = body.support
         elif action == 'finish':
             check(self.phase != 'finished', '对战已经结束')
+            check(self.streak_winner is None, '请由冲榜玩家结算')
             self.ending = True
             if self.phase != 'vote':
                 if self.phase in ('loading', 'answer'):
                     self.question = None
                 self.enter('finished')
         elif action == 'leave':
-            if self.phase != 'finished':
+            if self.phase != 'finished' and not self.can_upload(player):
                 player.eligible = False
             player.seen = clock() - RETENTION
             if self.settings.single_life and self.round and self.phase != 'finished':
                 player.withdrawn = True
-                if len(self.survivors()) <= 1:
+                survivors = self.survivors()
+                if len(survivors) <= 1 and not self.grid_gap() and (self.streak_winner is None or self.streak_winner == key):
                     if self.phase in ('loading', 'answer', 'waiting'):
-                        if self.phase in ('loading', 'answer'):
+                        if not survivors or self.settings.grid or self.phase == 'waiting':
                             self.question = None
-                        self.enter('finished')
+                            self.enter('finished')
                     elif self.phase == 'reveal' and self.deadline is None:
                         self.reveal()
             self.presence()
@@ -630,7 +669,8 @@ class Room:
                             correct_cells=(self.grid.attempts[0][2] if self.solo and self.grid.attempts and revealed else
                                            next((cells for _, right, _, cells in self.grid.credited if right), None)), wrong_choices=[
                 choice for key, choice, _ in self.grid.attempts if key == player.id and (not revealed or choice != self.correct)])
-        return RoomView(match_id=self.match_id, solo=self.solo, code=self.code, version=self.version, stage=self.stage, phase=self.phase,
+        return RoomView(grid_gap=self.grid_gap(), streak_winner=self.streak_winner, can_push_streak=self.can_push_streak(player),
+                        match_id=self.match_id, solo=self.solo, code=self.code, version=self.version, stage=self.stage, phase=self.phase,
                         round=self.round, host=self.host, me=player.id, settings=self.settings, filters=self.filters,
                         remaining=None if self.deadline is None else max(0, self.deadline - clock()),
                         grid=grid, players=[PlayerView(id=item.id, name=item.name, correct=item.correct, correct_cells=item.correct_cells,
@@ -649,6 +689,8 @@ class Room:
                         ending=self.ending, message=self.message)
 
     def can_upload(self, player):
+        if self.streak_winner is not None and player.id != self.streak_winner:
+            return player.eligible
         return bool(self.phase == 'finished' and self.natural and player.eligible and self.round and
                     (self.settings.round_limit or self.settings.single_life) and (self.solo or not self.settings.grid))
 
@@ -714,6 +756,8 @@ polls = 0
 
 
 class MatchState(BaseModel):
+    streak_winner: int | None = None
+    push_requested: bool = False
     created_at: datetime | None = None
     natural: bool
     public_round: int

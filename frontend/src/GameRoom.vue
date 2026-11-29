@@ -10,7 +10,7 @@ import { useLibrary } from './store';
 import { usePageTitle } from './page-title';
 import GameBoard from './GameBoard.vue';
 import { faceAccuracy } from './face-game';
-import { averageCells, compareGrid } from './face-grid';
+import { averageCells, compareGrid, compareGridLife } from './face-grid';
 import { parseRules, ruleQuery } from './game-rules';
 import GameRoomSettings from './GameRoomSettings.vue';
 import GameRoomRules from './GameRoomRules.vue';
@@ -68,6 +68,9 @@ const deviation = (id: number) => record.value?.total_deviations[id] ?? 0;
 type Player = NonNullable<typeof room.value>['players'][number];
 function compare(first: Player, second: Player) {
   if (record.value) return compareHistory(record.value, first.id, second.id);
+  if (room.value?.settings.single_life && room.value.settings.grid) return compareGridLife(first, second);
+  const winner = room.value?.streak_winner;
+  if (winner && first.id !== second.id && (first.id === winner || second.id === winner)) return first.id === winner ? -1 : 1;
   if (room.value?.settings.grid) return compareGrid(first, second);
   return Number(first.eliminated) - Number(second.eliminated) || second.correct - first.correct;
 }
@@ -79,7 +82,7 @@ const myRank = computed(() => me.value ? rank(me.value) : 0);
 const tied = computed(() => ranking.value.some(player => player.id !== me.value?.id && rank(player) === myRank.value));
 const survivors = computed(() => ranking.value.filter(player => !player.eliminated));
 const eliminationOver = computed(() => room.value?.settings.single_life && survivors.value.length < (props.solo ? 1 : 2));
-const lastRound = computed(() => eliminationOver.value || (room.value && room.value.settings.round_limit > 0 && room.value.round >= room.value.settings.round_limit));
+const lastRound = computed(() => (eliminationOver.value && !room.value?.grid_gap) || (room.value && room.value.settings.round_limit > 0 && room.value.round >= room.value.settings.round_limit));
 const readyLabel = computed(() => props.solo ? lastRound.value ? '查看结果' : '下一题' : lastRound.value ? (me.value?.ready ? '等待结算' : '确认结算') : (me.value?.ready ? '已准备继续' : '继续'));
 const myAnswered = computed(() => record.value ? record.value.settled - (me.value?.unanswered ?? 0) : (me.value?.correct ?? 0) + (me.value?.wrong ?? 0));
 const myAccuracy = computed(() => faceAccuracy(me.value?.correct ?? 0, me.value?.wrong ?? 0, me.value?.disputed));
@@ -168,9 +171,9 @@ async function saveSettings() {
         <strong>{{ record ? `平均偏差 ${average(deviation(me.id), record.settled)}` : `正确率 ${myAccuracy}` }}</strong><span>已答 {{ myAnswered }}<template v-if="room.settings.round_limit">/{{ room.settings.round_limit }}</template> 题</span>
         <template v-if="!record"><span>正确 {{ me.correct }}</span><span>错误 {{ me.wrong - (me.disputed ?? 0) }}</span><span>存疑 {{ me.disputed ?? 0 }}</span></template><span v-if="room.grid">答对时平均 {{ averageCells(me.correct_cells ?? 0, me.correct) }}</span>
       </div>
-      <div v-else-if="me && inRound" class="my-record" role="group" aria-label="我的战绩"><strong>我的战绩</strong>
+      <div v-else-if="me && inRound && (!room.streak_winner || room.streak_winner === me.id)" class="my-record" role="group" aria-label="我的战绩"><strong>我的战绩</strong>
         <template v-if="record"><strong>{{ formatPoints(record.scores[me.id]!) }} 分</strong><span>平均偏差 {{ average(deviation(me.id), record.settled) }}</span><span>已结算 {{ record.settled }} 题 · 未答 {{ me.unanswered }}</span></template>
-        <template v-else-if="room.settings.grid"><strong>{{ me.correct - me.wrong }} 分</strong><span>正确 {{ me.correct }}</span><span>错误 {{ me.wrong }}</span><span>答对时平均 {{ averageCells(me.correct_cells ?? 0, me.correct) }}</span></template>
+        <template v-else-if="room.settings.grid && !room.settings.single_life"><strong>{{ me.correct - me.wrong }} 分</strong><span>正确 {{ me.correct }}</span><span>错误 {{ me.wrong }}</span><span>答对时平均 {{ averageCells(me.correct_cells ?? 0, me.correct) }}</span></template>
         <template v-else-if="room.settings.single_life"><span>已通过 {{ me.correct }} 题</span><small>{{ me.eliminated ? '已淘汰' : '存活' }} · 剩余 {{ survivors.length }} 人</small></template>
         <template v-else><span>正确 {{ me.correct }}</span><span>错误 {{ me.wrong }}</span><span>未答 {{ me.unanswered }}</span></template>
       </div>
@@ -183,7 +186,7 @@ async function saveSettings() {
         <GameFilterSummary v-if="!editing" :filter="activeFilter" />
       </section>
       <template v-else-if="room.phase !== 'finished'">
-        <div v-if="room.phase === 'waiting'" class="actions"><p role="status">{{ room.message }}</p><n-button v-if="host" :disabled="busy || online < (solo ? 1 : 2)" @click="act('start')">重新出题</n-button></div>
+        <div v-if="room.phase === 'waiting'" class="actions"><p role="status">{{ room.message }}</p><n-button v-if="host" :disabled="busy || online < (solo || room.grid_gap || room.streak_winner ? 1 : 2)" @click="act('start')">重新出题</n-button></div>
         <HistoryBoard v-else-if="record?.photo" :key="room.round" :preloading="room.phase === 'loading'" @loaded="act('image_loaded')" :photo="record.photo" :selected="record.my_guess" :correct="record.correct_date"
           :unanswered="!!record.correct_date && !me?.answered" :locked="busy || room.phase !== 'answer' || !me?.playing || me.answered" @choose="guess_date => act('answer', { guess_date })">
           <template #result><span v-if="!solo">{{ closestResult(record, room.players, room.me) }}</span></template>
@@ -199,12 +202,14 @@ async function saveSettings() {
           <p v-if="!me?.playing" role="status">{{ me?.eliminated ? '已淘汰，正在观战' : '你将从下一题起参赛' }}</p>
           <div v-else-if="!solo && room.grid && room.phase === 'answer'" class="grid-answer-help">
             <p role="status">{{ room.grid.gave_up ? (room.settings.single_life ? '本题不再作答，等待揭晓' : '已放弃本题，等待其他玩家') : room.settings.single_life ? '答错即淘汰' : '答对 +1 分，答错 −1 分，可继续抢答' }}</p>
-            <n-button v-if="gridComplete && !room.grid.gave_up" :disabled="busy" @click="act('give_up')">放弃作答</n-button>
+            <n-button v-if="gridComplete && !room.grid.gave_up && (!room.settings.single_life || survivors.length > 1)" :disabled="busy" @click="act('give_up')">放弃作答</n-button>
           </div>
           <p v-else-if="!solo && room.phase === 'answer'" role="status">{{ me.answered ? '已提交，等待揭晓' : '请选择答案' }} · {{ room.players.filter(player => player.answered).length }}/{{ room.players.filter(player => player.playing).length }} 人已答</p>
           <div v-if="room.phase === 'reveal' && me?.playing" class="actions round-actions"><n-button type="primary" :disabled="busy || me.ready" @click="act('ready')">{{ readyLabel }}</n-button><n-button v-if="!solo && room.accepted === null" :disabled="busy" @click="act('draft')">我要反馈</n-button></div>
+          <n-button v-if="room.can_push_streak" :disabled="busy || me?.ready" @click="act('push_streak')">继续冲榜</n-button>
+          <p v-if="room.grid_gap" role="status">{{ survivors[0]?.name }} 还需答对 {{ room.grid_gap }} 题即可获胜，答错或超时即结束追分。</p>
           <p v-if="room.phase !== 'loading' && room.phase !== 'answer'" role="status">图库答案：{{ room.answer_name }}<template v-if="room.accepted !== null"> · {{ solo ? (me?.answered && room.choice !== room.correct_choice ? '本题已记为存疑' : '反馈已提交') : room.accepted ? (room.void ? '反馈已采纳，本题不计分' : `反馈已采纳，按${voteName}计分`) : '反馈未通过，保留原判' }}</template></p>
-          <p v-if="lastRound && room.phase === 'reveal'" role="status">本题结算后结束对战</p>
+          <p v-if="lastRound && room.phase === 'reveal'" role="status">{{ !solo && room.settings.single_life && !room.settings.grid && survivors.length ? '结算后公布最终排名。连对仍在继续的赢家可选择冲榜。' : '本题结算后结束对战' }}</p>
           <template v-if="room.phase === 'draft'"><p role="status">{{ proposer }} 正在填写反馈，已暂停切题</p>
             <form v-if="room.proposer === room.me" class="feedback" @submit.prevent="act('submit', { suggested_person_id: notFace ? null : person, not_face: notFace, content })">
               <PersonSelect v-model="person" :disabled="notFace" accessible-label="建议人物" placeholder="建议人物（可不选）" />
@@ -225,20 +230,20 @@ async function saveSettings() {
       <SoloGameResult v-if="solo && me && room.phase === 'finished'" :filter="activeFilter" :count="myAnswered" :label="record ? '平均偏差' : '正确率'" :value="record ? record.settled ? (deviation(me.id) / record.settled).toFixed(1) : '—' : myAccuracy" :unit="record?.settled ? '天' : undefined"
         :detail="record ? `累计偏差 ${deviation(me.id)} 天 · 未答 ${me.unanswered} 题` : `答对 ${me.correct} 题 · 未答 ${me.unanswered} 题${room.grid ? ` · 每边 ${room.settings.grid_size} 格 · 答对时平均 ${averageCells(me.correct_cells ?? 0, me.correct)}` : ''}`"
         :breakdown="record ? [{ label: '猜早', count: me.early ?? 0, tone: 'amber' }, { label: '正好', count: myAnswered - (me.early ?? 0) - (me.late ?? 0), tone: 'success' }, { label: '猜晚', count: me.late ?? 0, tone: 'accent' }] : [{ label: '正确', count: me.correct, tone: 'success' }, { label: '错误', count: me.wrong - (me.disputed ?? 0), tone: 'error' }, { label: '存疑', count: me.disputed ?? 0, tone: 'muted' }]" @setup="router.push({ path: gamePath, query: rules })" />
-      <RoomPersonalResult v-else-if="me && room.phase === 'finished'" :room="room" :player="me" :rank="showRank ? myRank : null" :tied="tied" />
+      <RoomPersonalResult v-else-if="me && (room.phase === 'finished' || (room.streak_winner && room.streak_winner !== me.id))" :room="room" :player="me" :rank="showRank ? myRank : null" :tied="tied" />
       <div v-if="solo && inRound" class="actions"><n-button :disabled="busy" @click="act('finish')">结束本局</n-button><router-link :to="otherMode">多人对战</router-link><router-link :to="{ path: '/', query }">返回图库</router-link></div>
       <section v-if="!solo" class="standings"><div class="standings-heading"><h2>{{ room.phase === 'finished' ? '最终排名' : room.phase === 'lobby' ? '房间成员' : '排行榜' }}</h2>
         <n-button v-if="host && room.phase === 'finished'" type="primary" :disabled="busy" @click="act('restart')"><RotateCcw :size="16" aria-hidden="true" />再来一局</n-button></div>
-        <p v-if="room.phase === 'finished' && eliminationOver">{{ survivors.length ? `获胜：${survivors[0]!.name}` : '无人存活' }}</p>
+        <p v-if="room.phase === 'finished' && eliminationOver">{{ room.settings.grid || room.streak_winner || survivors.length ? `获胜：${ranking.filter(player => rank(player) === 1).map(player => player.name).join('、')}` : '无人存活' }}</p>
         <div class="table-scroll"><table aria-label="房间排行榜"><thead><tr><th v-if="showRank" class="place-col" scope="col">名次</th><th class="player-col" scope="col">玩家</th><template v-if="record"><th v-if="showGuess" scope="col">本题猜测</th><th scope="col">分数</th><th scope="col">平均偏差</th><th scope="col">未答</th></template><th v-else-if="room.settings.single_life" scope="col">通过题数</th><template v-else><th v-if="room.settings.grid" scope="col">分数</th><th scope="col">正确</th><th scope="col">错误</th><th scope="col">{{ room.settings.grid ? '平均格数' : '未答' }}</th></template></tr></thead>
           <tbody><tr v-for="player in ranking" :key="player.id" :class="{ 'own-row': player.id === room.me }"><td v-if="showRank" class="place-col">{{ rank(player) }}</td><th scope="row" class="player-col">{{ player.name }}
             <small>{{ [player.id === room.me ? '你' : '', player.id === room.host ? '房主' : '', player.eliminated ? '已淘汰' : '', !player.online ? '离线' : '', player.ready && room.phase === 'reveal' ? '已准备' : ''].filter(Boolean).join(' · ') }}</small></th>
             <template v-if="record"><td v-if="showGuess && record.photo && record.correct_date"><span>{{ record.guesses?.[player.id] ?? '未答（按居中日期计）' }}</span><small>{{ difference(record.guesses?.[player.id] ?? dayLabel(middleDay(record.photo)), record.correct_date) }}</small></td><td>{{ formatPoints(record.scores[player.id]!) }}</td><td>{{ average(deviation(player.id), record.settled) }}</td><td>{{ player.unanswered }}</td></template>
-            <template v-else><td v-if="room.settings.grid">{{ player.correct - player.wrong }}</td><td>{{ player.correct }}</td><template v-if="!room.settings.single_life"><td>{{ player.wrong }}</td><td>{{ room.settings.grid ? averageCells(player.correct_cells ?? 0, player.correct) : player.unanswered }}</td></template></template></tr></tbody></table></div>
-        <n-button v-if="host && inRound" :disabled="busy || room.ending" @click="act('finish')">{{ room.ending ? '投票结束后结算' : '结束对战' }}</n-button>
+            <template v-else><td v-if="room.settings.grid && !room.settings.single_life">{{ player.correct - player.wrong }}</td><td>{{ player.correct }}</td><template v-if="!room.settings.single_life"><td>{{ player.wrong }}</td><td>{{ room.settings.grid ? averageCells(player.correct_cells ?? 0, player.correct) : player.unanswered }}</td></template></template></tr></tbody></table></div>
+        <n-button v-if="host && inRound && !room.streak_winner" :disabled="busy || room.ending" @click="act('finish')">{{ room.ending ? '投票结束后结算' : '结束对战' }}</n-button>
         <GameFilterSummary v-if="room.phase === 'finished'" :filter="activeFilter" />
       </section>
-      <GameUpload v-if="me?.eligible && room.phase === 'finished'" :key="room.match_id" v-model:nickname="nickname" :room="room" :token="token" :game-path="gamePath" />
+      <GameUpload v-if="me?.eligible" :key="room.match_id" v-model:nickname="nickname" :room="room" :token="token" :game-path="gamePath" />
     </template>
     <nav v-if="(!token && !code && !joining) || room?.phase === 'finished'" class="board-links" aria-label="公开排行榜">
       <strong>公开排行榜</strong><div><span v-if="boardUnavailable" role="link" aria-disabled="true" :title="boardUnavailable">当前榜单</span><router-link v-else :to="{ path: gamePath + '/boards/current', query: rules }">当前榜单</router-link><router-link :to="{ path: gamePath + '/boards/filters', query: rules }">当前筛选的榜单</router-link><router-link :to="{ path: gamePath + '/boards/all', query: rules }">全部榜单</router-link></div>
