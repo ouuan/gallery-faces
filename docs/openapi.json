@@ -106,6 +106,51 @@
             }
           }
         }
+      },
+      "patch": {
+        "summary": "Set Enabled",
+        "operationId": "set_enabled_api_v1_admin_accounts__identifier__patch",
+        "parameters": [
+          {
+            "name": "identifier",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Identifier"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_set_enabled_api_v1_admin_accounts__identifier__patch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/admin/proxies": {
@@ -6887,9 +6932,15 @@
             "title": "Alias"
           },
           "enabled": {
-            "type": "boolean",
-            "title": "Enabled",
-            "default": true
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
           },
           "proxy_id": {
             "anyOf": [
@@ -6979,6 +7030,19 @@
         ],
         "title": "Body_reference_upload_api_v1_admin_reference_upload_post"
       },
+      "Body_set_enabled_api_v1_admin_accounts__identifier__patch": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "title": "Body_set_enabled_api_v1_admin_accounts__identifier__patch"
+      },
       "Body_update_account_api_v1_admin_accounts__identifier__put": {
         "properties": {
           "platform": {
@@ -6994,9 +7058,15 @@
             "title": "Alias"
           },
           "enabled": {
-            "type": "boolean",
-            "title": "Enabled",
-            "default": true
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
           },
           "proxy_id": {
             "anyOf": [
@@ -7769,6 +7839,10 @@
             "type": "object",
             "title": "Test Result"
           },
+          "paused_until": {
+            "type": "integer",
+            "title": "Paused Until"
+          },
           "platform": {
             "type": "string",
             "enum": [
@@ -7801,6 +7875,7 @@
           "tested_at",
           "test_status",
           "test_result",
+          "paused_until",
           "platform",
           "enabled",
           "proxy_id"
@@ -12338,6 +12413,20 @@
       },
       "SettingsInput": {
         "properties": {
+          "download_round_pause_minutes": {
+            "type": "integer",
+            "maximum": 10080.0,
+            "minimum": 0.0,
+            "title": "Download Round Pause Minutes",
+            "default": 1
+          },
+          "download_rate_limit_pause_minutes": {
+            "type": "integer",
+            "maximum": 10080.0,
+            "minimum": 0.0,
+            "title": "Download Rate Limit Pause Minutes",
+            "default": 15
+          },
           "site_title": {
             "type": "string",
             "maxLength": 100,

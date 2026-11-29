@@ -2,6 +2,7 @@ import json
 import re
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
@@ -14,6 +15,35 @@ PLATFORMS = ('x', 'instagram')
 TABLES = {'accounts': 'download_accounts', 'proxies': 'download_proxies'}
 RESET_TEST = 'test_id=NULL,test_result=NULL,tested_at=NULL'
 _recovery_accounts = ContextVar('recovery_accounts', default=None)
+
+
+@dataclass(frozen=True, repr=False)
+class Credentials:
+    cookies: bytes | None
+    proxy: str | None
+    account_id: int | None = None
+    rate_limit_minutes: int = 0
+
+
+class AccountPaused(Exception):
+    def __init__(self, until):
+        super().__init__('等待下载账号恢复')
+        self.until = until
+
+
+def pause_account(conn, identifier, minutes):
+    if minutes and identifier is not None:
+        row = conn.execute('''UPDATE download_accounts SET paused_until=max(paused_until, unixepoch()+60*?)
+            WHERE id=? AND enabled RETURNING paused_until''', (minutes, identifier)).fetchone()
+        if row:
+            return row[0]
+
+
+def rate_limited(credentials):
+    with db.connect(True) as conn:
+        until = pause_account(conn, credentials.account_id, credentials.rate_limit_minutes)
+    if until:
+        raise AccountPaused(until)
 
 
 def mask(value):
@@ -102,7 +132,7 @@ def lookup(conn, kind, identifier):
 
 
 def listing(conn, kind):
-    fields = ('r.platform,r.enabled,r.proxy_id' if kind == 'accounts' else
+    fields = ('r.platform,r.enabled,r.proxy_id,r.paused_until' if kind == 'accounts' else
               '(SELECT count(*) FROM download_accounts a WHERE a.proxy_id=r.id) AS references_count')
     rows = conn.execute(f'''SELECT r.id,r.alias,r.hint,r.tested_at,r.test_result,t.status AS test_status,{fields}
         FROM {TABLES[kind]} r LEFT JOIN tasks t ON t.id=r.test_id ORDER BY r.id''')
@@ -128,23 +158,30 @@ def select_credentials(platform, task_id=None):
             identifier = binding['account_id']
         else:
             previous = binding['account_id'] if binding else None
-            selected = conn.execute('''SELECT id FROM download_accounts WHERE platform=? AND enabled
+            selected = conn.execute('''SELECT id FROM download_accounts WHERE platform=? AND enabled AND paused_until<=unixepoch()
                 ORDER BY id IS ?,id<=coalesce((SELECT last_id FROM download_rotation WHERE platform=?),0),id LIMIT 1''',
                 (platform, previous, platform)).fetchone()
             identifier = selected[0] if selected else None
             if selected:
                 conn.execute('INSERT OR REPLACE INTO download_rotation VALUES(?,?)', (platform, identifier))
+            else:
+                until = conn.execute('SELECT min(paused_until) FROM download_accounts WHERE platform=? AND enabled', (platform,)).fetchone()[0]
+                if until:
+                    raise AccountPaused(until)
             if task_id is not None:
                 conn.execute('INSERT OR REPLACE INTO download_bindings VALUES(?,?,?,0)', (task_id, platform, identifier))
             if recovery is not None:
                 recovery[platform] = identifier
         if identifier is None:
-            return None, None
-        row = conn.execute('''SELECT a.cookies,p.url FROM download_accounts a LEFT JOIN download_proxies p ON p.id=a.proxy_id
+            return Credentials(None, None)
+        row = conn.execute('''SELECT a.cookies,p.url,a.paused_until,unixepoch() AS now FROM download_accounts a LEFT JOIN download_proxies p ON p.id=a.proxy_id
             WHERE a.id=? AND a.enabled''', (identifier,)).fetchone()
         if not row:
             raise ValueError('绑定账号已停用或删除，请重试任务')
-        return tuple(row)
+        if row['paused_until'] > row['now']:
+            raise AccountPaused(row['paused_until'])
+        minutes = int(conn.execute("SELECT value FROM settings WHERE key='download_rate_limit_pause_minutes'").fetchone()[0])
+        return Credentials(row['cookies'], row['url'], identifier, minutes)
 
 
 def retry_bindings(conn, task_id, new_id):
@@ -154,8 +191,7 @@ def retry_bindings(conn, task_id, new_id):
 
 
 def snapshot(directory, platform, credentials):
-    cookies, proxy = credentials
-    if cookies:
-        save_cookie(directory / 'cookies.txt', cookie_bytes(cookies, platform))
-    if proxy:
-        save_cookie(directory / 'proxy.txt', proxy.encode())
+    if credentials.cookies:
+        save_cookie(directory / 'cookies.txt', cookie_bytes(credentials.cookies, platform))
+    if credentials.proxy:
+        save_cookie(directory / 'proxy.txt', credentials.proxy.encode())

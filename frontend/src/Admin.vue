@@ -75,6 +75,10 @@ const route = useRoute(),
   end = ref(""),
   settings = ref<any>(null),
   savingSettings = ref(false);
+const downloadPauseFields = [
+  { key: 'download_round_pause_minutes', label: '每轮下载结束后' },
+  { key: 'download_rate_limit_pause_minutes', label: '遇到平台限流后' },
+];
 function updateDuplicateThresholds(values: number[]) {
   const [lower, upper] = [...values].sort((a, b) => a - b);
   settings.value.review_ssim_threshold = lower;
@@ -409,6 +413,13 @@ onUnmounted(() => {
               :disabled="savingSettings"
           /></label>
           <p class="hint">显示在页面顶部和浏览器标签页，最多 100 个字符</p>
+          <h2>下载账号暂停</h2>
+          <label v-for="{ key, label } in downloadPauseFields" :key="key" class="field-label">
+            {{ label }}（分钟）<n-input-number :value="Number(settings[key])" @update:value="settings[key] = $event ?? 0"
+              :input-props="{ 'aria-label': `${label}（分钟）`, 'aria-describedby': 'download-pause-help' }"
+              :min="0" :max="10080" :precision="0" :disabled="savingSettings" />
+          </label>
+          <p id="download-pause-help" class="hint">0 表示关闭该项。暂停只影响本次使用的账号，到期后自动恢复。两项同时触发时，按较晚的恢复时间执行。</p>
           <h2>图片审核包</h2>
           <label class="field-label">Agent 审核规则<n-input
             v-model:value="settings.agent_review_rules" type="textarea"

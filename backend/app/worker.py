@@ -247,7 +247,10 @@ def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
     command += date_options(payload.get("start"), payload.get("end"))
     credentials = download_accounts.select_credentials(platform, task['id'] if task else None)
     download_accounts.snapshot(attempt, platform, credentials)
-    if credentials[0]:
+    if sliced and credentials.account_id is not None:
+        task.setdefault('_round_accounts', set()).add(credentials.account_id)
+    rate_report = attempt / 'rate-limited'
+    if credentials.cookies:
         command += ["--cookies", str(attempt / 'cookies.txt')]
     command += [payload["url"]]
     policy_report = attempt / "policy-error.txt"
@@ -262,7 +265,8 @@ def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
             'GALLERY_FACES_ROUND': f"{task['id']}:{task['rounds']}" if sliced and restore_id is None else '',
             'GALLERY_FACES_MEDIA_DIR': str(directory),
             "GALLERY_FACES_POLICY_REPORT": str(policy_report),
-            'GALLERY_FACES_PROXY_FILE': str(attempt / 'proxy.txt') if credentials[1] else '',
+            'GALLERY_FACES_RATE_LIMIT_REPORT': str(rate_report) if credentials.rate_limit_minutes else '',
+            'GALLERY_FACES_PROXY_FILE': str(attempt / 'proxy.txt') if credentials.proxy else '',
             "GALLERY_FACES_SKIPPED_REPORT": str(attempt / "skipped.jsonl"),
             "GALLERY_FACES_HASHTAGS": json.dumps(payload.get("hashtags", [])),
             "GALLERY_FACES_RESTORE_IMAGE": str(restore_id) if restore_id is not None else "",
@@ -300,6 +304,8 @@ def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
                     raise ValueError('缓存原图下载超时')
                 raise DetectionCancelled()
             time.sleep(0.5 if deadline is None else max(0, min(0.5, deadline - time.monotonic())))
+        if rate_report.exists():
+            download_accounts.rate_limited(credentials)
         if sliced and process.returncode == 75 and not policy_report.exists():
             raise YieldRound()
         if process.returncode:
@@ -311,12 +317,11 @@ def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
                 20: "账号非公开或无法确认公开状态",
                 21: "下载被安全策略拒绝",
             }
-            raise ValueError(
-                policy_reason or messages.get(
-                    process.returncode,
-                    "下载失败，请检查平台 cookies、链接和网络后重试",
-                )
-            )
+            reason = policy_reason or messages.get(process.returncode)
+            if not reason or reason == messages[20]:
+                from .credential_tests import disable_if_invalid
+                reason = disable_if_invalid(platform, attempt, credentials) or reason
+            raise ValueError(reason or "下载失败，请检查平台 cookies、链接和网络后重试")
     return directory
 
 
@@ -461,7 +466,7 @@ def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor"
             scope, tie_break = f'NOT ({COMPUTE})', 't.queue_rank_at,t.id'
         else:
             scope, tie_break = '1', "(t.kind='rematch') DESC,CASE WHEN t.kind NOT IN ('detect','rematch') THEN t.queue_rank_at END,t.id"
-        eligible = """(t.kind NOT IN ('detect','rematch') OR EXISTS(SELECT 1 FROM images i WHERE i.id=t.image_id AND i.hidden=0))
+        eligible = """t.download_after<=unixepoch() AND (t.kind NOT IN ('detect','rematch') OR EXISTS(SELECT 1 FROM images i WHERE i.id=t.image_id AND i.hidden=0))
             AND NOT EXISTS (SELECT 1 FROM tasks prior WHERE prior.image_id=t.image_id
                 AND prior.status IN ('queued','running') AND prior.id<t.id)
             AND NOT EXISTS (SELECT 1 FROM tasks running WHERE running.image_id=t.image_id AND running.status='running')"""
@@ -509,14 +514,22 @@ def requeue_round(db, task_id):
         queue_rank_at={NEXT_RANK} WHERE id=? AND status='running' AND cancel_requested=0""", (task_id,)).rowcount
 
 
+def wait_for_account(db, task_id, until):
+    db.execute(f"""UPDATE tasks SET status='queued',stage='等待下载账号恢复',download_after=?,
+        speed=0,queue_rank_at={NEXT_RANK} WHERE id=? AND status='running' AND cancel_requested=0""", (until, task_id))
+
+
 def execute_download(task):
     status, error = 'done', None
+    wait_until = 0
     try:
         if cancelled(task['id']):
             raise DetectionCancelled()
         import_task(task)
     except YieldRound:
         status = 'queued'
+    except download_accounts.AccountPaused as paused:
+        status, wait_until = 'queued', paused.until
     except DetectionCancelled:
         status = 'cancelled'
     except Exception as exc:
@@ -526,14 +539,26 @@ def execute_download(task):
                          (task['id'], task['rounds'])).fetchone()
         if not row:
             return
+        round_pause = 0
+        if identifiers := task.get('_round_accounts'):
+            minutes = int(settings(db)['download_round_pause_minutes'])
+            for identifier in identifiers:
+                until = download_accounts.pause_account(db, identifier, minutes)
+                round_pause = max(round_pause, until or 0)
         if row['cancel_requested']:
             status, error = 'cancelled', None
         if status == 'queued':
+            if wait_until:
+                wait_for_account(db, task['id'], max(wait_until, round_pause))
+                return
             progress = RoundProgress.read(db, task['id'])
             stalled = 0 if progress.advanced_from(task['_progress']) else task['stalled_rounds'] + 1
             db.execute('UPDATE tasks SET stalled_rounds=? WHERE id=?', (stalled, task['id']))
             if stalled < STALL_LIMIT:
-                requeue_round(db, task['id'])
+                if round_pause:
+                    wait_for_account(db, task['id'], round_pause)
+                else:
+                    requeue_round(db, task['id'])
                 return
             status, error = 'failed', f'连续 {stalled} 轮没有可恢复的下载进度，请检查网络或来源后重试'
         elif status == 'done' and (error := item_error_summary(db, task['id'])):
@@ -574,6 +599,10 @@ def execute(task):
                 "UPDATE tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'done' END,finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),stage=CASE WHEN cancel_requested THEN '已取消' ELSE '已完成' END WHERE id=?",
                 (task["id"],),
             )
+    except download_accounts.AccountPaused as paused:
+        with connect(True) as db:
+            wait_for_account(db, task['id'], paused.until)
+            db.execute("UPDATE tasks SET status='cancelled',stage='已取消',finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND cancel_requested", (task['id'],))
     except DetectionCancelled:
         with connect(True) as db:
             db.execute(

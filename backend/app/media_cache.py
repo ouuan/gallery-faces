@@ -22,7 +22,7 @@ from PIL import Image, ImageOps
 from . import db as storage
 from .cache_status import Cleanup, Evictions, count_activity, record
 from .security import download_url
-from .download_accounts import recovery_accounts
+from .download_accounts import AccountPaused, recovery_accounts
 
 FOLDERS = {'image': 'images', 'original': 'originals'}
 PRIVATE_FIELDS = {'image_used', 'original_used', 'image_evicted', 'original_evicted', 'cache_retry_at', 'original_failures', 'original_lost'}
@@ -333,6 +333,10 @@ def recover(identifier, variant, *, reserve=None, round_task=None):
                                (failures, lost, retry, identifier))
                 logger.warning('Original %s recovery failed (%d attempts, lost=%s): %s', identifier, failures, lost, error)
                 raise Unavailable('Original unavailable', retry_at=retry) from error
+            except AccountPaused as paused:
+                if round_task:
+                    raise
+                raise Unavailable(str(paused), retry_at=paused.until) from paused
             except (ValueError, OSError) as error:
                 retry = time.time() + 60
                 with storage.connect(True) as db:

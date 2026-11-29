@@ -2307,7 +2307,7 @@ def task_action(
                 fail("该图片已有同类活动任务", 409)
             download_accounts.retry_bindings(db, task_id, task_id)
             db.execute(
-                f"UPDATE tasks SET status='queued',started_at=NULL,round_started_at=NULL,runtime_seconds=NULL,finished_at=NULL,stage='等待重试',error=NULL,cancel_requested=0,stalled_rounds=0,done=CASE WHEN kind='download' THEN done ELSE 0 END,total=0,speed=0,queue_rank_at={NEXT_RANK} WHERE id=?",
+                f"UPDATE tasks SET status='queued',started_at=NULL,round_started_at=NULL,runtime_seconds=NULL,finished_at=NULL,stage='等待重试',error=NULL,cancel_requested=0,stalled_rounds=0,download_after=0,done=CASE WHEN kind='download' THEN done ELSE 0 END,total=0,speed=0,queue_rank_at={NEXT_RANK} WHERE id=?",
                 (task_id,),
             )
         else:
@@ -2379,6 +2379,8 @@ def get_settings(_: None = Depends(admin)):
 
 
 class SettingsInput(BaseModel):
+    download_round_pause_minutes: int = Field(default=1, ge=0, le=10080)
+    download_rate_limit_pause_minutes: int = Field(default=15, ge=0, le=10080)
     site_title: str = Field(default="Gallery Faces", min_length=1, max_length=100)
     agent_review_rules: str = Field(default='', max_length=4000)
     og_title: str = Field(default="", max_length=100)

@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -60,7 +61,8 @@ def fetch(platform, username, directory):
     from PIL import Image, ImageOps
     from .download_transport import install
     proxy_file = directory / 'proxy.txt'
-    install(platform, explicit_proxy=proxy_file.read_text() if proxy_file.exists() else None)
+    install(platform, explicit_proxy=proxy_file.read_text() if proxy_file.exists() else None,
+            rate_limit_report=os.environ.get('GALLERY_FACES_RATE_LIMIT_REPORT'))
     cookie = directory / 'cookies.txt'
     if cookie.is_file():
         config.set(('extractor',), 'cookies', str(cookie))
@@ -103,12 +105,25 @@ def refresh(payload, task_id=None):
     with db.connect() as conn:
         if not conn.execute('SELECT ' + public_account(), account).fetchone()[0]:
             return
+    failure = '发布者头像暂不可用'
     try:
         from .download_accounts import select_credentials, snapshot
         with tempfile.TemporaryDirectory(dir=db.DATA / 'downloads', prefix='attempt-avatar-') as temporary:
-            snapshot(Path(temporary), account[0], select_credentials(account[0], task_id))
-            image = subprocess.run([sys.executable, '-m', 'app.publisher_avatars', *account, temporary], stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, timeout=45, check=True).stdout
+            credentials = select_credentials(account[0], task_id)
+            directory = Path(temporary)
+            snapshot(directory, account[0], credentials)
+            rate_report = directory / 'rate-limited'
+            try:
+                image = subprocess.run([sys.executable, '-m', 'app.publisher_avatars', *account, temporary], stdout=subprocess.PIPE,
+                                       env={**os.environ, 'GALLERY_FACES_RATE_LIMIT_REPORT': str(rate_report) if credentials.rate_limit_minutes else ''},
+                                       stderr=subprocess.DEVNULL, timeout=45, check=True).stdout
+            except subprocess.CalledProcessError:
+                if rate_report.exists():
+                    from .download_accounts import rate_limited
+                    rate_limited(credentials)
+                from .credential_tests import disable_if_invalid
+                failure = disable_if_invalid(account[0], directory, credentials) or failure
+                raise
         if not image:
             raise ValueError('未返回头像')
     except (ValueError, subprocess.SubprocessError):
@@ -116,7 +131,7 @@ def refresh(payload, task_id=None):
             conn.execute('''INSERT INTO publisher_avatars(platform,username,next_check,failures) VALUES(?,?,unixepoch()+300,1)
                 ON CONFLICT(platform,username) DO UPDATE SET failures=failures+1,
                 next_check=unixepoch()+min(86400,300*(1 << min(9,failures)))''', account)
-        raise ValueError('发布者头像暂不可用') from None
+        raise ValueError(failure) from None
     with db.connect(True) as conn:
         conn.execute('''INSERT INTO publisher_avatars(platform,username,digest,image,next_check) VALUES(?,?,?,?,unixepoch()+86400)
             ON CONFLICT(platform,username) DO UPDATE SET digest=excluded.digest,image=excluded.image,

@@ -5,11 +5,15 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
 from . import db
-from .download_accounts import PLATFORMS, TABLES, mask, snapshot
+from .download_accounts import Credentials, PLATFORMS, TABLES, mask, pause_account, rate_limited, snapshot
+
+
+ACCOUNT_FAILURES = {'缺少登录 Cookie', '未登录', 'Cookie 已失效', '需要额外验证', '账号已停用'}
 
 
 def check_response(response, platform, authenticated):
@@ -21,10 +25,15 @@ def check_response(response, platform, authenticated):
         return ('连接成功' if response.ok and not response.is_redirect else '平台拒绝请求'), None
     status = f'HTTP {response.status_code}'
     if response.is_redirect:
-        location = response.headers.get('Location', '').lower()
-        if 'challenge' in location or 'checkpoint' in location:
-            return '需要额外验证', None
-        return ('Cookie 已失效' if 'login' in location else f'无法验证登录身份（{status}，页面重定向）'), None
+        domains = ('x.com', 'twitter.com') if platform == 'x' else ('instagram.com',)
+        target = urlsplit(urljoin('https://' + domains[0], response.headers['Location']))
+        if target.scheme == 'https' and any(target.hostname == host or (target.hostname or '').endswith('.' + host) for host in domains):
+            parts = target.path.lower().split('/')
+            if 'challenge' in parts or 'checkpoint' in parts:
+                return '需要额外验证', None
+            if 'login' in parts:
+                return 'Cookie 已失效', None
+        return f'无法验证登录身份（{status}，页面重定向）', None
     content_type = response.headers.get('Content-Type', '').lower()
     data = {}
     if 'json' in content_type:
@@ -41,6 +50,10 @@ def check_response(response, platform, authenticated):
             code = item.get('code') if isinstance(item, dict) else None
             if type(code) is int and 0 <= code <= 9999:
                 error_codes.add(code)
+    if 88 in error_codes or str(data.get('message', '')).lower().startswith('please wait a few minutes'):
+        return '平台限流', None
+    if platform == 'x' and 64 in error_codes:
+        return '账号已停用', None
     if data.get('challenge') or data.get('checkpoint_url') or data.get('message') in ('challenge_required', 'checkpoint_required') or 326 in error_codes:
         return '需要额外验证', None
     if response.status_code == 401 or data.get('message') == 'login_required' or error_codes.intersection((32, 89, 215)):
@@ -130,6 +143,26 @@ def run_probe(platform, directory, authenticated):
     return {'message': message, 'milliseconds': round(1000 * (time.monotonic() - started))}, hint
 
 
+def disable_if_invalid(platform, directory, credentials):
+    if credentials.account_id is None:
+        return None
+    result, _ = run_probe(platform, directory, True)
+    reason = result['message']
+    if reason == '平台限流' and credentials.rate_limit_minutes:
+        rate_limited(credentials)
+    if reason in ACCOUNT_FAILURES:
+        message = f'下载账号已自动停用（{reason}）'
+        with db.connect(True) as conn:
+            changed = conn.execute('''UPDATE download_accounts SET enabled=0, tested_at=unixepoch(),
+                test_id=NULL, test_result=? WHERE id=? AND platform=? AND enabled AND cookies=?
+                AND (SELECT url FROM download_proxies WHERE id=download_accounts.proxy_id) IS ?''',
+                (json.dumps({platform: result | {'message': message}}), credentials.account_id, platform,
+                 credentials.cookies, credentials.proxy))
+            if changed.rowcount:
+                return message
+    return None
+
+
 def execute_test(task):
     payload = json.loads(task['payload'])
     kind, identifier = payload['kind'], payload['id']
@@ -140,10 +173,10 @@ def execute_test(task):
             return
         if authenticated:
             proxy = conn.execute('SELECT url FROM download_proxies WHERE id=?', (record['proxy_id'],)).fetchone()
-            credentials = record['cookies'], proxy[0] if proxy else None
+            credentials = Credentials(record['cookies'], proxy[0] if proxy else None)
             platforms = (record['platform'],)
         else:
-            credentials = None, record['url']
+            credentials = Credentials(None, record['url'])
             platforms = PLATFORMS
     results = {}
     with tempfile.TemporaryDirectory(dir=db.DATA / 'downloads', prefix='attempt-test-') as temporary:
@@ -154,8 +187,10 @@ def execute_test(task):
     with db.connect(True) as conn:
         if authenticated and hint:
             conn.execute('UPDATE download_accounts SET hint=? WHERE id=? AND test_id=?', (hint, identifier, task['id']))
-        conn.execute(f'UPDATE {TABLES[kind]} SET tested_at=unixepoch(),test_result=? WHERE id=? AND test_id=?',
+        changed = conn.execute(f'UPDATE {TABLES[kind]} SET tested_at=unixepoch(),test_result=? WHERE id=? AND test_id=?',
                      (json.dumps(results), identifier, task['id']))
+        if changed.rowcount and authenticated and results[platform]['message'] == '平台限流':
+            pause_account(conn, identifier, int(db.settings(conn)['download_rate_limit_pause_minutes']))
 
 
 if __name__ == '__main__':

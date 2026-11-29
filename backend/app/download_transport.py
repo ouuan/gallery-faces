@@ -6,7 +6,24 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-def install(platform, report_path=None, *, explicit_proxy=None):
+def is_rate_limited(response, platform, stream):
+    if response.status_code == 429 or (platform == 'x' and response.headers.get('x-rate-limit-remaining') == '0'):
+        return True
+    if stream or 'json' not in response.headers.get('Content-Type', '').lower():
+        return False
+    try:
+        data = response.json()
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    if platform == 'instagram':
+        return str(data.get('message', '')).lower().startswith('please wait a few minutes')
+    errors = data.get('errors')
+    return isinstance(errors, list) and any(isinstance(error, dict) and error.get('code') == 88 for error in errors)
+
+
+def install(platform, report_path=None, *, explicit_proxy=None, rate_limit_report=None):
     import requests
     import urllib3.util.connection
     from requests.utils import prepend_scheme_if_needed, resolve_proxies, select_proxy
@@ -67,7 +84,12 @@ def install(platform, report_path=None, *, explicit_proxy=None):
         # every request, including redirects. Never exempt a proxy globally.
         token = proxy_endpoint.set(endpoint)
         try:
-            return original_send(session, request, **kwargs)
+            response = original_send(session, request, **kwargs)
+            if rate_limit_report and matches(roots) and is_rate_limited(response, platform, kwargs.get('stream')):
+                Path(rate_limit_report).touch()
+                response.close()
+                raise SystemExit(76)
+            return response
         finally:
             proxy_endpoint.reset(token)
 

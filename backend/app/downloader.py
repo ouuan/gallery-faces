@@ -358,6 +358,7 @@ def main():
     from pathlib import Path
     proxy_file = os.environ.get('GALLERY_FACES_PROXY_FILE')
     network = install(platform, os.environ.get('GALLERY_FACES_POLICY_REPORT'),
+                      rate_limit_report=os.environ.get('GALLERY_FACES_RATE_LIMIT_REPORT'),
                       explicit_proxy=Path(proxy_file).read_text() if proxy_file else None)
     active = directory = None
     scope = {}

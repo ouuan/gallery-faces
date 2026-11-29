@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
-import { NButton, NCheckbox, NInput, NModal, NPopconfirm, NSelect, useMessage } from 'naive-ui';
-import { api, dateLabel, platformLabel } from './api';
+import { useRoute } from 'vue-router';
+import { NButton, NCheckbox, NInput, NModal, NSelect, NSwitch, useMessage } from 'naive-ui';
+import { api, dateLabel, platformLabel, send } from './api';
+import { useConfirm } from './confirm';
+import ListSelectionBar from './ListSelectionBar.vue';
 import type { components } from './schema';
 import CookieGuide from './CookieGuide.vue';
 
@@ -10,15 +12,19 @@ type Account = components['schemas']['DownloadAccount'];
 type Proxy = components['schemas']['Proxy'];
 type Row = Account | Proxy;
 const tabs = [{ key: 'x', label: 'X' }, { key: 'instagram', label: 'Instagram' }, { key: 'proxies', label: '代理管理' }];
-const route = useRoute(), router = useRouter(), message = useMessage();
+const route = useRoute(), message = useMessage(), confirm = useConfirm();
 const tab = computed(() => tabs.find(item => item.key === route.query.tab)?.key || 'x');
 const isProxy = computed(() => tab.value === 'proxies');
 const kind = computed(() => isProxy.value ? 'proxies' : 'accounts');
 const subject = computed(() => isProxy.value ? '代理' : '账号');
 const accounts = ref<Account[]>([]), proxies = ref<Proxy[]>([]);
-const rows = computed<Row[]>(() => isProxy.value ? proxies.value : accounts.value.filter(row => row.platform === tab.value));
+const showDisabled = ref(false), selected = ref<number[]>([]);
+const platformAccounts = computed(() => accounts.value.filter(row => row.platform === tab.value));
+const disabledCount = computed(() => platformAccounts.value.filter(row => !row.enabled).length);
+const rows = computed<Row[]>(() => isProxy.value ? proxies.value : platformAccounts.value.filter(row => showDisabled.value || row.enabled));
+const selectedRows = computed(() => rows.value.filter(row => selected.value.includes(row.id)));
 const proxyOptions = computed(() => [{ value: 0, label: '继承部署环境' }, ...proxies.value.map(row => ({ value: row.id, label: `${row.alias} · ${row.hint}` }))]);
-const formOpen = ref(false), editing = ref<Row>(), alias = ref(''), proxyId = ref(0), enabled = ref(true);
+const formOpen = ref(false), editing = ref<Row>(), alias = ref(''), proxyId = ref(0);
 const mode = ref<'file' | 'text'>('file'), text = ref(''), url = ref(''), file = ref<File>();
 const busy = ref(false), loaded = ref(false), error = ref(''), formError = ref('');
 const pending = (row: Row) => row.test_status === 'queued' || row.test_status === 'running';
@@ -34,6 +40,10 @@ async function load() {
     loaded.value = true;
     error.value = '';
     if ([...nextAccounts, ...nextProxies].some(pending)) timer = setTimeout(load, 2000);
+    else {
+      const expiries = nextAccounts.filter(row => row.enabled).map(row => row.paused_until * 1000).filter(until => until > Date.now());
+      if (expiries.length) timer = setTimeout(load, Math.min(...expiries) - Date.now() + 100);
+    }
   } catch (failure) {
     if (request === sequence) error.value = (failure as Error).message;
   }
@@ -44,13 +54,13 @@ function openForm(row?: Row) {
   editing.value = row;
   alias.value = row?.alias || '';
   proxyId.value = row && 'proxy_id' in row ? row.proxy_id || 0 : 0;
-  enabled.value = row && 'enabled' in row ? row.enabled : true;
   mode.value = 'file';
   formError.value = '';
   formOpen.value = true;
 }
 watch(formOpen, open => { if (!open) { text.value = ''; url.value = ''; file.value = undefined; } });
-watch(tab, () => { formOpen.value = false; });
+watch(tab, () => { formOpen.value = false; selected.value = []; });
+watch(rows, () => { selected.value = selectedRows.value.map(row => row.id); });
 watch(mode, () => { file.value = undefined; text.value = ''; });
 async function save() {
   busy.value = true;
@@ -61,7 +71,6 @@ async function save() {
     if (url.value) body.set('url', url.value.trim());
   } else {
     body.set('platform', tab.value);
-    body.set('enabled', String(enabled.value));
     if (proxyId.value) body.set('proxy_id', String(proxyId.value));
     if (mode.value === 'file' && file.value) body.set('file', file.value);
     if (mode.value === 'text' && text.value) body.set('text', text.value);
@@ -75,13 +84,36 @@ async function save() {
   } catch (failure) { formError.value = (failure as Error).message; }
   finally { busy.value = false; }
 }
-async function act(row: Row, test: boolean) {
+async function setEnabled(account: Account, enabled: boolean) {
   busy.value = true;
   try {
-    await api(`/admin/credentials/${kind.value}/${row.id}${test ? '/test' : ''}`, { method: test ? 'POST' : 'DELETE' });
+    await send(`/admin/accounts/${account.id}`, { enabled }, 'PATCH');
     await load();
   } catch (failure) { message.error((failure as Error).message); }
   finally { busy.value = false; }
+}
+async function act(targets: Row[], action: 'test' | 'delete') {
+  if (busy.value || !targets.length) return;
+  const testing = action === 'test';
+  const resource = kind.value, section = tab.value;
+  const description = targets.length === 1 ? `「${targets[0].alias}」` : `选中的 ${targets.length} 个${subject.value}`;
+  busy.value = true;
+  try {
+    if (!testing && !await confirm(`删除${description}？`, true)) return;
+    const failed = [];
+    for (const row of targets) {
+      try {
+        await api(`/admin/credentials/${resource}/${row.id}${testing ? '/test' : ''}`, { method: testing ? 'POST' : 'DELETE' });
+        if (section === tab.value) {
+          selected.value = selected.value.filter(id => id !== row.id);
+          if (!testing && editing.value?.id === row.id) formOpen.value = false;
+        }
+      } catch (failure) { failed.push(`${row.alias}：${(failure as Error).message}`); }
+    }
+    if (failed.length) message.error(failed.join('；'));
+    else message.success(testing ? '已提交测试' : '已删除');
+    await load();
+  } finally { busy.value = false; }
 }
 </script>
 
@@ -90,16 +122,23 @@ async function act(row: Row, test: boolean) {
     <router-link v-for="item in tabs" :key="item.key" :to="{ query: { tab: item.key } }" :aria-current="tab === item.key ? 'page' : undefined">{{ item.label }}</router-link>
   </nav>
   <div class="account-toolbar">
-    <p class="hint">{{ isProxy ? '代理可供两个平台的账号共用' : '新任务按顺序使用已启用的账号' }}</p>
-    <n-button type="primary" @click="openForm()">添加{{ subject }}</n-button>
+    <p v-if="isProxy" class="hint">代理可供两个平台的账号共用</p>
+    <n-checkbox v-else v-model:checked="showDisabled">显示已停用账号（{{ disabledCount }}）</n-checkbox>
+    <n-button type="primary" :disabled="busy" @click="openForm()">添加{{ subject }}</n-button>
   </div>
   <p v-if="error" role="alert">{{ error }} <n-button @click="load">重新加载</n-button></p>
   <p v-else-if="!loaded" role="status">正在加载…</p>
-  <p v-else-if="!rows.length" class="hint">{{ isProxy ? '尚未添加代理' : `尚未添加 ${platformLabel(tab)} 账号` }}</p>
+  <p v-else-if="!rows.length" class="hint">{{ isProxy ? '尚未添加代理' : disabledCount ? '当前平台的账号均已停用' : `尚未添加 ${platformLabel(tab)} 账号` }}</p>
+  <ListSelectionBar :count="selectedRows.length" :total="rows.length" label="全选当前列表" @toggle="selected = $event ? rows.map(row => row.id) : []">
+    <n-button :disabled="busy || selectedRows.every(pending)" @click="act(selectedRows.filter(row => !pending(row)), 'test')">批量测试</n-button>
+    <n-button type="error" secondary :disabled="busy" @click="act(selectedRows, 'delete')">批量删除</n-button>
+  </ListSelectionBar>
   <article v-for="row in rows" :key="kind + row.id" class="account-row">
+    <n-checkbox class="row-select" :checked="selected.includes(row.id)" :disabled="busy" :aria-label="`选择${subject} ${row.alias} #${row.id}`"
+      @update:checked="selected = $event ? [...selected, row.id] : selected.filter(id => id !== row.id)" />
     <div>
-      <h3>{{ row.alias }} <small>{{ row.hint || '身份待验证' }}</small></h3>
-      <p v-if="'enabled' in row">{{ row.enabled ? '已启用' : '已停用' }} · {{ proxyOptions.find(option => option.value === (row.proxy_id || 0))?.label }}</p>
+      <h3><small v-if="'enabled' in row" class="account-number">#{{ row.id }}</small> {{ row.alias }} <small>{{ row.hint || '身份待验证' }}</small></h3>
+      <p v-if="'enabled' in row"><template v-if="row.enabled && row.paused_until * 1000 > Date.now()">暂停至 {{ dateLabel(new Date(row.paused_until * 1000).toISOString()) }} · </template>{{ proxyOptions.find(option => option.value === (row.proxy_id || 0))?.label }}</p>
       <p v-else>{{ row.references_count }} 个账号使用</p>
       <div role="status" class="test-status">
         <span v-if="pending(row)">{{ row.test_status === 'queued' ? '等待测试' : '正在测试…' }}</span>
@@ -112,9 +151,11 @@ async function act(row: Row, test: boolean) {
       </div>
     </div>
     <div class="row-actions">
-      <n-button :disabled="busy || pending(row)" @click="act(row, true)">测试{{ subject }}</n-button>
+      <n-switch v-if="'enabled' in row" :value="row.enabled" :disabled="busy" :aria-label="`启用账号 ${row.alias} #${row.id}`" @update:value="setEnabled(row, $event)">
+        <template #checked>启用</template><template #unchecked>停用</template>
+      </n-switch>
+      <n-button :disabled="busy || pending(row)" @click="act([row], 'test')">{{ isProxy ? '测试代理' : '测试' }}</n-button>
       <n-button :disabled="busy" @click="openForm(row)">编辑</n-button>
-      <n-popconfirm @positive-click="act(row, false)"><template #trigger><n-button :disabled="busy">删除</n-button></template>删除「{{ row.alias }}」？</n-popconfirm>
     </div>
   </article>
   </div>
@@ -127,7 +168,6 @@ async function act(row: Row, test: boolean) {
       </template>
       <template v-else>
         <label class="field-label">使用代理<n-select v-model:value="proxyId" :options="proxyOptions" /></label>
-        <n-checkbox v-model:checked="enabled">启用账号</n-checkbox>
         <fieldset><legend>{{ editing ? '替换 Cookie（可选）' : 'Cookie' }}</legend>
           <div class="cookie-controls"><label><input v-model="mode" type="radio" value="file">上传文件</label><label><input v-model="mode" type="radio" value="text">粘贴内容</label><CookieGuide /></div>
           <input v-if="mode === 'file'" type="file" accept=".txt" aria-label="Netscape Cookie 文件" @change="file = ($event.target as HTMLInputElement).files?.[0]">
@@ -137,7 +177,7 @@ async function act(row: Row, test: boolean) {
       </template>
       <p v-if="formError" role="alert" class="error-text">{{ formError }}</p>
     </form>
-    <template #footer><div class="form-actions"><n-button :disabled="busy" @click="formOpen = false">取消</n-button><n-button type="primary" attr-type="submit" form="credential-editor" :loading="busy" :disabled="busy || !alias.trim() || (!editing && !(isProxy ? url.trim() : mode === 'file' ? file : text.trim()))">保存</n-button></div></template>
+    <template #footer><div class="form-actions"><n-button v-if="editing" class="delete-action" type="error" secondary :disabled="busy" @click="act([editing], 'delete')">删除</n-button><n-button :disabled="busy" @click="formOpen = false">取消</n-button><n-button type="primary" attr-type="submit" form="credential-editor" :loading="busy" :disabled="busy || !alias.trim() || (!editing && !(isProxy ? url.trim() : mode === 'file' ? file : text.trim()))">保存</n-button></div></template>
   </n-modal>
 </template>
 
@@ -149,8 +189,10 @@ async function act(row: Row, test: boolean) {
 .account-tabs a[aria-current] { color: var(--accent); border-color: currentColor; }
 .account-toolbar { justify-content: space-between; margin-block: 16px 4px; }
 .account-toolbar .hint { margin: 0; }
-.account-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; border-bottom: 1px solid var(--line); padding-block: 16px; overflow-wrap: anywhere; }
-@container (max-width: 32rem) { .account-row { grid-template-columns: minmax(0, 1fr); gap: 8px; } }
+.account-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding-block: 16px; overflow-wrap: anywhere; }
+.row-select { align-self: start; padding-inline: 12px; min-height: 44px; align-items: center; }
+.account-number { font-variant-numeric: tabular-nums; }
+@container (max-width: 32rem) { .account-row { grid-template-columns: auto minmax(0, 1fr); gap: 8px; } .row-actions { grid-column: 2; } }
 .account-row h3, .account-row p { margin: 0 0 4px; }
 .account-row small, .test-status { color: var(--muted); font-weight: 400; }
 .test-status { display: grid; font-size: 13px; }
@@ -162,4 +204,5 @@ async function act(row: Row, test: boolean) {
 .cookie-controls { gap: 4px 12px; margin-bottom: 4px; }
 .cookie-controls label, .cookie-controls :deep(button) { display: inline-flex; align-items: center; min-height: 44px; }
 .form-actions { justify-content: flex-end; }
+.delete-action { margin-inline-end: auto; }
 </style>

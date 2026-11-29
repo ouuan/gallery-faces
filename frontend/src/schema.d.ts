@@ -36,7 +36,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Set Enabled */
+        patch: operations["set_enabled_api_v1_admin_accounts__identifier__patch"];
         trace?: never;
     };
     "/api/v1/admin/proxies": {
@@ -2134,11 +2135,8 @@ export interface components {
             platform: "x" | "instagram";
             /** Alias */
             alias: string;
-            /**
-             * Enabled
-             * @default true
-             */
-            enabled: boolean;
+            /** Enabled */
+            enabled?: boolean | null;
             /** Proxy Id */
             proxy_id?: number | null;
             /** File */
@@ -2163,6 +2161,11 @@ export interface components {
             /** File */
             file: string;
         };
+        /** Body_set_enabled_api_v1_admin_accounts__identifier__patch */
+        Body_set_enabled_api_v1_admin_accounts__identifier__patch: {
+            /** Enabled */
+            enabled: boolean;
+        };
         /** Body_update_account_api_v1_admin_accounts__identifier__put */
         Body_update_account_api_v1_admin_accounts__identifier__put: {
             /**
@@ -2172,11 +2175,8 @@ export interface components {
             platform: "x" | "instagram";
             /** Alias */
             alias: string;
-            /**
-             * Enabled
-             * @default true
-             */
-            enabled: boolean;
+            /** Enabled */
+            enabled?: boolean | null;
             /** Proxy Id */
             proxy_id?: number | null;
             /** File */
@@ -2418,6 +2418,8 @@ export interface components {
             test_result: {
                 [key: string]: components["schemas"]["TestResult"];
             };
+            /** Paused Until */
+            paused_until: number;
             /**
              * Platform
              * @enum {string}
@@ -4075,6 +4077,16 @@ export interface components {
         /** SettingsInput */
         SettingsInput: {
             /**
+             * Download Round Pause Minutes
+             * @default 1
+             */
+            download_round_pause_minutes: number;
+            /**
+             * Download Rate Limit Pause Minutes
+             * @default 15
+             */
+            download_rate_limit_pause_minutes: number;
+            /**
              * Site Title
              * @default Gallery Faces
              */
@@ -4302,6 +4314,41 @@ export interface operations {
         requestBody: {
             content: {
                 "multipart/form-data": components["schemas"]["Body_update_account_api_v1_admin_accounts__identifier__put"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_enabled_api_v1_admin_accounts__identifier__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                identifier: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Body_set_enabled_api_v1_admin_accounts__identifier__patch"];
             };
         };
         responses: {

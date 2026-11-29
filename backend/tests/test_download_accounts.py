@@ -1,5 +1,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 import requests
@@ -54,8 +56,22 @@ def test_write_only_and_independent_tests(client, monkeypatch):
     client.put(ADMIN + f'/proxies/{proxy}', data=dict(alias='出口', url='https://new.example:8443'))
     assert client.get(ADMIN + '/accounts').json()[0]['tested_at'] is None
     assert client.get(ADMIN + '/proxies').json()[0]['test_result'] == {}
-    cookies, url = download_accounts.select_credentials('instagram')
-    assert secret.encode() in cookies and url == 'https://new.example:8443'
+    credentials = download_accounts.select_credentials('instagram')
+    assert secret.encode() in credentials.cookies and credentials.proxy == 'https://new.example:8443'
+
+
+def test_edit_preserves_switch_and_cooldown(client):
+    identifier = create(client, 'x', 'A', 'auth_token=secret')
+    path = ADMIN + f'/accounts/{identifier}'
+    with db.connect(True) as conn:
+        conn.execute('UPDATE download_accounts SET paused_until=4102444800 WHERE id=?', (identifier,))
+    assert client.patch(path, json={'enabled': False}).status_code == 200
+    assert client.put(path, data={'platform': 'x', 'alias': 'B'}).status_code == 200
+    record, = client.get(ADMIN + '/accounts').json()
+    assert record['alias'] == 'B' and not record['enabled']
+    assert client.patch(path, json={'enabled': True}).status_code == 200
+    record, = client.get(ADMIN + '/accounts').json()
+    assert record['enabled'] and record['paused_until'] == 4102444800
 
 
 def test_use_per_task_round_robin_and_retry(client):
@@ -65,12 +81,12 @@ def test_use_per_task_round_robin_and_retry(client):
     with db.connect(True) as conn:
         ids = [conn.execute("INSERT INTO tasks(kind) VALUES('download')").lastrowid for _ in range(10)]
     def select(identifier):
-        return download_accounts.select_credentials('x', identifier)[0]
+        return download_accounts.select_credentials('x', identifier).cookies
     with ThreadPoolExecutor(max_workers=4) as executor:
         allocations = list(executor.map(select, ids))
     assert sum(b'first==' in entry for entry in allocations) == 5
     assert list(map(select, ids)) == allocations
-    assert b'instagram' in download_accounts.select_credentials('instagram', ids[0])[0]
+    assert b'instagram' in download_accounts.select_credentials('instagram', ids[0]).cookies
     previous = next(identifier for identifier in ids if b'first==' in select(identifier))
     with db.connect(True) as conn:
         conn.execute("UPDATE tasks SET status='failed' WHERE id=?", (previous,))
@@ -79,6 +95,127 @@ def test_use_per_task_round_robin_and_retry(client):
     client.delete(ADMIN + f'/credentials/accounts/{first}')
     with pytest.raises(ValueError, match='已停用或删除'):
         select(next(identifier for identifier, value in zip(ids, allocations) if b'first==' in value and identifier != previous))
+
+
+@pytest.mark.parametrize(('reason', 'disabled'), [
+    ('Cookie 已失效', True), ('需要额外验证', True), ('账号已停用', True), ('未登录', True), ('缺少登录 Cookie', True),
+    ('账号可用', False), ('平台限流', False), ('代理认证失败', False), ('连接超时', False), ('平台拒绝请求（HTTP 403）', False),
+])
+def test_download_failure_checks_only_the_bound_account(client, monkeypatch, reason, disabled):
+    proxy = client.post(ADMIN + '/proxies', data={'alias': '出口', 'url': 'http://proxy.example'}).json()['id']
+    first = create(client, 'x', 'A', 'auth_token=shared', proxy_id=proxy)
+    other = create(client, 'x', 'B', 'auth_token=shared', proxy_id=proxy)
+    with db.connect(True) as conn:
+        task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?)',
+                               ('download', json.dumps({'url': 'https://x.com/alice'}))).lastrowid
+    process = MagicMock(returncode=16)
+    process.poll.return_value = 16
+    monkeypatch.setattr(worker.subprocess, 'Popen', lambda *args, **kwargs: process)
+    process.__enter__.return_value = process
+
+    def probe(platform, directory, authenticated):
+        assert platform == 'x' and authenticated
+        assert 'shared' in (directory / 'cookies.txt').read_text()
+        assert (directory / 'proxy.txt').read_text() == 'http://proxy.example'
+        return {'message': reason, 'milliseconds': 3}, None
+
+    monkeypatch.setattr(credential_tests, 'run_probe', probe)
+    worker.execute(worker.claim(('download',)))
+    with db.connect() as conn:
+        status, error = conn.execute('SELECT status,error FROM tasks WHERE id=?', (task_id,)).fetchone()
+    accounts = {row['id']: row for row in client.get(ADMIN + '/accounts').json()}
+    assert status == ('queued' if reason == '平台限流' else 'failed') and accounts[other]['enabled']
+    assert bool(accounts[first]['enabled']) != disabled
+    if disabled:
+        assert reason in error and '自动停用' in error
+        assert accounts[first]['test_result']['x']['message'] == error
+        assert client.post(ADMIN + f'/tasks/{task_id}/retry').status_code == 200
+        assert download_accounts.select_credentials('x', task_id).account_id == other
+    elif reason == '平台限流':
+        assert accounts[first]['paused_until'] > 0 and error is None
+    else:
+        assert '下载失败' in error and accounts[first]['tested_at'] is None
+
+
+@pytest.mark.parametrize('changed', ['cookies', 'proxy'])
+def test_failed_check_preserves_updated_credentials(client, monkeypatch, tmp_path, changed):
+    proxy = client.post(ADMIN + '/proxies', data={'alias': '出口', 'url': 'http://old.example'}).json()['id']
+    identifier = create(client, 'x', 'A', 'auth_token=old', proxy_id=proxy)
+    credentials = download_accounts.select_credentials('x')
+    download_accounts.snapshot(tmp_path, 'x', credentials)
+
+    def probe(*args):
+        if changed == 'cookies':
+            response = client.put(ADMIN + f'/accounts/{identifier}', data=dict(platform='x', alias='A', text='auth_token=new', proxy_id=proxy))
+        else:
+            response = client.put(ADMIN + f'/proxies/{proxy}', data=dict(alias='出口', url='http://new.example'))
+        assert response.status_code == 200
+        return {'message': 'Cookie 已失效', 'milliseconds': 1}, None
+
+    monkeypatch.setattr(credential_tests, 'run_probe', probe)
+    assert credential_tests.disable_if_invalid('x', tmp_path, credentials) is None
+    account, = client.get(ADMIN + '/accounts').json()
+    assert account['enabled'] and account['tested_at'] is None
+
+
+@pytest.mark.parametrize(('result', 'minutes'), [('done', 1), ('yield', 2), ('limited', 15)])
+def test_round_pauses_and_resumes_account(client, monkeypatch, result, minutes):
+    account = create(client, 'x', 'A', 'auth_token=first')
+    settings = client.get(ADMIN + '/settings').json()
+    assert int(settings['download_round_pause_minutes']) == 1
+    assert int(settings['download_rate_limit_pause_minutes']) == 15
+    if result == 'yield':
+        settings.update(download_round_pause_minutes=2)
+        assert client.put(ADMIN + '/settings', json=settings).status_code == 200
+    with db.connect(True) as conn:
+        task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?)',
+                               ('download', json.dumps({'url': 'https://x.com/alice'}))).lastrowid
+
+    def download(*args, env, **kwargs):
+        if result == 'limited':
+            Path(env['GALLERY_FACES_RATE_LIMIT_REPORT']).touch()
+        process = MagicMock(returncode={'done': 0, 'yield': 75, 'limited': 76}[result])
+        process.__enter__.return_value = process
+        process.poll.return_value = process.returncode
+        return process
+
+    monkeypatch.setattr(worker.subprocess, 'Popen', download)
+    worker.execute(worker.claim(('download',)))
+    with db.connect() as conn:
+        status, after, stalled = conn.execute('SELECT status,download_after,stalled_rounds FROM tasks WHERE id=?', (task_id,)).fetchone()
+        until, now, enabled = conn.execute('SELECT paused_until,unixepoch(),enabled FROM download_accounts WHERE id=?', (account,)).fetchone()
+    assert enabled and minutes * 60 - 2 <= until - now <= minutes * 60
+    assert status == ('done' if result == 'done' else 'queued')
+    assert after == (0 if result == 'done' else until)
+    assert stalled == (1 if result == 'yield' else 0)
+    assert worker.claim(('download',)) is None
+    with pytest.raises(download_accounts.AccountPaused) as paused:
+        download_accounts.select_credentials('x')
+    assert paused.value.until == until
+    other = create(client, 'x', 'B', 'auth_token=second')
+    assert download_accounts.select_credentials('x').account_id == other
+    with pytest.raises(download_accounts.AccountPaused):
+        download_accounts.select_credentials('x', task_id)
+    with db.connect(True) as conn:
+        conn.execute('UPDATE download_accounts SET paused_until=unixepoch() WHERE id=?', (account,))
+        conn.execute('UPDATE tasks SET download_after=unixepoch() WHERE id=?', (task_id,))
+    assert download_accounts.select_credentials('x', task_id).account_id == account
+    if result != 'done':
+        assert worker.claim(('download',))['id'] == task_id
+
+
+@pytest.mark.parametrize(('platform', 'status', 'body', 'limited'), [
+    ('x', 429, {}, True), ('x', 200, {'errors': [{'code': 88}]}, True),
+    ('instagram', 401, {'message': 'Please wait a few minutes before you try again.'}, True),
+    ('instagram', 401, {'message': 'login_required'}, False), ('x', 503, {}, False),
+])
+def test_download_rate_limit_signals(platform, status, body, limited):
+    from app.download_transport import is_rate_limited
+    response = requests.Response()
+    response.status_code = status
+    response.headers['Content-Type'] = 'application/json'
+    response._content = json.dumps(body).encode()
+    assert is_rate_limited(response, platform, False) == limited
 
 
 def test_task_details_show_selected_accounts(client):
@@ -116,7 +253,7 @@ def test_legacy_migration_once(client):
     assert not path.exists()
     create(client, 'x', 'B', 'auth_token=second')
     client.post(ADMIN + '/cookies/x', files={'file': ('x.txt', content.replace(b'old', b'new'))})
-    assert b'new' in download_accounts.select_credentials('x')[0]
+    assert b'new' in download_accounts.select_credentials('x').cookies
     client.delete(ADMIN + '/cookies/x')
     download_accounts.migrate_cookies()
     assert [row['alias'] for row in client.get(ADMIN + '/accounts').json()] == ['B']
@@ -160,6 +297,7 @@ def test_explicit_socks_routing(monkeypatch, scheme, remote_dns):
     (200, {'users': []}, '未登录'), (200, {'users': [{}, {}]}, '无法验证登录身份（返回了多个 X 账号）'),
     (200, {}, '无法验证登录身份（缺少有效的 is_auth_valid）'), (401, {}, 'Cookie 已失效'),
     (403, {'errors': [{'code': 326}]}, '需要额外验证'), (429, {}, '平台限流'),
+    (403, {'errors': [{'code': 64}]}, '账号已停用'), (401, {'errors': [{'code': 88}]}, '平台限流'),
     (403, {'errors': [{'code': 353, 'message': 'private'}]}, '平台拒绝请求（HTTP 403，平台错误码 353）')])
 def test_authenticated_response(status, body, message):
     response = requests.Response()
@@ -185,6 +323,18 @@ def test_instagram_identity_diagnostics(status, content_type, body, detail):
         f'无法验证登录身份（HTTP {status}，{detail}）', None)
 
 
+@pytest.mark.parametrize(('location', 'reason'), [
+    ('/accounts/login/?next=/', 'Cookie 已失效'), ('https://www.instagram.com/challenge/', '需要额外验证'),
+    ('/maintenance?next=/login', '无法验证登录身份（HTTP 302，页面重定向）'),
+    ('https://proxy.example/login', '无法验证登录身份（HTTP 302，页面重定向）'),
+])
+def test_account_redirect_diagnosis(location, reason):
+    response = requests.Response()
+    response.status_code = 302
+    response.headers['Location'] = location
+    assert credential_tests.check_response(response, 'instagram', True) == (reason, None)
+
+
 @pytest.mark.parametrize(('platform', 'cookie', 'url', 'body'), [
     ('x', 'auth_token=example', 'https://x.com/i/api/1.1/account/multi/list.json',
      {'users': [{'screen_name': 'alice', 'is_auth_valid': True}]}),
@@ -195,7 +345,7 @@ def test_account_probe_uses_saved_cookie(monkeypatch, tmp_path, platform, cookie
     from gallery_dl import config
 
     cookies = download_accounts.pasted_cookies(cookie, platform)
-    download_accounts.snapshot(tmp_path, platform, (cookies, None))
+    download_accounts.snapshot(tmp_path, platform, download_accounts.Credentials(cookies, None))
 
     def send(session, request, **kwargs):
         assert request.url == url

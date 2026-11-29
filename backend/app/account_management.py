@@ -1,7 +1,7 @@
 import json
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
 from . import db, download_accounts as accounts
@@ -27,6 +27,7 @@ class Entry(BaseModel):
 
 
 class DownloadAccount(Entry):
+    paused_until: int
     platform: Platform
     enabled: bool
     proxy_id: int | None
@@ -43,7 +44,7 @@ def alias_value(value):
     return value
 
 
-def account_form(platform: Platform = Form(), alias: str = Form(), enabled: bool = Form(True),
+def account_form(platform: Platform = Form(), alias: str = Form(), enabled: bool | None = Form(None),
                  proxy_id: int | None = Form(None), file: UploadFile | None = File(None), text: str | None = Form(None)):
     if file and text:
         raise HTTPException(400, '请选择一种 Cookie 输入方式')
@@ -65,7 +66,7 @@ def save_account(conn, identifier, form):
     if identifier is None:
         if not cookies:
             raise HTTPException(400, '请上传或粘贴 Cookie')
-        return conn.execute('INSERT INTO download_accounts(platform,alias,enabled,proxy_id,cookies) VALUES(?,?,?,?,?)', form).lastrowid
+        return conn.execute('INSERT INTO download_accounts(platform,alias,enabled,proxy_id,cookies) VALUES(?,?,coalesce(?,1),?,?)', form).lastrowid
     previous = accounts.lookup(conn, 'accounts', identifier)
     if previous['platform'] != platform:
         raise HTTPException(400, '账号平台不可更改')
@@ -73,7 +74,7 @@ def save_account(conn, identifier, form):
         conn.execute(f'UPDATE download_accounts SET {accounts.RESET_TEST} WHERE id=?', (identifier,))
     if cookies:
         conn.execute('UPDATE download_accounts SET cookies=?,hint=NULL WHERE id=?', (cookies, identifier))
-    conn.execute('UPDATE download_accounts SET alias=?,enabled=?,proxy_id=? WHERE id=?', (alias, enabled, proxy_id, identifier))
+    conn.execute('UPDATE download_accounts SET alias=?,enabled=coalesce(?,enabled),proxy_id=? WHERE id=?', (alias, enabled, proxy_id, identifier))
     return identifier
 
 
@@ -94,6 +95,13 @@ def routes(admin):
     def update_account(identifier: int, form=Depends(account_form)):
         with db.connect(True) as conn:
             return {'id': save_account(conn, identifier, form)}
+
+    @router.patch('/accounts/{identifier}')
+    def set_enabled(identifier: int, enabled: bool = Body(embed=True)):
+        with db.connect(True) as conn:
+            accounts.lookup(conn, 'accounts', identifier)
+            conn.execute('UPDATE download_accounts SET enabled=? WHERE id=?', (enabled, identifier))
+        return {'enabled': enabled}
 
     @router.get('/proxies', response_model=list[Proxy])
     def list_proxies():

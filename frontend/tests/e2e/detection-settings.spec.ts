@@ -3,6 +3,7 @@ import { test, expect } from "@playwright/test";
 test("detection threshold can be saved and restored", async ({ page }) => {
   let settings = {
     site_title: "Gallery Faces", detection_threshold: "0.5", face_game_threshold: "0.3",
+    download_round_pause_minutes: '1', download_rate_limit_pause_minutes: '15',
     threshold: "0.5", margin: "0.1", phash_distance: "4",
     aspect_tolerance: "0.01", ssim_threshold: "0.98", review_ssim_threshold: "0.5",
     timezone: "Asia/Shanghai", cookies: {}, models_ready: true,
@@ -22,6 +23,13 @@ test("detection threshold can be saved and restored", async ({ page }) => {
     return route.fulfill({ json: [] });
   });
   await page.goto("/admin/settings");
+  const roundPause = page.getByRole('textbox', { name: '每轮下载结束后（分钟）' });
+  const limitPause = page.getByRole('textbox', { name: '遇到平台限流后（分钟）' });
+  await expect(roundPause).toHaveValue('1');
+  await expect(limitPause).toHaveValue('15');
+  await roundPause.fill('3');
+  await limitPause.fill('0');
+  await limitPause.blur();
   const input = page.getByRole("textbox", { name: "人脸检测阈值" });
   await expect(input).toHaveValue("0.5");
   const game = page.getByRole("textbox", { name: "出题最低相似度" });
@@ -45,6 +53,8 @@ test("detection threshold can be saved and restored", async ({ page }) => {
   expect(Number(settings.review_ssim_threshold)).toBe(0.51);
   expect(Number(settings.ssim_threshold)).toBe(0.97);
   await page.reload();
+  await expect(roundPause).toHaveValue('3');
+  await expect(limitPause).toHaveValue('0');
   await expect(lower).toHaveAttribute("aria-valuenow", "0.51");
   await expect(input).toHaveValue("0.3");
   await expect(game).toHaveValue("0");
