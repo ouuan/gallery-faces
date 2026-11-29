@@ -148,39 +148,47 @@ def recovery_accounts():
         _recovery_accounts.reset(token)
 
 
+def assign_account(conn, platform, task_id, *, queued=False):
+    binding = conn.execute('SELECT account_id,reassign FROM download_bindings WHERE platform=? AND task_id=?', (platform, task_id)).fetchone()
+    if binding and not binding['reassign']:
+        return binding['account_id']
+    selected = conn.execute('''SELECT id FROM download_accounts WHERE platform=? AND enabled AND (? OR paused_until<=unixepoch())
+        ORDER BY id IS ?,id<=coalesce((SELECT last_id FROM download_rotation WHERE platform=?),0),id LIMIT 1''',
+        (platform, queued, binding['account_id'] if binding else None, platform)).fetchone()
+    identifier = selected[0] if selected else None
+    if selected:
+        conn.execute('INSERT OR REPLACE INTO download_rotation VALUES(?,?)', (platform, identifier))
+    elif not queued:
+        until = conn.execute('SELECT min(paused_until) FROM download_accounts WHERE platform=? AND enabled', (platform,)).fetchone()[0]
+        if until:
+            raise AccountPaused(until)
+    if task_id is not None:
+        conn.execute('INSERT OR REPLACE INTO download_bindings VALUES(?,?,?,0)', (task_id, platform, identifier))
+    return identifier
+
+
+def credentials_for(conn, identifier):
+    if identifier is None:
+        return Credentials(None, None)
+    row = conn.execute('''SELECT a.cookies,p.url,a.paused_until,a.rate_limit_pause_minutes,unixepoch() AS now FROM download_accounts a LEFT JOIN download_proxies p ON p.id=a.proxy_id
+        WHERE a.id=? AND a.enabled''', (identifier,)).fetchone()
+    if not row:
+        raise ValueError('绑定账号已停用或删除，请重试任务')
+    if row['paused_until'] > row['now']:
+        raise AccountPaused(row['paused_until'])
+    return Credentials(row['cookies'], row['url'], identifier, row['rate_limit_pause_minutes'])
+
+
 def select_credentials(platform, task_id=None):
     recovery = _recovery_accounts.get() if task_id is None else None
     with db.connect(True) as conn:
-        binding = conn.execute('SELECT account_id,reassign FROM download_bindings WHERE platform=? AND task_id=?', (platform, task_id)).fetchone()
         if recovery is not None and platform in recovery:
             identifier = recovery[platform]
-        elif binding and not binding['reassign']:
-            identifier = binding['account_id']
         else:
-            previous = binding['account_id'] if binding else None
-            selected = conn.execute('''SELECT id FROM download_accounts WHERE platform=? AND enabled AND paused_until<=unixepoch()
-                ORDER BY id IS ?,id<=coalesce((SELECT last_id FROM download_rotation WHERE platform=?),0),id LIMIT 1''',
-                (platform, previous, platform)).fetchone()
-            identifier = selected[0] if selected else None
-            if selected:
-                conn.execute('INSERT OR REPLACE INTO download_rotation VALUES(?,?)', (platform, identifier))
-            else:
-                until = conn.execute('SELECT min(paused_until) FROM download_accounts WHERE platform=? AND enabled', (platform,)).fetchone()[0]
-                if until:
-                    raise AccountPaused(until)
-            if task_id is not None:
-                conn.execute('INSERT OR REPLACE INTO download_bindings VALUES(?,?,?,0)', (task_id, platform, identifier))
+            identifier = assign_account(conn, platform, task_id)
             if recovery is not None:
                 recovery[platform] = identifier
-        if identifier is None:
-            return Credentials(None, None)
-        row = conn.execute('''SELECT a.cookies,p.url,a.paused_until,a.rate_limit_pause_minutes,unixepoch() AS now FROM download_accounts a LEFT JOIN download_proxies p ON p.id=a.proxy_id
-            WHERE a.id=? AND a.enabled''', (identifier,)).fetchone()
-        if not row:
-            raise ValueError('绑定账号已停用或删除，请重试任务')
-        if row['paused_until'] > row['now']:
-            raise AccountPaused(row['paused_until'])
-        return Credentials(row['cookies'], row['url'], identifier, row['rate_limit_pause_minutes'])
+        return credentials_for(conn, identifier)
 
 
 def retry_bindings(conn, task_id, new_id):

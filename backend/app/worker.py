@@ -25,7 +25,7 @@ from .vision import (
 )
 from .importer import EXTENSIONS, import_file, safe_directory
 from .download_round import KINDS as DOWNLOAD_KINDS, ROUND_SECONDS, EMPTY_RESULT, STALL_LIMIT, DownloadRound, RoundProgress, YieldRound, cleanup_ready, item_error_summary
-from .task_queue import COMPUTE, NEXT_RANK, priority
+from .task_queue import COMPUTE, priority
 
 
 def rematch(task):
@@ -245,7 +245,9 @@ def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
         command.insert(3, '--write-metadata')
     from .downloader import date_options
     command += date_options(payload.get("start"), payload.get("end"))
-    credentials = download_accounts.select_credentials(platform, task['id'] if task else None)
+    credentials = task.get('_credentials') if task else None
+    if credentials is None:
+        credentials = download_accounts.select_credentials(platform, task['id'] if task else None)
     download_accounts.snapshot(attempt, platform, credentials)
     if sliced and credentials.account_id is not None:
         task.setdefault('_round_accounts', set()).add(credentials.account_id)
@@ -466,12 +468,30 @@ def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor"
             scope, tie_break = f'NOT ({COMPUTE})', 't.queue_rank_at,t.id'
         else:
             scope, tie_break = '1', "(t.kind='rematch') DESC,CASE WHEN t.kind NOT IN ('detect','rematch') THEN t.queue_rank_at END,t.id"
-        eligible = """t.download_after<=unixepoch() AND (t.kind NOT IN ('detect','rematch') OR EXISTS(SELECT 1 FROM images i WHERE i.id=t.image_id AND i.hidden=0))
+        eligible = """(t.kind IN ('download','monitor') OR t.download_after<=unixepoch())
+            AND (t.kind NOT IN ('detect','rematch') OR EXISTS(SELECT 1 FROM images i WHERE i.id=t.image_id AND i.hidden=0))
             AND NOT EXISTS (SELECT 1 FROM tasks prior WHERE prior.image_id=t.image_id
                 AND prior.status IN ('queued','running') AND prior.id<t.id)
             AND NOT EXISTS (SELECT 1 FROM tasks running WHERE running.image_id=t.image_id AND running.status='running')"""
-        task = db.execute(f"""SELECT t.* FROM tasks t WHERE t.status='queued' AND {scope}
-            AND t.kind IN ({placeholders}) AND {eligible} ORDER BY {priority('t.tier')},{tie_break} LIMIT 1""", kinds).fetchone()
+        while True:
+            task = db.execute(f"""SELECT t.* FROM tasks t WHERE t.status='queued' AND {scope}
+                AND t.kind IN ({placeholders}) AND {eligible}
+                AND (t.kind NOT IN ('download','monitor') OR NOT EXISTS (
+                    SELECT 1 FROM download_bindings b JOIN download_accounts a ON a.id=b.account_id
+                    WHERE b.task_id=t.id AND NOT b.reassign AND a.enabled AND a.paused_until>unixepoch()))
+                ORDER BY {priority('t.tier')},{tie_break} LIMIT 1""", kinds).fetchone()
+            if not task or task['kind'] not in DOWNLOAD_KINDS:
+                break
+            task = dict(task)
+            try:
+                platform, _ = download_url(json.loads(task['payload']).get('url'))
+                account = download_accounts.assign_account(db, platform, task['id'], queued=True)
+                task['_credentials'] = download_accounts.credentials_for(db, account)
+            except download_accounts.AccountPaused:
+                continue
+            except ValueError:
+                pass
+            break
         if task and 'rematch' in kinds and task['tier'] != 'avatar':
             prerequisite = db.execute(f"""SELECT t.* FROM tasks d CROSS JOIN tasks t ON t.image_id=d.image_id
                 WHERE d.kind='detect' AND d.tier='single' AND d.subtype='highres' AND d.status='queued'
@@ -509,14 +529,10 @@ def step():
     return True
 
 
-def requeue_round(db, task_id):
-    return db.execute(f"""UPDATE tasks SET status='queued',finished_at=NULL,stage='等待下一轮',speed=0,
-        queue_rank_at={NEXT_RANK} WHERE id=? AND status='running' AND cancel_requested=0""", (task_id,)).rowcount
-
-
-def wait_for_account(db, task_id, until):
-    db.execute(f"""UPDATE tasks SET status='queued',stage='等待下载账号恢复',download_after=?,
-        speed=0,queue_rank_at={NEXT_RANK} WHERE id=? AND status='running' AND cancel_requested=0""", (until, task_id))
+def requeue_round(db, task_id, after=0):
+    db.execute("""UPDATE tasks SET status='queued',finished_at=NULL,stage=?,download_after=?,speed=0
+        WHERE id=? AND status='running' AND cancel_requested=0""",
+        ('等待下载账号恢复' if after else '等待下一轮', after, task_id))
 
 
 def execute_download(task):
@@ -540,24 +556,20 @@ def execute_download(task):
         if not row:
             return
         round_pause = 0
-        if identifiers := task.get('_round_accounts'):
-            for identifier in identifiers:
-                until = download_accounts.pause_account(db, identifier)
-                round_pause = max(round_pause, until or 0)
+        for identifier in task.get('_round_accounts', ()):
+            until = download_accounts.pause_account(db, identifier)
+            round_pause = max(round_pause, until or 0)
         if row['cancel_requested']:
             status, error = 'cancelled', None
         if status == 'queued':
             if wait_until:
-                wait_for_account(db, task['id'], max(wait_until, round_pause))
+                requeue_round(db, task['id'], max(wait_until, round_pause))
                 return
             progress = RoundProgress.read(db, task['id'])
             stalled = 0 if progress.advanced_from(task['_progress']) else task['stalled_rounds'] + 1
             db.execute('UPDATE tasks SET stalled_rounds=? WHERE id=?', (stalled, task['id']))
             if stalled < STALL_LIMIT:
-                if round_pause:
-                    wait_for_account(db, task['id'], round_pause)
-                else:
-                    requeue_round(db, task['id'])
+                requeue_round(db, task['id'], round_pause)
                 return
             status, error = 'failed', f'连续 {stalled} 轮没有可恢复的下载进度，请检查网络或来源后重试'
         elif status == 'done' and (error := item_error_summary(db, task['id'])):
@@ -600,7 +612,7 @@ def execute(task):
             )
     except download_accounts.AccountPaused as paused:
         with connect(True) as db:
-            wait_for_account(db, task['id'], paused.until)
+            requeue_round(db, task['id'], paused.until)
             db.execute("UPDATE tasks SET status='cancelled',stage='已取消',finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND cancel_requested", (task['id'],))
     except DetectionCancelled:
         with connect(True) as db:

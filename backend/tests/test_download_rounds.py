@@ -20,7 +20,7 @@ def enqueue(client, name='alice'):
     return client.post('/api/v1/admin/import', json={'urls': [f'https://x.com/{name}']}).json()[0]['task_id']
 
 
-def test_round_rejoins_between_waiting_and_new_arrivals(client, monkeypatch):
+def test_round_keeps_enqueue_order_across_yield_and_restart(client, monkeypatch):
     first = enqueue(client)
     task = worker.claim(('download',))
     before = enqueue(client, 'bob')
@@ -32,8 +32,17 @@ def test_round_rejoins_between_waiting_and_new_arrivals(client, monkeypatch):
         row = conn.execute('SELECT * FROM tasks WHERE id=?', (first,)).fetchone()
         assert row['rounds'] == 1 and row['status'] == 'queued' and not row['finished_at']
     after = enqueue(client, 'carol')
+    urgent = enqueue(client, 'bob/status/1')
+    monkeypatch.setattr(worker, 'import_task', lambda task: None)
+    task = worker.claim(('download',))
+    assert task['id'] == urgent
+    worker.execute(task)
+    assert worker.claim(('download',))['id'] == first
     worker.recover_tasks()
-    assert [worker.claim(('download',))['id'] for _ in range(3)] == [before, first, after]
+    for expected in (first, before, after):
+        task = worker.claim(('download',))
+        assert task['id'] == expected
+        worker.execute(task)
 
 
 @pytest.mark.parametrize('at', ['partial', 'ready', 'uncommitted', 'committed', 'cursor'])

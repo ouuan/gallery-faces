@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 from .db import connect
+from .download_accounts import assign_account, retry_bindings
 from .hashtags import Hashtags
 from .security import download_url
 from .feed_scope import XScope, InstagramScope
@@ -60,7 +61,11 @@ def enqueue(db, mid, start=None, end=None, retry=None, trigger='monitor_now', ti
                        hashtags=json.loads(row['hashtags']),
                        scope=saved_scope(row),
                        url=f"https://{'x.com' if row['platform'] == 'x' else 'www.instagram.com'}/{row['username']}/")
-    return db.execute("INSERT INTO tasks(kind,payload,tier) VALUES('monitor',?,?)", (json.dumps(payload), retry['tier'] if retry else tier)).lastrowid
+    task_id = db.execute("INSERT INTO tasks(kind,payload,tier) VALUES('monitor',?,?)", (json.dumps(payload), retry['tier'] if retry else tier)).lastrowid
+    if retry:
+        retry_bindings(db, retry['id'], task_id)
+    assign_account(db, row['platform'], task_id, queued=True)
+    return task_id
 
 def cancel(db, mid):
     db.execute("UPDATE tasks SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,stage=CASE WHEN status='queued' THEN '已取消' ELSE stage END,finished_at=CASE WHEN status='queued' THEN ? ELSE finished_at END WHERE kind='monitor' AND json_extract(payload,'$.monitor_id')=? AND status IN ('queued','running')", (now(), mid))

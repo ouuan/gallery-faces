@@ -197,7 +197,6 @@ def init():
             db.execute('ALTER TABLE tasks ADD COLUMN rounds INTEGER NOT NULL DEFAULT 0')
         if 'queue_rank_at' not in task_columns:
             db.execute('ALTER TABLE tasks ADD COLUMN queue_rank_at INTEGER')
-            db.execute('UPDATE tasks SET queue_rank_at=unixepoch(created_at)')
         from .task_queue import migrate
         migrate(db, task_columns)
         db.execute('CREATE TABLE IF NOT EXISTS download_cursors(task_id INTEGER PRIMARY KEY REFERENCES tasks ON DELETE CASCADE, cursor TEXT NOT NULL)')

@@ -38,6 +38,22 @@ def test_upgrade_active_manual_updates(client):
             'scheduled', 'scheduled', 'bulk', 'scheduled']
 
 
+def test_upgrade_round_positions_and_retry_behind_running_work(client):
+    with db.connect(True) as conn:
+        conn.execute('DROP INDEX task_active_queue_tail')
+        conn.execute("CREATE INDEX task_queue_tail ON tasks(queue_rank_at) WHERE status='queued'")
+        retry = conn.execute("INSERT INTO tasks(kind,status) VALUES('download','failed')").lastrowid
+        first = conn.execute("INSERT INTO tasks(kind,rounds,queue_rank_at) VALUES('download',1,99)").lastrowid
+        second = conn.execute("INSERT INTO tasks(kind,queue_rank_at) VALUES('download',2)").lastrowid
+    db.init()
+    assert worker.claim(('download',))['id'] == first
+    assert worker.claim(('download',))['id'] == second
+    assert client.post(f'/api/v1/admin/tasks/{retry}/retry').status_code == 200
+    db.init()
+    worker.recover_tasks()
+    assert [worker.claim(('download',))['id'] for _ in range(3)] == [first, second, retry]
+
+
 def test_restore_subtype_upgrade_preserves_existing_tasks():
     with sqlite3.connect(':memory:') as conn:
         conn.execute('''CREATE TABLE tasks(id INTEGER PRIMARY KEY, kind, payload, tier, image_id, rounds,

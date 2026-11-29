@@ -5,7 +5,7 @@ Subtype = Literal['post', 'account', 'list', 'monitor_scheduled', 'monitor_now',
                   'monitor_backfill', 'monitor', 'auto', 'highres', 'unknown', 'all_faces', 'import', 'restore', 'avatar', 'trash_restore', 'cache_restore']
 Tier = Literal['avatar', 'single', 'scheduled', 'bulk', 'maintenance']
 TIERS = ('avatar', 'single', 'scheduled', 'bulk', 'maintenance')
-NEXT_RANK = "(SELECT coalesce(max(queue_rank_at),0)+1 FROM tasks WHERE status='queued')"
+NEXT_RANK = "(SELECT coalesce(max(queue_rank_at),0)+1 FROM tasks WHERE status IN ('queued','running'))"
 COMPUTE = "kind IN ('detect','rematch')"
 
 
@@ -45,8 +45,6 @@ def migrate(db, columns):
     if 'tier' not in columns:
         db.execute('ALTER TABLE tasks ADD COLUMN tier TEXT')
         db.execute(f'UPDATE tasks SET tier={inferred}')
-        db.execute("UPDATE tasks SET queue_rank_at=queue_rank_at-300 WHERE status='queued' AND rounds>0")
-        db.execute('DROP TRIGGER IF EXISTS task_queue_rank')
         for index in ('task_queue', 'task_compute_queue', 'task_io_queue'):
             db.execute(f'DROP INDEX IF EXISTS {index}')
     elif db.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='task_default_tier'").fetchone():
@@ -54,7 +52,11 @@ def migrate(db, columns):
         db.execute("UPDATE tasks SET tier='scheduled' WHERE subtype='monitor_now' AND tier='bulk' AND status IN ('queued','running')")
     db.execute(f'''CREATE TRIGGER IF NOT EXISTS task_infer_tier AFTER INSERT ON tasks WHEN NEW.tier IS NULL BEGIN
         UPDATE tasks SET tier={inferred} WHERE id=NEW.id; END''')
-    db.execute("CREATE INDEX IF NOT EXISTS task_queue_tail ON tasks(queue_rank_at) WHERE status='queued'")
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='task_active_queue_tail'").fetchone():
+        db.execute('DROP TRIGGER IF EXISTS task_queue_rank')
+        db.execute('DROP INDEX IF EXISTS task_queue_tail')
+        db.execute("UPDATE tasks SET queue_rank_at=id WHERE status IN ('queued','running')")
+        db.execute("CREATE INDEX task_active_queue_tail ON tasks(queue_rank_at) WHERE status IN ('queued','running')")
     db.execute(f'''CREATE TRIGGER IF NOT EXISTS task_queue_rank AFTER INSERT ON tasks
         WHEN NEW.queue_rank_at IS NULL AND NEW.status='queued' BEGIN
         UPDATE tasks SET queue_rank_at={NEXT_RANK} WHERE id=NEW.id; END''')

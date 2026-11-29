@@ -2181,12 +2181,12 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
             if not url:
                 continue
             try:
-                targets.append((url, download_url(url)[1]))
+                targets.append((url, *download_url(url)))
             except ValueError:
-                targets.append((url, None))
-        bulk = body.directory is not None or len({url for _, url in targets if url}) > 1
+                targets.append((url, None, None))
+        bulk = body.directory is not None or len({url for _, _, url in targets if url}) > 1
         seen = set()
-        for submitted, url in targets:
+        for submitted, platform, url in targets:
             if url is None:
                 results.append({'value': submitted, 'status': 'invalid'})
                 continue
@@ -2209,6 +2209,7 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
                 (json.dumps({"url": url, "start": start, "end": end, "hashtags": body.hashtags, "scope": scope}, ensure_ascii=False),
                  'bulk' if bulk else None),
             ).lastrowid
+            download_accounts.assign_account(db, platform, task, queued=True)
             results.append({"value": url, "status": "queued", "task_id": task})
     return results
 
@@ -2258,11 +2259,13 @@ def tasks(
         if items:
             by_id = {item['id']: item for item in items}
             placeholders = ','.join('?' for _ in items)
-            bindings = db.execute(f'''SELECT b.task_id,b.platform,b.account_id,a.alias FROM download_bindings b
+            bindings = db.execute(f'''SELECT b.task_id,b.platform,b.account_id,a.alias,a.enabled AND a.paused_until>unixepoch() AS paused FROM download_bindings b
                 LEFT JOIN download_accounts a ON a.id=b.account_id
                 WHERE b.task_id IN ({placeholders}) AND b.reassign=0 ORDER BY b.task_id,b.platform''', list(by_id))
-            for task_id, platform, account_id, alias in bindings:
+            for task_id, platform, account_id, alias, paused in bindings:
                 by_id[task_id]['download_accounts'].append(dict(platform=platform, id=account_id, alias=alias))
+                if paused and by_id[task_id]['status'] == 'queued' and by_id[task_id]['kind'] in ('download', 'monitor'):
+                    by_id[task_id]['stage'] = '等待下载账号恢复'
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
@@ -2291,7 +2294,6 @@ def task_action(
             if row["kind"] == "monitor":
                 from .monitors import enqueue
                 tid = enqueue(db, json.loads(row["payload"])["monitor_id"], retry=row)
-                download_accounts.retry_bindings(db, task_id, tid)
                 return {"ok": True, "task_id": tid}
             if row["kind"] in ("detect", "rematch"):
                 require_active(db, row["image_id"])
@@ -2310,6 +2312,8 @@ def task_action(
                 f"UPDATE tasks SET status='queued',started_at=NULL,round_started_at=NULL,runtime_seconds=NULL,finished_at=NULL,stage='等待重试',error=NULL,cancel_requested=0,stalled_rounds=0,download_after=0,done=CASE WHEN kind='download' THEN done ELSE 0 END,total=0,speed=0,queue_rank_at={NEXT_RANK} WHERE id=?",
                 (task_id,),
             )
+            if row['kind'] == 'download' and (url := json.loads(row['payload']).get('url')):
+                download_accounts.assign_account(db, download_url(url)[0], task_id, queued=True)
         else:
             fail("只能重试失败或已取消的任务")
     return {"ok": True}
