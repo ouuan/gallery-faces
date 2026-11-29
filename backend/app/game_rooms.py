@@ -147,6 +147,7 @@ class HistoryStatus(BaseModel):
     correct_date: date | None
     guesses: dict[int, date] | None
     settled: int
+    range_days: int | None = None
     scores: dict[int, float]
     closest: list[int] | None
     total_deviations: dict[int, int]
@@ -275,7 +276,7 @@ def upload_eligible(match, player, game, solo, phase):
         return False
     if match.settings.grid and not solo:
         return False
-    if game == 'history-quiz' and not match.natural:
+    if game == 'history-quiz' and match.settled < match.settings.round_limit and match.range_days is None:
         return False
     return phase == 'finished' or (match.streak_winner is not None and player.id != match.streak_winner)
 
@@ -304,7 +305,6 @@ class Room:
         self.streak_winner = None
         self.streak_start_round = None
         self.push_requested = False
-        self.natural = False
         self.grid = None
         self.round = 0
         self.question = self.deadline = self.correct = self.proposer = self.proposal = self.accepted = None
@@ -411,7 +411,6 @@ class Room:
                 minimum = 1
         if (self.settings.round_limit and self.round >= self.settings.round_limit) or (
                 self.settings.single_life and self.round and len(participants) < minimum):
-            self.natural = True
             self.enter('finished')
             return
         if len(participants) < minimum:
@@ -720,8 +719,14 @@ class HistoryRoom(Room):
     def reset_match(self):
         super().reset_match()
         self.settled = self.midpoint_total = 0
+        self.range_days = None
         self.scores = {}
         self.closest = []
+
+    async def next_question(self):
+        await super().next_question()
+        if self.phase == 'loading':
+            self.range_days = (self.question['last_date'] - self.question['first_date']).days
 
     def new_player(self, name):
         return Player(self.serial, name, unanswered=self.settled, deviation=self.midpoint_total)
@@ -759,7 +764,7 @@ class HistoryRoom(Room):
     def question_view(self, player, question, revealed):
         history = HistoryStatus(photo=HistoryPhoto(**question) if question else None,
                                 my_guess=self.answers.get(player.id), guesses=self.answers if revealed else None,
-                                correct_date=question['correct_date'] if revealed else None, settled=self.settled,
+                                correct_date=question['correct_date'] if revealed else None, settled=self.settled, range_days=self.range_days,
                                 scores={key: float(self.scores.get(key, 0)) for key in self.players},
                                 closest=self.closest if revealed else None,
                                 total_deviations={key: member.deviation for key, member in self.players.items()})
@@ -771,11 +776,11 @@ polls = 0
 
 
 class MatchState(BaseModel):
+    range_days: int | None = None
     streak_winner: int | None = None
     streak_start_round: int | None = None
     push_requested: bool = False
     created_at: datetime | None = None
-    natural: bool
     public_round: int
     settings: RoomSettings
     filters: GameFilters
@@ -829,6 +834,7 @@ def restore(code, room_type, draw, validate):
     if room.game == 'history-quiz' and room.question:
         for key in ('first_date', 'last_date', 'correct_date'):
             room.question[key] = date.fromisoformat(room.question[key])
+        room.range_days = (room.question['last_date'] - room.question['first_date']).days
     room.match_id, room.phase, room.touched = row['id'], row['phase'], row['touched']
     return room
 

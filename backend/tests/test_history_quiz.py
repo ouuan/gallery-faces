@@ -12,6 +12,42 @@ from test_workflows import client
 ROOMS = '/api/v1/history-quiz/rooms'
 
 
+@pytest.mark.parametrize('finish_at', ['first_loading', 'reveal', 'next_answer', 'failed_draw'])
+def test_early_upload_counts_half_the_date_span_per_unsettled_question(client, monkeypatch, finish_at):
+    with db.connect(True) as conn:
+        for day in ('01', '08', '10'):
+            photo(conn, date=f'2026-01-{day}T12:00:00Z')
+    monkeypatch.setattr(photo_draw, 'draw', lambda *args, **kwargs: [(2, 2)])
+    member = client.post(ROOMS, json={'solo': True, 'settings': {'round_limit': 4}}).json()
+    path = f"{ROOMS}/{member['code']}"
+    headers = {'X-Room-Token': member['token']}
+    view = client.get(path, headers=headers).json()
+    def act(action, **fields):
+        nonlocal view
+        response = client.post(path + '/actions', headers=headers, json={
+            'action': action, 'stage': view['stage'], 'match_id': view['match_id'], **fields})
+        assert response.status_code == 200, response.text
+        view = response.json()
+    if finish_at != 'first_loading':
+        act('image_loaded'); act('answer', guess_date='2026-01-07')
+        assert view['history']['total_deviations']['1'] == 1
+        if finish_at == 'failed_draw':
+            monkeypatch.setattr(photo_draw, 'draw', lambda *args, **kwargs: [])
+            act('ready')
+            assert view['phase'] == 'waiting'
+        elif finish_at == 'next_answer':
+            act('ready'); act('image_loaded')
+    game_rooms.rooms.clear()
+    act('finish')
+    assert view['players'][0]['eligible'] and view['history']['range_days'] == 9
+    score = client.post(f"/api/v1/history-quiz/matches/{view['match_id']}/score", headers=headers, json={'nickname': '甲'})
+    assert score.status_code == 200, score.text
+    expected = 18 if finish_at == 'first_loading' else 14.5
+    assert (score.json()['deviation'], score.json()['rounds']) == (expected, 4)
+    result = client.post('/api/v1/history-quiz/boards/current', json={'settings': {'round_limit': 4}}).json()
+    assert result['records'][0]['deviation'] == expected
+
+
 def test_quiz_only_filters_first_public_source(client, monkeypatch):
     def draw(last_group=None, **filters):
         previous = {'group_id': last_group} if last_group is not None else None

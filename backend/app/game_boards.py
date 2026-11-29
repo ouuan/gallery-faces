@@ -35,7 +35,7 @@ class Record(BaseModel):
     nickname: str
     correct: int
     cells: int
-    deviation: int
+    deviation: float
     rounds: int
     recorded_at: datetime
 
@@ -76,7 +76,7 @@ def board_for(game, rules, parse, bounds):
 
 def rank_key(board, record):
     if board.game == 'history-quiz':
-        return (Fraction(record.deviation, record.rounds),)
+        return (Fraction(record.deviation) / record.rounds,)
     return (-record.correct, Fraction(record.cells, record.correct) if board.settings.grid and record.correct else 0)
 
 
@@ -129,7 +129,12 @@ def router(parse, bounds):
                          (board.id, game, board.settings.model_dump_json(), board.filters.model_dump_json()))
             best = conn.execute('SELECT * FROM game_records WHERE board=? AND nickname=?', (board.id, nickname)).fetchone()
             rounds = state.streak_start_round if settled_before_streak and state.streak_start_round is not None else state.public_round
-            result = Record(nickname=nickname, correct=player.public_correct, cells=player.correct_cells, deviation=player.deviation,
+            deviation = player.deviation
+            if game == 'history-quiz':
+                rounds = state.settings.round_limit
+                if state.settled < rounds:
+                    deviation += (rounds - state.settled) * state.range_days / 2
+            result = Record(nickname=nickname, correct=player.public_correct, cells=player.correct_cells, deviation=deviation,
                             rounds=rounds, recorded_at=datetime.now(timezone.utc))
             updated = best is None or (prior is None and rank_key(board, result) < rank_key(board, Record(**best)))
             if updated:

@@ -9178,6 +9178,17 @@
             "type": "integer",
             "title": "Settled"
           },
+          "range_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Range Days"
+          },
           "scores": {
             "additionalProperties": {
               "type": "number"
@@ -11351,7 +11362,7 @@
             "title": "Cells"
           },
           "deviation": {
-            "type": "integer",
+            "type": "number",
             "title": "Deviation"
           },
           "rounds": {
@@ -12776,7 +12787,7 @@
             "title": "Cells"
           },
           "deviation": {
-            "type": "integer",
+            "type": "number",
             "title": "Deviation"
           },
           "rounds": {

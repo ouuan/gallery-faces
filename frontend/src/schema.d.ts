@@ -2888,6 +2888,8 @@ export interface components {
             } | null;
             /** Settled */
             settled: number;
+            /** Range Days */
+            range_days?: number | null;
             /** Scores */
             scores: {
                 [key: string]: number;
