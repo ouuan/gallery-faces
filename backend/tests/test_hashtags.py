@@ -25,7 +25,7 @@ def test_download_deduplication(client):
     assert submit([]).json()[0] == {**unfiltered, 'status': 'duplicate'}
 
 
-def test_monitor_snapshot_and_backfill(client, monkeypatch):
+def test_monitor_snapshot_and_backfill(client, ready_accounts, monkeypatch):
     monitor = create(client, hashtags=['#LIVE'])
     path = f"/api/v1/admin/monitors/{monitor['id']}"
     assert client.patch(path, json={'hashtags': ['摄影']}).status_code == 200

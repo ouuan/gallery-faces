@@ -11,7 +11,7 @@ def record(client):
 
 
 @pytest.mark.parametrize("outcome", ["done", "failed", "cancelled"])
-def test_task_finish_time_and_retry(client, monkeypatch, outcome):
+def test_task_finish_time_and_retry(client, ready_accounts, monkeypatch, outcome):
     task_id = client.post("/api/v1/admin/import", json={"urls": ["https://x.com/alice"]}).json()[0]["task_id"]
     created = record(client)["created_at"]
     assert record(client)["started_at"] is None
@@ -52,7 +52,7 @@ def test_cancel_queued_task_time(client):
     assert record(client)["started_at"] is None
 
 
-def test_round_start_advances_independently(client):
+def test_round_start_advances_independently(client, ready_accounts):
     task_id = client.post("/api/v1/admin/import", json={"urls": ["https://x.com/alice"]}).json()[0]["task_id"]
     worker.claim()
     first = '2020-01-01T00:00:00Z'
@@ -78,7 +78,7 @@ def test_directory_task_has_no_round_time(client):
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-def test_recovery_times(client, cancel):
+def test_recovery_times(client, ready_accounts, cancel):
     client.post("/api/v1/admin/import", json={"urls": ["https://x.com/alice"]})
     task = worker.claim()
     if cancel:

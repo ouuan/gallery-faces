@@ -67,7 +67,7 @@ def test_restore_subtype_upgrade_preserves_existing_tasks():
             ('restore', 'trash_restore', 'single'), ('restore', 'cache_restore', 'maintenance')]
 
 
-def test_manual_incremental_update_precedes_backfill(client):
+def test_manual_incremental_update_precedes_backfill(client, ready_accounts):
     manual = create(client)
     history = create(client, username='bob')
     for monitor in (manual, history):
@@ -79,7 +79,7 @@ def test_manual_incremental_update_precedes_backfill(client):
         assert (task['id'], task['subtype'], task['tier']) == (expected['task_id'], subtype, tier)
 
 
-def test_io_origin_rotation_and_derived_work(client, tmp_path, monkeypatch):
+def test_io_origin_rotation_and_derived_work(client, ready_accounts, tmp_path, monkeypatch):
     api = '/api/v1/admin'
     def submit(*urls):
         return [row['task_id'] for row in client.post(api + '/import', json={'urls': urls}).json()]

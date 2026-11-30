@@ -65,6 +65,7 @@ export const platformLabel = (platform?: string) =>
     : platform === "instagram"
       ? "Instagram"
       : platform || "";
+export const restoreSourceLabel = (source: string) => source === 'local' ? '挂载目录' : platformLabel(source);
 export function publisherLabel(source: Source, people: Person[]) {
   const linked = people.filter((person) =>
     person.accounts.some(

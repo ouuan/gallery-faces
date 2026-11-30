@@ -23,6 +23,7 @@ from . import db as storage
 from .cache_status import Cleanup, Evictions, count_activity, record
 from .security import download_url
 from .download_accounts import AccountPaused, recovery_accounts
+from .restore_batches import record_item
 
 FOLDERS = {'image': 'images', 'original': 'originals'}
 PRIVATE_FIELDS = {'image_used', 'original_used', 'image_evicted', 'original_evicted', 'cache_retry_at', 'original_failures', 'original_lost'}
@@ -159,7 +160,7 @@ def staged_asset(row, variant):
         temporary.unlink(missing_ok=True)
 
 
-def publish(row, variant, before, *, temporary=None, digest=None, original_stamp=None):
+def publish(row, variant, before, *, temporary=None, digest=None, original_stamp=None, round_task=None):
     target = asset_path(row, variant)
     def validate(db, expected):
         check_snapshot(db, row)
@@ -187,9 +188,11 @@ def publish(row, variant, before, *, temporary=None, digest=None, original_stamp
                        (time.time(), digest, row['id']))
         if temporary is not None:
             count_activity(db, time.time(), variant, recoveries=1)
+        if round_task and '_restore_batch' in round_task:
+            record_item(db, round_task, row['id'], 'restored')
 
 
-def install_original(row, source, before, reserve=None):
+def install_original(row, source, before, reserve=None, round_task=None):
     with staged_asset(row, 'original') as temporary:
         digest = hashlib.sha256()
         try:
@@ -211,18 +214,19 @@ def install_original(row, source, before, reserve=None):
                 digest.update(chunk)
         if digest.hexdigest() != row['sha256']:
             raise SourceUnavailable('Original SHA-256 mismatch')
-        publish(row, 'original', before, temporary=temporary)
+        publish(row, 'original', before, temporary=temporary, round_task=round_task)
 
 
 @recovery_accounts()
 def recover_original(row, before, reserve=None, round_task=None):
     from .worker import download_media
+    source_filter = round_task.get('_restore_source') if round_task else None
     with storage.connect() as db:
-        sources = list(locations(db, row))
-        urls = list(post_urls(db, row))
+        sources = list(locations(db, row)) if source_filter in (None, 'local') else []
+        urls = [url for url in post_urls(db, row) if source_filter is None or download_url(url)[0] == source_filter]
     for _, source in sources:
         try:
-            install_original(row, source, before, reserve)
+            install_original(row, source, before, reserve, round_task)
             return
         except SourceUnavailable:
             continue
@@ -242,7 +246,7 @@ def recover_original(row, before, reserve=None, round_task=None):
             for source in directory.rglob('*'):
                 if source.resolve().is_relative_to(directory.resolve()) and matches_original(source, row['sha256']):
                     try:
-                        install_original(row, source, before, reserve)
+                        install_original(row, source, before, reserve, round_task)
                         return
                     except SourceUnavailable:
                         continue
@@ -278,7 +282,7 @@ def restore_asset(row, variant, reserve=None, round_task=None):
     before = stamp(target)
     known_hash = row['image_sha256' if variant == 'image' else 'sha256']
     if before and storage.file_hash(target) == known_hash:
-        publish(row, variant, before, digest=known_hash)
+        publish(row, variant, before, digest=known_hash, round_task=round_task)
         return
     if reserve is None and (row['original_lost'] or row['cache_retry_at'] > time.time()):
         raise Unavailable('Original lost or in backoff', retry_at=row['cache_retry_at'])
@@ -329,8 +333,12 @@ def recover(identifier, variant, *, reserve=None, round_task=None):
                 retry = 0 if lost else time.time() + 60 * 2 ** (failures - 1)
                 with storage.connect(True) as db:
                     check_snapshot(db, row)
-                    db.execute('UPDATE images SET original_failures=?,original_lost=?,cache_retry_at=? WHERE id=?',
-                               (failures, lost, retry, identifier))
+                    exhausted = not round_task or '_restore_batch' not in round_task or record_item(db, round_task, identifier, 'failed')
+                    if exhausted:
+                        db.execute('UPDATE images SET original_failures=?,original_lost=?,cache_retry_at=? WHERE id=?',
+                                   (failures, lost, retry, identifier))
+                if not exhausted:
+                    raise Unavailable('尝试其他原图来源') from error
                 logger.warning('Original %s recovery failed (%d attempts, lost=%s): %s', identifier, failures, lost, error)
                 raise Unavailable('Original unavailable', retry_at=retry) from error
             except AccountPaused as paused:

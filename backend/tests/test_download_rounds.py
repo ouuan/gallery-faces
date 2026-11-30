@@ -20,7 +20,7 @@ def enqueue(client, name='alice'):
     return client.post('/api/v1/admin/import', json={'urls': [f'https://x.com/{name}']}).json()[0]['task_id']
 
 
-def test_round_keeps_enqueue_order_across_yield_and_restart(client, monkeypatch):
+def test_round_keeps_enqueue_order_across_yield_and_restart(client, ready_accounts, monkeypatch):
     first = enqueue(client)
     task = worker.claim(('download',))
     before = enqueue(client, 'bob')
@@ -46,7 +46,7 @@ def test_round_keeps_enqueue_order_across_yield_and_restart(client, monkeypatch)
 
 
 @pytest.mark.parametrize('at', ['partial', 'ready', 'uncommitted', 'committed', 'cursor'])
-def test_killed_download_resumes_once(client, tmp_path, at):
+def test_killed_download_resumes_once(client, ready_accounts, tmp_path, at):
     identifier = enqueue(client)
     photo = source(tmp_path)
     program = f'''
@@ -102,7 +102,7 @@ die()
 
 
 @pytest.mark.parametrize('changed', [False, True])
-def test_partial_requires_same_representation(client, tmp_path, changed):
+def test_partial_requires_same_representation(client, ready_accounts, tmp_path, changed):
     identifier = enqueue(client)
     worker.claim(('download',))
     active = DownloadRound(identifier, 1)
@@ -134,7 +134,7 @@ def test_partial_requires_same_representation(client, tmp_path, changed):
     assert not list((tmp_path / 'downloads').iterdir())
 
 
-def test_kill_blocked_process_at_deadline(client, monkeypatch):
+def test_kill_blocked_process_at_deadline(client, ready_accounts, monkeypatch):
     identifier = enqueue(client)
     task = worker.claim(('download',))
     task['_deadline'] = worker.time.monotonic() + 0.1
@@ -174,7 +174,7 @@ def test_media_timeline_only_resumes_photos(monkeypatch):
 
 
 @pytest.mark.parametrize('mode', ['no-etag', 'restarted', 'resumed'])
-def test_stalled_transfer_bound_and_retry(client, monkeypatch, mode):
+def test_stalled_transfer_bound_and_retry(client, ready_accounts, monkeypatch, mode):
     identifier = enqueue(client)
     path = db.DATA / 'downloads' / 'partial-test-file'
     def transfer(task):
@@ -201,7 +201,7 @@ def test_stalled_transfer_bound_and_retry(client, monkeypatch, mode):
         assert worker.claim(('download',))['stalled_rounds'] == 0
 
 
-def test_legacy_counters_reset_only_on_first_claim(client):
+def test_legacy_counters_reset_only_on_first_claim(client, ready_accounts):
     identifier = enqueue(client)
     with db.connect(True) as conn:
         conn.execute('UPDATE tasks SET done=7,total=9,result=? WHERE id=?', (json.dumps({'imported': 7}), identifier))
@@ -220,7 +220,7 @@ def test_terminal_monitor_releases_items(client, status):
         assert not conn.execute('SELECT 1 FROM download_items WHERE task_id=?', (task_id,)).fetchone()
 
 
-def test_corrupt_item_between_good_ones_is_retried_separately(client, tmp_path, monkeypatch):
+def test_corrupt_item_between_good_ones_is_retried_separately(client, ready_accounts, tmp_path, monkeypatch):
     identifier = enqueue(client)
     attempted = []
     def collect(task):
@@ -269,7 +269,7 @@ def test_downloader_exits_when_worker_is_killed():
 
 
 @pytest.mark.parametrize('expired_cursor', [False, True])
-def test_gallery_dl_keeps_checked_media_before_policy_denial(client, tmp_path, monkeypatch, expired_cursor):
+def test_gallery_dl_keeps_checked_media_before_policy_denial(client, ready_accounts, tmp_path, monkeypatch, expired_cursor):
     photo = source(tmp_path)
     identifier = enqueue(client)
     script = '''

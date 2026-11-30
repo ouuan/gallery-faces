@@ -4,7 +4,7 @@ import { NButton } from "naive-ui";
 import { Download, RefreshCw } from "@lucide/vue";
 import { useConfirm } from './confirm';
 import { taskStatusLabels } from './TaskTable.vue';
-import { api, dateLabel } from "./api";
+import { api, dateLabel, restoreSourceLabel } from "./api";
 import type { components } from "./schema";
 
 const status = ref<components["schemas"]["CacheStatus"] | null>(null);
@@ -81,7 +81,10 @@ onMounted(refresh);
         <span v-if="unavailable" class="hint">{{ unavailable }}</span>
       </div>
       <p v-if="restoreError" role="alert">{{ restoreError }}</p>
-      <p v-if="status.restore" class="hint" role="status">恢复任务 #{{ status.restore.id }} · {{ taskStatusLabels[status.restore.status] }} · 已恢复 {{ status.restore.restored }} 张，失败 {{ status.restore.failed }} 张，空间不足跳过 {{ status.restore.space_skipped }} 张<span v-if="status.restore.low_water"> · 原图盘已达到低水位</span><span v-if="status.restore.error"> · {{ status.restore.error }}</span></p>
+      <p v-if="status.restore" class="hint" role="status">全库恢复 · {{ taskStatusLabels[status.restore.status] }} · 已恢复 {{ status.restore.restored }} 张，失败 {{ status.restore.failed }} 张，空间不足跳过 {{ status.restore.space_skipped }} 张<span v-if="status.restore.low_water"> · 原图盘已达到低水位</span><span v-if="status.restore.error"> · {{ status.restore.error }}</span></p>
+      <ul v-if="status.restore?.sources?.length" aria-label="各来源恢复进度">
+        <li v-for="item in status.restore.sources" :key="item.id">{{ restoreSourceLabel(item.source) }} #{{ item.id }} · {{ item.status === 'queued' && item.stage !== '等待处理' ? item.stage : taskStatusLabels[item.status] }} · 已恢复 {{ item.restored }} 张</li>
+      </ul>
       <div v-for="volume in status.volumes" :key="volume.folders.join('/')" class="volume">
         <div class="volume-heading"><h3>{{ volume.folders.join(' · ') }}</h3><span>可用 {{ size(volume.free_bytes) }}</span></div>
         <template v-if="volume.last_cleanup">

@@ -179,7 +179,7 @@ def test_directory_obeys_actual_discovery(client, tmp_path, platform, blocked, h
         assert not publisher_blocked(conn, metadata(raw | {'author': 'other', 'collected_account': 'alice'} | hit, ''))
 
 
-def test_round_rechecks_staging_without_poisoning_an_allowed_path(client, tmp_path):
+def test_round_rechecks_staging_without_poisoning_an_allowed_path(client, ready_accounts, tmp_path):
     task_id = client.post('/api/v1/admin/import', json={'urls': ['https://x.com/other']}).json()[0]['task_id']
     active = DownloadRound(task_id, worker.claim(('download',))['rounds'])
     quoted = metadata(RAW | {'quote_id': 12345}, '')

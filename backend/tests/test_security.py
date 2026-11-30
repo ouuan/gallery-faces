@@ -321,7 +321,7 @@ def test_dns_denial_report(monkeypatch, tmp_path, addresses, reason):
 
 
 @pytest.mark.parametrize('returncode, report_enabled', [(21, True), (20, True), (1, True), (21, False)])
-def test_policy_report_saved_in_task(client, monkeypatch, returncode, report_enabled):
+def test_policy_report_saved_in_task(client, ready_accounts, monkeypatch, returncode, report_enabled):
     import json
     import sys
     from app import db, worker

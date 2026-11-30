@@ -148,20 +148,26 @@ def recovery_accounts():
         _recovery_accounts.reset(token)
 
 
-def assign_account(conn, platform, task_id, *, queued=False):
+ACCOUNT_READY = '''(t.download_platform IS NULL OR coalesce((SELECT a.id IS NULL OR NOT a.enabled OR a.paused_until<=unixepoch()
+    FROM download_bindings b LEFT JOIN download_accounts a ON a.id=b.account_id
+    WHERE b.task_id=t.id AND b.platform=t.download_platform AND b.account_id IS NOT NULL AND NOT b.reassign),
+    EXISTS(SELECT 1 FROM download_accounts a WHERE a.platform=t.download_platform AND a.enabled AND a.paused_until<=unixepoch())))'''
+
+
+def assign_account(conn, platform, task_id, *, required=False):
     binding = conn.execute('SELECT account_id,reassign FROM download_bindings WHERE platform=? AND task_id=?', (platform, task_id)).fetchone()
-    if binding and not binding['reassign']:
+    if binding and not binding['reassign'] and (binding['account_id'] is not None or not required):
         return binding['account_id']
-    selected = conn.execute('''SELECT id FROM download_accounts WHERE platform=? AND enabled AND (? OR paused_until<=unixepoch())
+    selected = conn.execute('''SELECT id FROM download_accounts WHERE platform=? AND enabled AND paused_until<=unixepoch()
         ORDER BY id IS ?,id<=coalesce((SELECT last_id FROM download_rotation WHERE platform=?),0),id LIMIT 1''',
-        (platform, queued, binding['account_id'] if binding else None, platform)).fetchone()
+        (platform, binding['account_id'] if binding else None, platform)).fetchone()
     identifier = selected[0] if selected else None
     if selected:
         conn.execute('INSERT OR REPLACE INTO download_rotation VALUES(?,?)', (platform, identifier))
-    elif not queued:
+    else:
         until = conn.execute('SELECT min(paused_until) FROM download_accounts WHERE platform=? AND enabled', (platform,)).fetchone()[0]
-        if until:
-            raise AccountPaused(until)
+        if until or required:
+            raise AccountPaused(until or 0)
     if task_id is not None:
         conn.execute('INSERT OR REPLACE INTO download_bindings VALUES(?,?,?,0)', (task_id, platform, identifier))
     return identifier

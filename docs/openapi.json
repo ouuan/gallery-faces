@@ -10128,6 +10128,13 @@
               }
             ],
             "title": "Error"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/RestoreSource"
+            },
+            "type": "array",
+            "title": "Sources"
           }
         },
         "type": "object",
@@ -10138,7 +10145,8 @@
           "failed",
           "space_skipped",
           "low_water",
-          "error"
+          "error",
+          "sources"
         ],
         "title": "OriginalRestore"
       },
@@ -11570,6 +11578,66 @@
           "revision"
         ],
         "title": "RestoreFaceInput"
+      },
+      "RestoreSource": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "restored": {
+            "type": "integer",
+            "title": "Restored"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "space_skipped": {
+            "type": "integer",
+            "title": "Space Skipped"
+          },
+          "low_water": {
+            "type": "boolean",
+            "title": "Low Water"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "restored",
+          "failed",
+          "space_skipped",
+          "low_water",
+          "error",
+          "source",
+          "stage"
+        ],
+        "title": "RestoreSource"
       },
       "Resume": {
         "properties": {

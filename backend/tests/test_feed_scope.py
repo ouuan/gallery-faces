@@ -46,7 +46,7 @@ def test_feed_selection(url, options, expected):
     assert feeds({'url': url}) == [None]
 
 
-def test_effective_scope_dedup_and_checkpoint(client):
+def test_effective_scope_dedup_and_checkpoint(client, ready_accounts):
     def submit(**options):
         return client.post('/api/v1/admin/import', json={'urls': ['https://instagram.com/a'], 'scope': options}).json()[0]
     identifier = submit(reposts=True)['task_id']
@@ -77,7 +77,7 @@ def test_effective_scope_dedup_and_checkpoint(client):
     ({'quoted': True}, '[1,"quotes-page"]', [1, None]),
     ({'retweets': True}, '[1,"reposts-page"]', [1, None]),
 ])
-def test_upgrade_x_account_cursor(client, options, saved, expected):
+def test_upgrade_x_account_cursor(client, ready_accounts, options, saved, expected):
     identifier = client.post('/api/v1/admin/import', json={'urls': ['https://x.com/alice'], 'scope': options}).json()[0]['task_id']
     task = worker.claim(('download',))
     with db.connect(True) as conn:
@@ -88,7 +88,7 @@ def test_upgrade_x_account_cursor(client, options, saved, expected):
     assert [active.feed_index, active.cursor] == expected
 
 
-def test_x_account_worker_counts_union_of_media_and_timeline(client, monkeypatch):
+def test_x_account_worker_counts_union_of_media_and_timeline(client, ready_accounts, monkeypatch):
     with db.connect(True) as conn:
         identifiers = [str(image(conn, faces=False)) for _ in range(2)]
     identifier = client.post('/api/v1/admin/import', json={'urls': ['https://x.com/alice']}).json()[0]['task_id']
@@ -118,7 +118,7 @@ raise SystemExit(main())
         assert json.loads(row['result'])['skipped_existing'] == done
 
 
-def test_instagram_worker_runs_each_selected_feed_once(client, monkeypatch, tmp_path):
+def test_instagram_worker_runs_each_selected_feed_once(client, ready_accounts, monkeypatch, tmp_path):
     identifier = client.post('/api/v1/admin/import', json={
         'urls': ['https://instagram.com/alice'], 'scope': {'tagged': True, 'reposts': True},
     }).json()[0]['task_id']
@@ -149,7 +149,7 @@ raise SystemExit(main())
     assert report.read_text().splitlines() == ['stories', 'posts', 'tagged', 'reposts']
 
 
-def test_monitor_scope_validation_snapshot_and_retry(client, monkeypatch):
+def test_monitor_scope_validation_snapshot_and_retry(client, ready_accounts, monkeypatch):
     item = create(client, platform='instagram')
     endpoint = '/api/v1/admin/monitors'
     current = f"{endpoint}/{item['id']}"

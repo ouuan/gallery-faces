@@ -9,7 +9,8 @@ test('cache refresh preserves settings edits and original recovery requires conf
     if (path.endsWith('/admin/media-cache/restore-originals')) {
       expect(route.request().method()).toBe('POST');
       submissions++;
-      return route.fulfill({ status: 202, json: { id: 27, status: 'queued', restored: 0, failed: 0, space_skipped: 0, low_water: false, error: null } });
+      return route.fulfill({ status: 202, json: { id: 1, status: 'queued', restored: 0, failed: 0, space_skipped: 0, low_water: false, error: null,
+        sources: [{ id: 27, source: 'x', status: 'queued', stage: '等待可用下载账号', restored: 0, failed: 0, space_skipped: 0, low_water: false, error: null }] } });
     }
     if (path.endsWith('/session')) return route.fulfill({ json: { admin: true } });
     if (path.endsWith('/site')) return route.fulfill({ json: { site_title: 'Gallery' } });
@@ -51,7 +52,8 @@ test('cache refresh preserves settings edits and original recovery requires conf
   expect(submissions).toBe(0);
   await restore.click();
   await page.getByRole('button', { name: '确认', exact: true }).click();
-  await expect(panel.getByText(/恢复任务 #27 · 排队中/)).toBeVisible();
+  await expect(panel.getByText(/全库恢复 · 排队中/)).toBeVisible();
+  await expect(panel.getByText('X #27 · 等待可用下载账号 · 已恢复 0 张')).toBeVisible();
   await expect(restore).toBeDisabled();
   expect(submissions).toBe(1);
   await panel.getByText('淘汰规则', { exact: true }).click();

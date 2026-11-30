@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 from .security import download_url
-from . import download_accounts
+from . import download_accounts, restore_batches
 import time
 from pathlib import Path
 from .db import DATA, connect, init, settings, unknown_sql, cleanup_deleted_files, ACTIVE_REFERENCE
@@ -468,30 +468,14 @@ def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor"
             scope, tie_break = f'NOT ({COMPUTE})', 't.queue_rank_at,t.id'
         else:
             scope, tie_break = '1', "(t.kind='rematch') DESC,CASE WHEN t.kind NOT IN ('detect','rematch') THEN t.queue_rank_at END,t.id"
-        eligible = """(t.kind IN ('download','monitor') OR t.download_after<=unixepoch())
+        eligible = f"""(t.download_platform IS NOT NULL OR t.download_after<=unixepoch()) AND {download_accounts.ACCOUNT_READY}
             AND (t.kind NOT IN ('detect','rematch') OR EXISTS(SELECT 1 FROM images i WHERE i.id=t.image_id AND i.hidden=0))
             AND NOT EXISTS (SELECT 1 FROM tasks prior WHERE prior.image_id=t.image_id
                 AND prior.status IN ('queued','running') AND prior.id<t.id)
             AND NOT EXISTS (SELECT 1 FROM tasks running WHERE running.image_id=t.image_id AND running.status='running')"""
-        while True:
-            task = db.execute(f"""SELECT t.* FROM tasks t WHERE t.status='queued' AND {scope}
-                AND t.kind IN ({placeholders}) AND {eligible}
-                AND (t.kind NOT IN ('download','monitor') OR NOT EXISTS (
-                    SELECT 1 FROM download_bindings b JOIN download_accounts a ON a.id=b.account_id
-                    WHERE b.task_id=t.id AND NOT b.reassign AND a.enabled AND a.paused_until>unixepoch()))
-                ORDER BY {priority('t.tier')},{tie_break} LIMIT 1""", kinds).fetchone()
-            if not task or task['kind'] not in DOWNLOAD_KINDS:
-                break
-            task = dict(task)
-            try:
-                platform, _ = download_url(json.loads(task['payload']).get('url'))
-                account = download_accounts.assign_account(db, platform, task['id'], queued=True)
-                task['_credentials'] = download_accounts.credentials_for(db, account)
-            except download_accounts.AccountPaused:
-                continue
-            except ValueError:
-                pass
-            break
+        task = db.execute(f"""SELECT t.* FROM tasks t WHERE t.status='queued' AND {scope}
+            AND t.kind IN ({placeholders}) AND {eligible}
+            ORDER BY {priority('t.tier')},{tie_break} LIMIT 1""", kinds).fetchone()
         if task and 'rematch' in kinds and task['tier'] != 'avatar':
             prerequisite = db.execute(f"""SELECT t.* FROM tasks d CROSS JOIN tasks t ON t.image_id=d.image_id
                 WHERE d.kind='detect' AND d.tier='single' AND d.subtype='highres' AND d.status='queued'
@@ -503,6 +487,12 @@ def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor"
             return None
         task = dict(task)
         if uses_download_round(task):
+            if platform := task['download_platform']:
+                account = download_accounts.assign_account(db, platform, task['id'], required=True)
+                try:
+                    task['_credentials'] = download_accounts.credentials_for(db, account)
+                except ValueError as error:
+                    task['_account_error'] = str(error)
             task['rounds'] += 1
             task['_deadline'] = time.monotonic() + ROUND_SECONDS
             db.execute("""UPDATE tasks SET status='running',rounds=?,round_started_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),
@@ -541,6 +531,8 @@ def execute_download(task):
     try:
         if cancelled(task['id']):
             raise DetectionCancelled()
+        if '_account_error' in task:
+            raise ValueError(task['_account_error'])
         import_task(task)
     except YieldRound:
         status = 'queued'
@@ -643,8 +635,11 @@ def restore_originals_round(task):
     if not limits:
         raise ValueError('未配置缓存低水位，不能批量恢复原图')
     low = limits[0]
-    progress = DownloadRound(task['id'], task['rounds'])
-    cursor = int(progress.cursor or 0)
+    payload = json.loads(task['payload'])
+    batch = payload['batch_id']
+    source = payload['source']
+    task['_restore_batch'] = batch
+    task['_restore_source'] = source
     while True:
         if cancelled(task['id']):
             raise DetectionCancelled()
@@ -653,39 +648,27 @@ def restore_originals_round(task):
         if cache.free_bytes(DATA / 'originals') <= low:
             with connect(True) as db:
                 db.execute("UPDATE tasks SET result=json_set(result,'$.low_water',1) WHERE id=?", (task['id'],))
+                restore_batches.finish_empty(db, batch, low_water=True)
             return
         with connect() as db:
-            rows = db.execute('''SELECT id,original_filename,original_evicted,original_lost FROM images
-                WHERE id>? AND id<=? AND hidden=0 AND original_filename IS NOT NULL ORDER BY id LIMIT 128''',
-                              (cursor, progress.payload['last_id'])).fetchall()
-        if not rows:
+            pending = db.execute('SELECT image_id FROM restore_pending WHERE batch_id=? AND source=? ORDER BY image_id LIMIT 1',
+                                 (batch, source)).fetchone()
+        if not pending:
             return
-        for row in rows:
-            path = cache.asset_path(row, 'original')
-            if path is None or (not row['original_evicted'] and not row['original_lost'] and path.is_file()):
-                continue
-            try:
-                restored = cache.recover(row['id'], 'original', reserve=low, round_task=task)
-            except cache.ReserveReached:
-                key = 'space_skipped'
-            except FileNotFoundError:
-                continue
-            except cache.Unavailable:
-                key = 'failed'
-            else:
-                if not restored:
-                    continue
-                key = 'restored'
-            with connect(True) as db:
-                progress.checkpoint(str(row['id']), db=db)
-                field = '$.' + key
-                db.execute('UPDATE tasks SET result=json_set(result,?,coalesce(json_extract(result,?),0)+1),done=done+1 WHERE id=?',
-                           (field, field, task['id']))
-            cursor = row['id']
-            break
-        else:
-            cursor = rows[-1]['id']
-            progress.checkpoint(str(cursor))
+        image_id = pending['image_id']
+        try:
+            restored = cache.recover(image_id, 'original', reserve=low, round_task=task)
+            if restored is None:
+                raise YieldRound()
+            key = 'restored' if restored else None
+        except cache.ReserveReached:
+            key = 'space_skipped'
+        except FileNotFoundError:
+            key = None
+        except cache.Unavailable:
+            key = 'failed'
+        with connect(True) as db:
+            restore_batches.record_item(db, task, image_id, key)
 
 
 def main():

@@ -56,7 +56,7 @@ def test_missing_date_not_imported_when_bounded(tmp_path):
     assert importer.import_file(tmp_path / 'absent.jpg', {'category': 'x'}, start='2026-01-01T00:00:00Z') is None
 
 
-def test_worker_passes_date_options(client, monkeypatch):
+def test_worker_passes_date_options(client, ready_accounts, monkeypatch):
     captured = []
     environment = {}
     class Process:

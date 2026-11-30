@@ -98,6 +98,10 @@ CREATE TABLE IF NOT EXISTS monitors(id INTEGER PRIMARY KEY AUTOINCREMENT, platfo
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_monitor ON tasks(json_extract(payload,'$.monitor_id')) WHERE kind='monitor' AND status IN ('queued','running');
 DELETE FROM settings WHERE key='timezone';
 CREATE TABLE IF NOT EXISTS import_locations(image_id INTEGER NOT NULL REFERENCES images ON DELETE CASCADE, path TEXT NOT NULL, PRIMARY KEY(image_id,path));
+CREATE TABLE IF NOT EXISTS restore_batches(id INTEGER PRIMARY KEY, last_id INTEGER NOT NULL, legacy_task INTEGER REFERENCES tasks);
+CREATE TABLE IF NOT EXISTS restore_sources(task_id INTEGER PRIMARY KEY REFERENCES tasks, batch_id INTEGER NOT NULL REFERENCES restore_batches, source TEXT NOT NULL, UNIQUE(batch_id,source));
+CREATE TABLE IF NOT EXISTS restore_pending(batch_id INTEGER NOT NULL REFERENCES restore_batches, source TEXT NOT NULL, image_id INTEGER NOT NULL REFERENCES images ON DELETE CASCADE, PRIMARY KEY(batch_id,source,image_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS restore_pending_image ON restore_pending(batch_id,image_id);
 """
 
 # Uploaded references have no owning image and remain available independently.
@@ -327,6 +331,20 @@ def init():
             from .game_boards import merge_equivalent_boards
             merge_equivalent_boards(db)
             db.execute('UPDATE schema_version SET version=21')
+        if db.execute('SELECT version FROM schema_version').fetchone()[0] < 22:
+            from .restore_batches import migrate
+            if 'download_platform' not in {row[1] for row in db.execute('PRAGMA table_xinfo(tasks)')}:
+                db.execute('''ALTER TABLE tasks ADD COLUMN download_platform TEXT GENERATED ALWAYS AS (CASE
+                    WHEN subtype='cache_restore' AND json_extract(payload,'$.source') IN ('x','instagram') THEN json_extract(payload,'$.source')
+                    WHEN kind IN ('download','monitor') THEN CASE
+                        WHEN replace(lower(json_extract(payload,'$.url')),'https://www.','https://') GLOB 'https://instagram.com/*' THEN 'instagram'
+                        WHEN replace(lower(json_extract(payload,'$.url')),'https://www.','https://') GLOB 'https://x.com/*'
+                          OR replace(lower(json_extract(payload,'$.url')),'https://www.','https://') GLOB 'https://twitter.com/*' THEN 'x' END END) VIRTUAL''')
+            removed = db.execute('''DELETE FROM download_bindings WHERE task_id IN (SELECT id FROM tasks
+                WHERE kind IN ('download','monitor') AND rounds=0 AND started_at IS NULL)''').rowcount
+            migrate(db)
+            db.execute('UPDATE schema_version SET version=22')
+            logging.getLogger(__name__).info('Removed %d pre-execution download bindings', removed)
     from .download_accounts import migrate_cookies
     migrate_cookies()
     with startup_phase('interrupted restore cleanup scan'), connect(True) as db:

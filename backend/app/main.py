@@ -2209,7 +2209,6 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
                 (json.dumps({"url": url, "start": start, "end": end, "hashtags": body.hashtags, "scope": scope}, ensure_ascii=False),
                  'bulk' if bulk else None),
             ).lastrowid
-            download_accounts.assign_account(db, platform, task, queued=True)
             results.append({"value": url, "status": "queued", "task_id": task})
     return results
 
@@ -2249,23 +2248,24 @@ def tasks(
         items = [
             dict(r, download_accounts=[])
             for r in db.execute(
-                """SELECT *,runtime_seconds + CASE WHEN status='running' THEN
+                f"""SELECT *,{download_accounts.ACCOUNT_READY} AS account_ready,runtime_seconds + CASE WHEN status='running' THEN
                     max(0,unixepoch()-unixepoch(coalesce(round_started_at,started_at))) ELSE 0 END AS elapsed_seconds,
                     CASE WHEN status='running' THEN max(0,unixepoch()-unixepoch(round_started_at)) END AS round_seconds
-                    FROM tasks""" + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
+                    FROM tasks t""" + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
                 [*params, page_size, (page - 1) * page_size],
             )
         ]
         if items:
+            for item in items:
+                if not item.pop('account_ready') and item['status'] == 'queued':
+                    item['stage'] = '等待可用下载账号'
             by_id = {item['id']: item for item in items}
             placeholders = ','.join('?' for _ in items)
-            bindings = db.execute(f'''SELECT b.task_id,b.platform,b.account_id,a.alias,a.enabled AND a.paused_until>unixepoch() AS paused FROM download_bindings b
+            bindings = db.execute(f'''SELECT b.task_id,b.platform,b.account_id,a.alias FROM download_bindings b
                 LEFT JOIN download_accounts a ON a.id=b.account_id
                 WHERE b.task_id IN ({placeholders}) AND b.reassign=0 ORDER BY b.task_id,b.platform''', list(by_id))
-            for task_id, platform, account_id, alias, paused in bindings:
+            for task_id, platform, account_id, alias in bindings:
                 by_id[task_id]['download_accounts'].append(dict(platform=platform, id=account_id, alias=alias))
-                if paused and by_id[task_id]['status'] == 'queued' and by_id[task_id]['kind'] in ('download', 'monitor'):
-                    by_id[task_id]['stage'] = '等待下载账号恢复'
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
@@ -2284,11 +2284,13 @@ def task_action(
             )
         elif row["status"] in ("failed", "cancelled"):
             if row['subtype'] == 'cache_restore':
-                active = cache_status.latest_restore(db)
-                new_id = queue_original_restore(db)['id']
-                if not active or active['id'] != new_id:
-                    download_accounts.retry_bindings(db, task_id, new_id)
-                return {'ok': True, 'task_id': new_id}
+                batch = json.loads(row['payload']).get('batch_id')
+                if not batch:
+                    restore = queue_original_restore(db)
+                    return {'ok': True, 'task_id': next((source['id'] for source in restore['sources']), None)}
+                latest = cache_status.latest_restore(db)
+                if latest['id'] != batch and latest['status'] in ('queued', 'running'):
+                    fail('另一个全库恢复批次正在进行', 409)
             if row['kind'] == 'avatar' and db.execute("SELECT 1 FROM tasks WHERE kind='avatar' AND payload=? AND status IN ('queued','running')", (row['payload'],)).fetchone():
                 fail('已有头像更新任务', 409)
             if row["kind"] == "monitor":
@@ -2297,7 +2299,7 @@ def task_action(
                 return {"ok": True, "task_id": tid}
             if row["kind"] in ("detect", "rematch"):
                 require_active(db, row["image_id"])
-            if row["kind"] == "restore" and not db.execute("SELECT 1 FROM images WHERE id=? AND hidden=1", (row["image_id"],)).fetchone():
+            if row['subtype'] == 'trash_restore' and not db.execute("SELECT 1 FROM images WHERE id=? AND hidden=1", (row['image_id'],)).fetchone():
                 fail("图片已恢复，无需重试", 409)
             if (
                 row["kind"] in ("rematch", "restore")
@@ -2309,11 +2311,12 @@ def task_action(
                 fail("该图片已有同类活动任务", 409)
             download_accounts.retry_bindings(db, task_id, task_id)
             db.execute(
-                f"UPDATE tasks SET status='queued',started_at=NULL,round_started_at=NULL,runtime_seconds=NULL,finished_at=NULL,stage='等待重试',error=NULL,cancel_requested=0,stalled_rounds=0,download_after=0,done=CASE WHEN kind='download' THEN done ELSE 0 END,total=0,speed=0,queue_rank_at={NEXT_RANK} WHERE id=?",
+                f"UPDATE tasks SET status='queued',started_at=NULL,round_started_at=NULL,runtime_seconds=NULL,finished_at=NULL,stage='等待重试',error=NULL,cancel_requested=0,stalled_rounds=0,download_after=0,done=CASE WHEN kind='download' OR subtype='cache_restore' THEN done ELSE 0 END,total=0,speed=0,queue_rank_at={NEXT_RANK} WHERE id=?",
                 (task_id,),
             )
-            if row['kind'] == 'download' and (url := json.loads(row['payload']).get('url')):
-                download_accounts.assign_account(db, download_url(url)[0], task_id, queued=True)
+            if row['subtype'] == 'cache_restore':
+                from .restore_batches import finish_empty
+                finish_empty(db, batch)
         else:
             fail("只能重试失败或已取消的任务")
     return {"ok": True}
@@ -2362,7 +2365,8 @@ def queue_original_restore(db):
     if remaining <= low:
         fail('原图盘可用空间已达到或低于低水位', 409)
     last_id = db.execute('SELECT coalesce(max(id),0) FROM images').fetchone()[0]
-    db.execute("INSERT INTO tasks(kind,payload,tier) VALUES('restore',?,'maintenance')", (json.dumps({'mode': 'cache_restore', 'last_id': last_id}),))
+    from . import restore_batches
+    restore_batches.create(db, last_id)
     return cache_status.latest_restore(db)
 
 

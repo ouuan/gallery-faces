@@ -249,7 +249,7 @@ def test_migration_only_existing_hidden_members_and_idempotent(client, tmp_path,
     assert (db.DATA / "images" / rows[1]["filename"]).exists()
 
 
-def test_download_skip_updates_metadata_and_zero_files_is_success(client, tmp_path, monkeypatch):
+def test_download_skip_updates_metadata_and_zero_files_is_success(client, ready_accounts, tmp_path, monkeypatch):
     from app.download_round import DownloadRound
     _, _, raw = photo(tmp_path, monkeypatch)
     def download(task, payload, attempt, restore_id=None):

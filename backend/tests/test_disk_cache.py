@@ -1,6 +1,7 @@
 import errno
 import fcntl
 import io
+import json
 import os
 import threading
 import time
@@ -78,8 +79,10 @@ def test_manual_original_restore_uses_download_rounds(client, tmp_path, monkeypa
     monkeypatch.setattr(cache, 'recover', real_recover)
     worker.execute(worker.claim(('restore',)))
     assert second_path.is_file()
-    assert client.get('/api/v1/admin/media-cache').json()['restore'] == {**response.json(), 'restored': 2, 'status': 'done'}
-    assert client.get('/api/v1/admin/tasks?subtype=cache_restore').json()['total'] == 1
+    result = client.get('/api/v1/admin/media-cache').json()['restore']
+    assert (result['id'], result['restored'], result['status']) == (response.json()['id'], 2, 'done')
+    assert [(item['source'], item['status'], item['restored']) for item in result['sources']] == [('local', 'done', 2), ('x', 'done', 0)]
+    assert client.get('/api/v1/admin/tasks?subtype=cache_restore').json()['total'] == 2
     client.cookies.clear()
     assert client.post(endpoint).status_code == 401
 
@@ -101,6 +104,85 @@ def test_manual_restore_respects_volume_space(client, tmp_path, monkeypatch):
     monkeypatch.setattr(cache, 'free_bytes', lambda folder: 100)
     worker.execute(worker.claim(('restore',)))
     assert not path.exists() and cache_status.status()['restore']['low_water']
+
+
+@pytest.mark.parametrize('matching', [True, False])
+def test_source_tasks_wait_independently_and_share_results(client, tmp_path, monkeypatch, matching):
+    monkeypatch.setattr(importer, 'IMPORT', tmp_path)
+    shared, local_path = photo(tmp_path)
+    remote, remote_path = photo(tmp_path, 2, 'blue')
+    originals = {shared['id']: local_path.read_bytes(), remote['id']: remote_path.read_bytes()}
+    for row in (shared, remote):
+        evict(row, 'original')
+    local_path.write_bytes(b'damaged copy')
+    with db.connect(True) as conn:
+        conn.execute('DELETE FROM import_locations WHERE image_id=?', (remote['id'],))
+        post = conn.execute("INSERT INTO posts(platform,post_key,url) VALUES('instagram','shared','https://www.instagram.com/p/shared')").lastrowid
+        conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,'1')", (shared['id'], post))
+    attempts = []
+
+    def download(task, payload, attempt, restore_id, **kwargs):
+        attempts.append((task['_restore_source'], restore_id))
+        assert task['_credentials'].account_id is not None
+        content = originals[restore_id] if matching or restore_id == remote['id'] else b'wrong image'
+        (attempt / 'download.png').write_bytes(content)
+        return attempt
+
+    monkeypatch.setattr(worker, 'download_media', download)
+    monkeypatch.setattr(cache, 'watermarks', lambda: (100, 200))
+    cache_status.report_config((100, 200), 0)
+    result = client.post('/api/v1/admin/media-cache/restore-originals').json()
+    tasks = {item['source']: item['id'] for item in result['sources']}
+    assert set(tasks) == {'local', 'instagram', 'x'}
+    claim = lambda: worker.claim(('restore',))
+    worker.execute(claim())
+    with db.connect() as conn:
+        assert cache.active(conn, shared['id'])['original_failures'] == 0
+    assert client.post('/api/v1/admin/accounts', data=dict(platform='instagram', alias='IG', text='sessionid=test')).is_success
+    worker.execute(claim())
+    worker.recover_tasks()
+    for _ in range(60):
+        assert claim() is None
+    with db.connect() as conn:
+        assert tuple(conn.execute('SELECT status,rounds,started_at,runtime_seconds FROM tasks WHERE id=?', (tasks['x'],)).fetchone()) == ('queued', 0, None, None)
+        assert not conn.execute('SELECT 1 FROM download_bindings WHERE task_id=?', (tasks['x'],)).fetchone()
+    assert client.post(f"/api/v1/admin/tasks/{tasks['x']}/cancel").is_success
+    assert client.post(f"/api/v1/admin/tasks/{tasks['x']}/retry").is_success
+    assert claim() is None
+    assert client.post('/api/v1/admin/accounts', data=dict(platform='x', alias='X', text='auth_token=test')).is_success
+    worker.execute(claim())
+    result = cache_status.status()['restore']
+    expected = [('instagram', shared['id'])] + ([] if matching else [('x', shared['id'])]) + [('x', remote['id'])]
+    assert attempts == expected
+    assert (result['restored'], result['failed'], result['status']) == (1 + matching, int(not matching), 'done')
+    with db.connect() as conn:
+        assert cache.active(conn, shared['id'])['original_failures'] == int(not matching)
+
+
+def test_upgrade_splits_only_remaining_images_and_removes_prebindings(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(importer, 'IMPORT', tmp_path)
+    first, _ = photo(tmp_path)
+    second, _ = photo(tmp_path, 2, 'blue')
+    for row in (first, second):
+        evict(row, 'original')
+    with db.connect(True) as conn:
+        conn.execute('UPDATE schema_version SET version=21')
+        conn.execute('ALTER TABLE tasks DROP COLUMN download_platform')
+        waiting = conn.execute("INSERT INTO tasks(kind) VALUES('monitor')").lastrowid
+        started = conn.execute("INSERT INTO tasks(kind,rounds) VALUES('download',1)").lastrowid
+        for identifier in (waiting, started):
+            conn.execute("INSERT INTO download_bindings VALUES(?,'x',17,0)", (identifier,))
+        legacy = conn.execute('''INSERT INTO tasks(kind,payload,rounds,result) VALUES('restore',?,59,'{"restored":1}')''',
+                              (json.dumps(dict(mode='cache_restore', last_id=second['id'])),)).lastrowid
+        conn.execute('INSERT INTO download_cursors VALUES(?,?)', (legacy, str(first['id'])))
+    db.init()
+    db.init()
+    with db.connect() as conn:
+        assert list(map(tuple, conn.execute('SELECT task_id,account_id FROM download_bindings'))) == [(started, 17)]
+        assert tuple(conn.execute('SELECT rounds,status FROM tasks WHERE id=?', (legacy,)).fetchone()) == (59, 'cancelled')
+        assert [row[0] for row in conn.execute('SELECT DISTINCT image_id FROM restore_pending')] == [second['id']]
+        assert conn.execute('SELECT count(*) FROM restore_batches').fetchone()[0] == 1
+        assert cache_status.latest_restore(conn)['restored'] == 1
 
 
 def test_manual_restore_remote_original(client, tmp_path, monkeypatch):

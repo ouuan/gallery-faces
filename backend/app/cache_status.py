@@ -50,7 +50,7 @@ class Volume(TypedDict):
     last_cleanup: Cleanup | None
 
 
-class OriginalRestore(TypedDict):
+class RestoreResult(TypedDict):
     id: int
     status: str
     restored: int
@@ -58,6 +58,15 @@ class OriginalRestore(TypedDict):
     space_skipped: int
     low_water: bool
     error: str | None
+
+
+class RestoreSource(RestoreResult):
+    source: str
+    stage: str
+
+
+class OriginalRestore(RestoreResult):
+    sources: list[RestoreSource]
 
 
 class CacheStatus(TypedDict):
@@ -69,11 +78,33 @@ class CacheStatus(TypedDict):
 
 
 def latest_restore(db):
+    from .download_accounts import ACCOUNT_READY
+    batch = db.execute('''SELECT id,legacy_task FROM restore_batches ORDER BY EXISTS(SELECT 1 FROM restore_sources s
+        JOIN tasks t ON t.id=s.task_id WHERE s.batch_id=restore_batches.id AND t.status IN ('queued','running')) DESC,id DESC LIMIT 1''').fetchone()
+    if batch:
+        sources = []
+        totals = dict(restored=0, failed=0, space_skipped=0)
+        if batch['legacy_task']:
+            legacy = json.loads(db.execute('SELECT result FROM tasks WHERE id=?', (batch['legacy_task'],)).fetchone()[0])
+            totals.update({key: legacy.get(key, 0) for key in totals})
+        for row in db.execute(f'''SELECT t.id,t.status,t.stage,t.result,t.error,s.source,{ACCOUNT_READY} AS ready
+                FROM restore_sources s JOIN tasks t ON t.id=s.task_id WHERE s.batch_id=? ORDER BY t.id''', (batch['id'],)):
+            result = json.loads(row['result'])
+            counts = {key: result.get(key, 0) for key in totals}
+            for key, count in counts.items():
+                totals[key] += count
+            stage = '等待可用下载账号' if row['status'] == 'queued' and not row['ready'] else row['stage']
+            sources.append(RestoreSource(id=row['id'], status=row['status'], source=row['source'], stage=stage,
+                                         low_water=bool(result.get('low_water')), error=row['error'], **counts))
+        statuses = {source['status'] for source in sources}
+        status = next((status for status in ('running', 'queued', 'failed', 'cancelled') if status in statuses), 'done')
+        return OriginalRestore(id=batch['id'], status=status, sources=sources, low_water=any(source['low_water'] for source in sources),
+                               error=next((source['error'] for source in sources if source['error']), None), **totals)
     task = db.execute("""SELECT id,status,result,error FROM tasks WHERE kind='restore' AND subtype='cache_restore'
         ORDER BY (status IN ('queued','running')) DESC,id DESC LIMIT 1""").fetchone()
     if task:
         result = json.loads(task['result'])
-        return OriginalRestore(id=task['id'], status=task['status'], restored=result.get('restored', 0),
+        return OriginalRestore(id=task['id'], status=task['status'], sources=[], restored=result.get('restored', 0),
                                failed=result.get('failed', 0), space_skipped=result.get('space_skipped', 0),
                                low_water=result.get('low_water', False), error=task['error'])
 

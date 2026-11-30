@@ -7,7 +7,7 @@ export const taskStatusLabels: Record<string, string> = {
 export interface TaskRecord {
   id: number; kind: string; subtype: string; tier: string; status: string; stage: string; image_id?: number;
   download_accounts: { platform: string; id: number | null; alias: string | null }[];
-  payload: { platform?: string; username?: string; url?: string; directory?: string; start?: string; end?: string; hashtags?: string[]; scope?: Partial<FeedScope>; mode?: string; refresh_all?: boolean };
+  payload: { platform?: string; source?: string; username?: string; url?: string; directory?: string; start?: string; end?: string; hashtags?: string[]; scope?: Partial<FeedScope>; mode?: string; refresh_all?: boolean };
   result: { imported?: number; skipped_existing?: number; skipped_trashed?: number; restored?: number; failed?: number; space_skipped?: number; low_water?: boolean };
   done: number; total: number; speed: number; rounds?: number; cancel_requested?: number;
   created_at?: string; started_at?: string | null; round_started_at?: string | null; finished_at?: string; error?: string;
@@ -19,7 +19,7 @@ export interface TaskRecord {
 import { computed, ref } from "vue";
 import { ChevronRight } from "@lucide/vue";
 import { NButton } from "naive-ui";
-import { dateLabel, platformLabel } from "./api";
+import { dateLabel, platformLabel, restoreSourceLabel } from "./api";
 import { formatHashtags } from "./HashtagField.vue";
 
 const props = defineProps<{ tasks: TaskRecord[]; loading: boolean }>();
@@ -31,6 +31,7 @@ function title(task: TaskRecord) {
   return taskSubtypeLabels[task.subtype] || taskSubtypeLabels[task.kind] || task.kind;
 }
 function target(task: TaskRecord) {
+  if (task.subtype === 'cache_restore' && task.payload.source) return restoreSourceLabel(task.payload.source);
   return task.image_id ? `图片 #${task.image_id}` : task.payload.url || task.payload.directory;
 }
 function stage(task: TaskRecord) {

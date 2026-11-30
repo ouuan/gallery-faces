@@ -51,7 +51,7 @@ def test_monitor_nicknames_by_platform(client):
         ('x', 'alice'): '新昵称', ('instagram', 'alice'): '已关联人物', ('x', 'unknown'): None,
     }
 
-def test_list_title_refresh(client):
+def test_list_title_refresh(client, ready_accounts):
     from gallery_dl.exception import HttpError
     from app.download_round import DownloadRound
     from app.downloader import refresh_list_title
@@ -73,7 +73,7 @@ def test_list_title_refresh(client):
     refresh_list_title(extractor, active)
     assert title() == '街拍'
 
-def test_success_overlap_backfill_and_failure(client, monkeypatch):
+def test_success_overlap_backfill_and_failure(client, ready_accounts, monkeypatch):
     monkeypatch.setattr(monitors, 'now', lambda: '2026-01-02T00:00:00Z')
     item = create(client, start='2026-01-01T00:00:00Z')
     assert get_task(item['task_id'])['tier'] == 'bulk'
@@ -92,7 +92,7 @@ def test_success_overlap_backfill_and_failure(client, monkeypatch):
     assert monitors.listing()[0]['progress_at'] == row['progress_at']
     assert monitors.listing()[0]['next_check_at'] == '2026-01-03T01:00:00Z'
 
-def test_pause_resume_cancel_race_and_delete(client, monkeypatch):
+def test_pause_resume_cancel_race_and_delete(client, ready_accounts, monkeypatch):
     item = create(client, start='2025-01-01T00:00:00Z')
     task = worker.claim()
     monitors.edit(item['id'], monitors.Edit(paused=True))
@@ -114,7 +114,7 @@ def test_pause_resume_cancel_race_and_delete(client, monkeypatch):
         assert conn.execute('SELECT 1 FROM images WHERE id=?',(photo,)).fetchone()
     assert client.post(f"/api/v1/admin/tasks/{result['task_id']}/retry", json={}).status_code == 400
 
-def test_partial_batch_retry_and_recovery(client, monkeypatch):
+def test_partial_batch_retry_and_recovery(client, ready_accounts, monkeypatch):
     a = create(client)
     b = create(client, username='bob')
     monitors.edit(b['id'], monitors.Edit(paused=True))
@@ -134,7 +134,7 @@ def test_partial_batch_retry_and_recovery(client, monkeypatch):
     assert json.loads(get_task(response.json()['task_id'])['payload']) == json.loads(task['payload'])
     assert client.post(f"/api/v1/admin/tasks/{task['id']}/retry",json={}).status_code == 409
 
-def test_delete_during_completion_cannot_update_new_monitor(client, monkeypatch):
+def test_delete_during_completion_cannot_update_new_monitor(client, ready_accounts, monkeypatch):
     a = create(client)
     task = worker.claim()
     monitors.batch(monitors.Batch(ids=[a['id']], action='delete'))
@@ -167,7 +167,7 @@ def test_validation_candidates_interval_and_source_roundtrip(client):
 
 
 @pytest.mark.parametrize('mode', ['catch_up', 'new', 'start'])
-def test_batch_pause_resume_respects_task_state(client, monkeypatch, mode):
+def test_batch_pause_resume_respects_task_state(client, ready_accounts, monkeypatch, mode):
     timestamp = '2026-01-02T00:00:00Z'
     monkeypatch.setattr(monitors, 'now', lambda: timestamp)
     original_start = '2025-01-01T00:00:00Z'
@@ -245,7 +245,7 @@ def test_batch_scope_only_changes_selected_monitors(client, platform, scope):
 
 
 @pytest.mark.parametrize('host', ['x.com', 'twitter.com', 'www.twitter.com'])
-def test_list_monitor_canonicalization_and_scheduling(client, monkeypatch, host):
+def test_list_monitor_canonicalization_and_scheduling(client, ready_accounts, monkeypatch, host):
     item = create(client, username=f'https://{host}/i/lists/123456/?s=20')
     assert monitors.listing()[0]['username'] == 'i/lists/123456'
     assert json.loads(get_task(item['task_id'])['payload'])['url'] == 'https://x.com/i/lists/123456/'

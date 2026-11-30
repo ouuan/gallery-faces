@@ -97,7 +97,7 @@ def test_use_per_task_round_robin_and_retry(client):
         select(next(identifier for identifier, value in zip(ids, allocations) if b'first==' in value and identifier != previous))
 
 
-def test_paused_accounts_keep_independent_queue_order(client, monkeypatch):
+def test_first_available_account_serves_queue_head(client, monkeypatch):
     first = create(client, 'x', 'A', 'auth_token=first')
     second = create(client, 'x', 'B', 'auth_token=second')
     with db.connect(True) as conn:
@@ -105,24 +105,25 @@ def test_paused_accounts_keep_independent_queue_order(client, monkeypatch):
     urls = ['https://x.com/' + name for name in ('alice', 'bob', 'carol', 'dave')]
     ids = [row['task_id'] for row in client.post(ADMIN + '/import', json={'urls': urls}).json()]
     ordered = list(reversed(client.get(ADMIN + '/tasks').json()['items']))
-    assert [row['download_accounts'][0]['id'] for row in ordered] == [first, second, first, second]
-    assert all(row['stage'] == '等待下载账号恢复' for row in ordered)
+    assert all(row['download_accounts'] == [] and row['stage'] == '等待可用下载账号' for row in ordered)
     ranks = [row['queue_rank_at'] for row in ordered]
     assert worker.claim() is None
     with db.connect(True) as conn:
         conn.execute('UPDATE download_accounts SET paused_until=0 WHERE id=?', (second,))
     monkeypatch.setattr(worker, 'import_task', lambda task: None)
-    for expected in ids[1::2]:
+    for expected in ids[:2]:
         task = worker.claim()
-        assert task['id'] == expected and task['rounds'] == 1
+        assert task['id'] == expected and task['rounds'] == 1 and task['_credentials'].account_id == second
         worker.execute(task)
+    with db.connect(True) as conn:
+        conn.execute('UPDATE download_accounts SET enabled=0 WHERE id=?', (second,))
     worker.recover_tasks()
     assert worker.claim() is None
     with db.connect(True) as conn:
         waiting = conn.execute("SELECT id,queue_rank_at,rounds,started_at,round_started_at FROM tasks WHERE status='queued' ORDER BY id").fetchall()
-        assert list(map(tuple, waiting)) == [(identifier, rank, 0, None, None) for identifier, rank in zip(ids[::2], ranks[::2])]
+        assert list(map(tuple, waiting)) == [(identifier, rank, 0, None, None) for identifier, rank in zip(ids[2:], ranks[2:])]
         conn.execute('UPDATE download_accounts SET paused_until=0 WHERE id=?', (first,))
-    for expected in ids[::2]:
+    for expected in ids[2:]:
         task = worker.claim()
         assert task['id'] == expected and task['rounds'] == 1
         worker.execute(task)
@@ -136,11 +137,12 @@ def test_unbound_monitor_waits_before_its_first_round(client):
                                ('monitor', json.dumps({'url': 'https://x.com/alice'}))).lastrowid
     assert worker.claim() is None
     row, = client.get(ADMIN + '/tasks').json()['items']
-    assert row['download_accounts'][0]['id'] == account and row['stage'] == '等待下载账号恢复'
+    assert row['download_accounts'] == [] and row['stage'] == '等待可用下载账号'
     assert row['rounds'] == 0 and row['started_at'] is None
     with db.connect(True) as conn:
         conn.execute('UPDATE download_accounts SET paused_until=0')
-    assert worker.claim()['id'] == task_id
+    task = worker.claim()
+    assert task['id'] == task_id and task['_credentials'].account_id == account
 
 
 @pytest.mark.parametrize(('reason', 'disabled'), [

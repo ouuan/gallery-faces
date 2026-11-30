@@ -3250,6 +3250,8 @@ export interface components {
             low_water: boolean;
             /** Error */
             error: string | null;
+            /** Sources */
+            sources: components["schemas"]["RestoreSource"][];
         };
         /** PersonFromFaceInput */
         PersonFromFaceInput: {
@@ -3740,6 +3742,27 @@ export interface components {
         RestoreFaceInput: {
             /** Revision */
             revision: number;
+        };
+        /** RestoreSource */
+        RestoreSource: {
+            /** Id */
+            id: number;
+            /** Status */
+            status: string;
+            /** Restored */
+            restored: number;
+            /** Failed */
+            failed: number;
+            /** Space Skipped */
+            space_skipped: number;
+            /** Low Water */
+            low_water: boolean;
+            /** Error */
+            error: string | null;
+            /** Source */
+            source: string;
+            /** Stage */
+            stage: string;
         };
         /** Resume */
         Resume: {
