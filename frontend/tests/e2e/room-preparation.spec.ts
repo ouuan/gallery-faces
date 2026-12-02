@@ -1,6 +1,49 @@
 import { expect } from '@playwright/test';
 import { test } from '../room-fixture';
 
+test('only the background host receives a desktop notification for each new player', async ({ guests }) => {
+  const [host, guest, newcomer] = guests;
+  for (const page of guests) {
+    await page.context().addInitScript(() => {
+      Object.defineProperty(document, 'hasFocus', { value: () => sessionStorage.getItem('focused') === '1' });
+      Object.defineProperty(window, 'Notification', { value: class {
+        static permission = 'granted';
+        constructor(title: string, { body }: NotificationOptions) {
+          const messages = JSON.parse(localStorage.getItem('messages') || '[]');
+          localStorage.setItem('messages', JSON.stringify([...messages, { title, body }]));
+        }
+        close() {}
+      } });
+    });
+  }
+  await host.goto('/face-game/rooms');
+  await host.getByRole('textbox', { name: '昵称' }).fill('房主');
+  await host.getByRole('button', { name: '创建并进入' }).click();
+  await expect(host.getByText('房间成员')).toBeVisible();
+  const path = new URL(host.url()).pathname;
+  const copy = await host.context().newPage();
+  await copy.goto(path);
+  await expect(copy.getByText('房间成员')).toBeVisible();
+  await host.evaluate(() => { sessionStorage.setItem('focused', '1'); window.dispatchEvent(new Event('focus')); });
+  for (const page of [guest, newcomer]) {
+    await page.goto(path);
+    await page.getByRole('textbox', { name: '昵称' }).fill('同名玩家');
+    await page.getByRole('button', { name: '进入房间' }).click();
+    await expect(page.getByText('房间成员')).toBeVisible();
+    if (page === guest) {
+      for (const tab of [host, copy]) await expect(tab.getByText('同名玩家', { exact: true })).toBeVisible();
+      await host.evaluate(() => { sessionStorage.removeItem('focused'); window.dispatchEvent(new Event('blur')); });
+    }
+  }
+  const expected = [{ title: `认脸游戏 · 房间 ${path.split('/').pop()}`, body: '同名玩家（3号） 加入了房间' }];
+  const messages = () => host.evaluate(() => JSON.parse(localStorage.getItem('messages') || '[]'));
+  await expect.poll(messages).toEqual(expected);
+  await host.reload();
+  await expect(host.getByText('房间成员')).toBeVisible();
+  expect(await messages()).toEqual(expected);
+  for (const page of [guest, newcomer]) expect(await page.evaluate(() => localStorage.getItem('messages'))).toBeNull();
+});
+
 test('full room keeps actions visible and only notifies a seat with no focused tab', async ({ guests }, testInfo) => {
   const [host, guest, away] = guests;
   for (const page of guests) {

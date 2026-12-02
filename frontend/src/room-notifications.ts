@@ -1,4 +1,5 @@
 import { computed, watch, type Ref } from 'vue';
+import { playerLabel } from './room-player';
 import type { RoomView } from './use-game-room';
 
 export function requestRoomNotifications() {
@@ -16,10 +17,11 @@ export function useRoomNotifications(room: Ref<RoomView | null>, gameName: strin
     const focusKey = `${key}:focus`;
     const tab = crypto.randomUUID();
     let releaseFocus: (() => void) | undefined;
-    let notification: Notification | undefined;
+    const notifications = new Set<Notification>();
+    let active = true;
     function close() {
-      notification?.close();
-      notification = undefined;
+      for (const notification of notifications) notification.close();
+      notifications.clear();
     }
     function focused() { return document.visibilityState === 'visible' && document.hasFocus(); }
     function clearFocus() {
@@ -40,6 +42,22 @@ export function useRoomNotifications(room: Ref<RoomView | null>, gameName: strin
     function storage(event: StorageEvent) {
       if (event.key === focusKey && event.newValue) close();
     }
+    async function notify(tag: string, title: string, body: string, claim: () => boolean, current: () => boolean) {
+      if (Notification.permission !== 'granted') return;
+      async function show() {
+        if (!active || !current() || !claim()) return;
+        const hasFocusedTab = navigator.locks ? (await navigator.locks.query()).held?.some(lock => lock.name === focusKey) : localStorage.getItem(focusKey);
+        if (!active || !current() || focused() || hasFocusedTab) return;
+        try {
+          const notification = new Notification(title, { body, tag });
+          notifications.add(notification);
+          notification.onclose = () => notifications.delete(notification);
+          notification.onclick = () => { window.focus(); close(); };
+          return notification;
+        } catch { return; }
+      }
+      return navigator.locks ? navigator.locks.request(key, show) : show();
+    }
     syncFocus();
     window.addEventListener('focus', syncFocus);
     window.addEventListener('blur', clearFocus);
@@ -47,25 +65,32 @@ export function useRoomNotifications(room: Ref<RoomView | null>, gameName: strin
     window.addEventListener('pagehide', clearFocus);
     window.addEventListener('storage', storage);
     document.addEventListener('visibilitychange', syncFocus);
-    const stop = watch(() => room.value?.phase === 'preparing' ? `${room.value.match_id}:${room.value.stage}` : '', (stage, _, invalidate) => {
-      if (!stage || Notification.permission !== 'granted') return;
-      let active = true;
-      invalidate(() => { active = false; close(); });
-      async function notify() {
-        if (!active || localStorage.getItem(key) === stage) return;
+    const stopPreparing = watch(() => room.value?.phase === 'preparing' ? `${room.value.match_id}:${room.value.stage}` : '', (stage, _, invalidate) => {
+      if (!stage) return;
+      let current = true;
+      const pending = notify(key, `${gameName}即将开始`, `返回房间 ${room.value!.code} 查看准备情况`, () => {
+        if (localStorage.getItem(key) === stage) return false;
         localStorage.setItem(key, stage);
-        const hasFocusedTab = navigator.locks ? (await navigator.locks.query()).held?.some(lock => lock.name === focusKey) : localStorage.getItem(focusKey);
-        if (!active || focused() || hasFocusedTab) return;
-        try {
-          notification = new Notification(`${gameName}即将开始`, { body: `返回房间 ${room.value!.code} 查看准备情况`, tag: key });
-          notification.onclick = () => { window.focus(); close(); };
-        } catch { return; }
-      }
-      if (navigator.locks) void navigator.locks.request(key, notify);
-      else notify();
+        return true;
+      }, () => current);
+      invalidate(() => { current = false; void pending.then(notification => notification?.close()); });
     }, { immediate: true });
+    const joinKey = `${key}:join`;
+    const stopJoins = watch(room, (view, previous) => {
+      if (!view || !previous || view.me !== view.host) return;
+      const known = new Set(previous.players.map(player => player.id));
+      for (const player of view.players) {
+        if (player.id === view.me || known.has(player.id)) continue;
+        void notify(`${joinKey}:${player.id}`, `${gameName} · 房间 ${view.code}`, `${playerLabel(player, view.players)} 加入了房间`, () => {
+          if (Number(localStorage.getItem(joinKey)) >= player.id) return false;
+          localStorage.setItem(joinKey, String(player.id));
+          return true;
+        }, () => room.value?.host === view.me);
+      }
+    });
     cleanup(() => {
-      stop(); clearFocus(); close();
+      active = false;
+      stopJoins(); stopPreparing(); clearFocus(); close();
       window.removeEventListener('focus', syncFocus);
       window.removeEventListener('blur', clearFocus);
       window.removeEventListener('pageshow', syncFocus);
