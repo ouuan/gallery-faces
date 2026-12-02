@@ -1,6 +1,106 @@
 import { expect } from '@playwright/test';
 import { test } from '../room-fixture';
 
+test('duplicate lobby names identify the right seat and a new tab restores its answer', async ({ guests }, testInfo) => {
+  const [host, guest] = guests;
+  await host.goto('/face-game/rooms?grid=off&people=1,2&t=90');
+  await host.getByRole('textbox', { name: '昵称' }).fill('小明');
+  await host.getByRole('button', { name: '创建并进入' }).click();
+  await expect(host.getByText('房间成员')).toBeVisible();
+  const invitation = new URL(host.url()).pathname;
+  const code = invitation.split('/').pop()!;
+  await host.evaluate(async path => {
+    for (let index = 2; index <= 9; index++) {
+      const response = await fetch(`/api/v1${path}/join`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Gallery-Request': '1' }, body: JSON.stringify({ nickname: index === 2 ? '小明' : `玩家${index}` }) });
+      if (!response.ok) throw new Error(await response.text());
+    }
+  }, invitation);
+  await guest.goto(invitation);
+  await guest.getByRole('textbox', { name: '昵称' }).fill('来宾');
+  await guest.getByRole('button', { name: '进入房间' }).click();
+  const rename = guest.getByRole('button', { name: '改名' });
+  await rename.click();
+  const input = guest.getByRole('textbox', { name: '新昵称' });
+  await expect(input).toBeFocused(); await input.fill('不保存');
+  await guest.getByRole('button', { name: '取消' }).click();
+  await expect(guest.locator('.own-row')).toContainText('来宾');
+  await rename.click(); await input.fill(' 小明 ');
+  await guest.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(guest.locator('.own-row sup')).toHaveText('10');
+  await expect.poll(() => guest.evaluate(() => localStorage.getItem('game:nickname'))).toBe('小明');
+  const tenth = host.getByRole('button', { name: '移出小明（10号）' });
+  await tenth.scrollIntoViewIfNeeded();
+  await expect(host.getByRole('row').filter({ has: tenth }).locator('sup')).toBeInViewport({ ratio: 1 });
+  await host.screenshot({ path: testInfo.outputPath('duplicate-mobile.png') });
+  await host.getByRole('button', { name: '移出小明（2号）' }).click();
+  await expect(tenth).toBeVisible();
+  for (let index = 3; index <= 9; index++) await host.getByRole('button', { name: `移出玩家${index}` }).click();
+  await host.getByRole('button', { name: '改名' }).click();
+  await host.getByRole('textbox', { name: '新昵称' }).fill('房主');
+  await host.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(guest.locator('table sup')).toHaveCount(0);
+  await guest.evaluate(code => {
+    const key = `game:room:face:${code}`;
+    sessionStorage.setItem(`face-room:${code}`, JSON.parse(localStorage.getItem(key)!).token);
+    localStorage.removeItem(key);
+  }, code);
+  await guest.reload();
+  await expect(guest.locator('.own-row')).toContainText('小明');
+  await expect.poll(() => guest.evaluate(code => sessionStorage.getItem(`face-room:${code}`), code)).toBeNull();
+  await rename.click(); await input.fill('来不及保存');
+  await host.getByRole('button', { name: '开始对战' }).click();
+  await expect(guest.getByText('游戏已开始，昵称未修改')).toBeVisible();
+  await guest.getByRole('button', { name: '人2', exact: true }).click();
+  const answered = '已提交，等待揭晓';
+  await expect(guest.getByText(answered, { exact: false })).toBeVisible();
+  const context = guest.context();
+  await guest.close();
+  const reopened = await context.newPage();
+  await reopened.goto(invitation);
+  await expect(reopened.getByText(answered, { exact: false })).toBeVisible();
+  await expect(reopened.locator('.own-row')).toContainText('小明');
+  await expect(reopened.getByRole('rowheader')).toHaveCount(2);
+  await reopened.getByRole('button', { name: '离开房间' }).click();
+  await expect(reopened.getByRole('button', { name: '创建并进入' })).toBeVisible();
+  await reopened.goto(invitation);
+  await expect(reopened.getByText(answered, { exact: false })).toBeVisible();
+});
+
+test('an active lobby cannot renew an absent player’s expired credential', async ({ guests }) => {
+  const [host, guest] = guests;
+  async function create(page: typeof host, game: string) {
+    await page.goto(`/${game}/rooms`);
+    await page.getByRole('textbox', { name: '昵称' }).fill('小明');
+    await page.getByRole('button', { name: '创建并进入' }).click();
+    await expect(page.getByText('房间成员')).toBeVisible();
+    return new URL(page.url()).pathname;
+  }
+  const history = await create(guest, 'history-quiz');
+  const face = await create(host, 'face-game');
+  await guest.goto(face);
+  await guest.getByRole('button', { name: '进入房间' }).click();
+  await expect(guest.locator('.own-row sup')).toHaveText('2');
+  await guest.goto('/history-quiz/rooms');
+  const key = `game:room:face:${face.split('/').pop()}`;
+  await guest.evaluate(key => {
+    const credential = JSON.parse(localStorage.getItem(key)!);
+    localStorage.setItem(key, JSON.stringify({ ...credential, accessedAt: Date.now() - 86_400_000 }));
+  }, key);
+  await guest.goto('/face-game');
+  await expect.poll(() => guest.evaluate(key => localStorage.getItem(key), key)).toBeNull();
+  await guest.goto(face);
+  await expect(guest.getByRole('button', { name: '进入房间' })).toBeVisible();
+  await expect(host.locator('tbody tr')).toHaveCount(2);
+  await guest.goto(history);
+  await expect(guest.locator('.own-row')).toContainText('房主');
+  const secondTab = await guest.context().newPage();
+  await secondTab.goto(history);
+  await expect(secondTab.locator('.own-row')).toContainText('房主');
+  await guest.getByRole('button', { name: '离开房间' }).click();
+  await expect(guest.getByRole('button', { name: '创建并进入' })).toBeVisible();
+  await expect(secondTab.getByRole('button', { name: '进入房间' })).toBeVisible();
+});
+
 test('room creation remembers preferences across reloads', async ({ page }) => {
   await page.goto('/face-game/rooms');
   await page.evaluate(() => localStorage.setItem('face-room:settings', '{'));

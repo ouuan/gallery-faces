@@ -75,10 +75,11 @@ class Membership(BaseModel):
 
 
 class RoomAction(BaseModel):
-    action: Literal['settings', 'start', 'restart', 'image_loaded', 'answer', 'give_up', 'ready', 'push_streak', 'draft', 'cancel', 'submit', 'vote', 'dispute', 'finish', 'leave', 'kick']
+    action: Literal['settings', 'start', 'restart', 'image_loaded', 'answer', 'give_up', 'ready', 'push_streak', 'draft', 'cancel', 'submit', 'vote', 'dispute', 'finish', 'leave', 'kick', 'rename']
     stage: int
     match_id: str
     target_id: int | None = None
+    nickname: Nickname | None = None
     settings: RoomSettings | None = None
     filters: GameFilters | None = None
     choice: int | None = None
@@ -161,6 +162,7 @@ class ChoiceTally(BaseModel):
     choice: int | None
     count: int
     nickname: str | None
+    player_id: int | None
 
 
 class GridView(BaseModel):
@@ -350,7 +352,6 @@ class Room:
         check(not self.settings.single_life or not self.round, '一命模式开局后不能加入')
         check(self.settings.allow_late_join or not self.round, '本房间不允许中途加入')
         check(len(self.players) < 12, '房间已满')
-        check(all(player.name != name for player in self.players.values()), '房间内已有相同昵称')
         self.serial += 1
         player = self.new_player(name)
         player.eligible = self.round == 0
@@ -598,6 +599,8 @@ class Room:
 
     async def act(self, player, body, save):
         action, key = body.action, player.id
+        if action == 'rename':
+            check(self.phase == 'lobby', '游戏已开始，昵称未修改')
         if body.match_id != self.match_id:
             if action in ('image_loaded', 'ready'):
                 return
@@ -609,7 +612,7 @@ class Room:
                 if self.grid and self.phase == 'reveal' and body.stage + 1 == self.stage:
                     winner = next((member for member, right, _, _ in self.grid.credited if right), None)
                     if winner is not None:
-                        raise HTTPException(409, f'{self.players[winner].name}已抢先答对')
+                        raise HTTPException(409, f'{self.players[winner].name}已抢先答对', headers={'X-Room-Player-Id': str(winner)})
                 raise HTTPException(409, '答题时间已到，本次答案未计入')
             if action == 'vote':
                 raise HTTPException(409, '投票已结束，本次投票未计入')
@@ -619,7 +622,10 @@ class Room:
         if action in ('image_loaded', 'answer', 'give_up', 'ready', 'draft', 'cancel', 'submit', 'vote'):
             check(not player.finishing, '你已结束本局，正在观战', 403)
             check(key in self.playing and not player.withdrawn, '已淘汰，只能观战' if self.settings.single_life else '从下一题起参赛', 403)
-        if action == 'kick':
+        if action == 'rename':
+            check(body.nickname is not None, '请填写昵称', 422)
+            player.name = body.nickname
+        elif action == 'kick':
             check(self.phase == 'lobby', '仅可在开局前移出玩家')
             check(body.target_id != key and body.target_id in self.players, '请选择其他房间成员', 422)
             self.kicked_tokens.add(self.players.pop(body.target_id).token)
@@ -763,9 +769,10 @@ class Room:
             voters = {}
             attempts = ((key, choice) for key, choice, _ in self.grid.attempts) if self.grid else self.answers.items()
             for key, choice in attempts:
-                voters.setdefault(choice, []).append(self.players[key].name)
-            tallies = [ChoiceTally(choice=choice, count=len(names), nickname=names[0] if len(names) == 1 else None)
-                       for choice, names in voters.items()]
+                voters.setdefault(choice, []).append(key)
+            tallies = [ChoiceTally(choice=choice, count=len(keys), player_id=keys[0] if len(keys) == 1 else None,
+                                  nickname=self.players[keys[0]].name if len(keys) == 1 else None)
+                       for choice, keys in voters.items()]
         return dict(photo=photo, choice=self.answers.get(player.id), tallies=tallies,
                     answer_name=question['face']['answer_name'] if revealed else None)
 
@@ -1050,6 +1057,7 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
             polls -= 1
         async with room.lock:
             check(x_room_token not in room.kicked_tokens, '你已被房主移出房间', 403)
+            check(player.id in room.players, '请重新加入房间', 403)
             room.presence()
             await room.advance()
             persist(room)

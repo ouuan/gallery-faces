@@ -20,6 +20,7 @@ class MatchSummary(BaseModel):
 
 
 class MemberResult(BaseModel):
+    id: int
     name: str
     settled_rounds: int
     correct: int

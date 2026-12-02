@@ -34,6 +34,7 @@ def test_admin_lists_matches_without_advancing_or_touching(client, match):
     assert datetime.fromisoformat(previous['activity']) == finished
     assert datetime.fromisoformat(detail['created_at']) == restarted
     assert detail['phase'] == 'answer' and detail['round'] == 1 and len(detail['players']) == 2
+    assert [player['id'] for player in detail['players']] == [1, 2]
     assert all('token' not in player for player in detail['players']) and 'question' not in detail
     assert snapshot() == before
     now[0] += game_rooms.RETENTION

@@ -6,13 +6,15 @@ import { facePosition } from './api';
 import { cropBox, faceZoom, gridViewport } from './face-game';
 import { visibleCells } from './face-grid';
 import LoadingOverlay from './LoadingOverlay.vue';
+import RoomPlayerName from './RoomPlayerName.vue';
+import type { RoomPlayer } from './room-player';
 import type { components } from './schema';
 
 const props = withDefaults(defineProps<{ photo?: components['schemas']['RoomPhoto'] | null; cropped: boolean; revealed: boolean;
   pendingChoices?: number; preloading?: boolean;
   locked: boolean; selected?: number | null; correctId?: number | null; answerName?: string | null; voided?: boolean;
   gridSize: number; order?: number[]; started?: number | null; interval?: number; reviewCells?: number | null; reviewLabel?: string; wrongChoices?: (number | null)[];
-  tallies?: components['schemas']['ChoiceTally'][] | null }>(), { reviewLabel: '按住查看答对时的格子' });
+  tallies?: components['schemas']['ChoiceTally'][] | null; players?: RoomPlayer[] }>(), { reviewLabel: '按住查看答对时的格子', players: () => [] });
 const emit = defineEmits<{ choose: [choice: number | null, cells: number]; loaded: [] }>();
 const imageReady = ref(false), failed = ref(false);
 const preview = ref<'zoom' | 'grid' | null>(null);
@@ -44,9 +46,11 @@ function optionResult(id: number | null): keyof typeof resultLabels | undefined 
   if (props.revealed && id === props.correctId) return id === props.selected ? 'right' : 'answer-key';
   if (props.wrongChoices?.includes(id) || (props.revealed && id === props.selected)) return 'wrong';
 }
-const choices = computed(() => [...(props.photo?.choices ?? []), { id: null, name: '都不是' }].map(choice => ({
-  ...choice, result: optionResult(choice.id), tally: props.revealed ? props.tallies?.find(item => item.choice === choice.id) : undefined,
-})));
+const choices = computed(() => [...(props.photo?.choices ?? []), { id: null, name: '都不是' }].map(choice => {
+  const tally = props.revealed ? props.tallies?.find(item => item.choice === choice.id) : undefined;
+  const voter = props.players.find(player => player.id === tally?.player_id);
+  return { ...choice, result: optionResult(choice.id), tally, voter };
+}));
 const bounds = computed(() => {
   const photo = props.photo;
   if (!photo) return [0, 0, 1, 1] as const;
@@ -127,7 +131,7 @@ const imageStyle = computed(() => {
             :class="[choice.result, { fallback: choice.id === null, selected: !revealed && choice.id === selected }]"
             @click="emit('choose', choice.id, shown)">
             <span class="option-label">{{ choice.name }}<template v-if="revealed && !voided && choice.id === null && correctId === null && answerName">（{{ answerName }}）</template>
-              <small v-if="choice.tally" class="option-tally" :title="choice.tally.nickname ?? undefined">{{ choice.tally.nickname ?? `${choice.tally.count} 人` }}</small>
+              <small v-if="choice.tally" class="option-tally"><RoomPlayerName v-if="choice.voter" :player="choice.voter" :players="players" truncate /><template v-else>{{ choice.tally.nickname ?? `${choice.tally.count} 人` }}</template></small>
             </span>
             <Check v-if="choice.result === 'right'" :size="16" aria-hidden="true" />
             <Flag v-else-if="choice.result === 'answer-key'" :size="16" aria-hidden="true" />

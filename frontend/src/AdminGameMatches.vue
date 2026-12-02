@@ -12,6 +12,7 @@ import { activityTime } from './social-time';
 import GameFilterSummary from './GameFilterSummary.vue';
 import GameRoomRules from './GameRoomRules.vue';
 import ListPagination from './ListPagination.vue';
+import RoomPlayerName from './RoomPlayerName.vue';
 import type { components } from './schema';
 
 type Schema = components['schemas'];
@@ -68,8 +69,8 @@ watch([endpoint, refresh], async ([path], [previousPath], cleanup) => {
         <span>最后活动时间：<time :datetime="detail.activity">{{ dateLabel(detail.activity) }}</time></span></p>
       <GameRoomRules :settings="detail.settings" :history="detail.game === 'history-quiz'" :solo="detail.solo" /><GameFilterSummary :filter="fromQuery(detail.filters)" />
       <h3>玩家成绩</h3>
-      <p v-for="member in detail.players" :key="member.name" class="player-result">
-        <strong>{{ member.name || '未填写昵称' }}</strong>
+      <p v-for="member in detail.players" :key="member.id" class="player-result">
+        <strong><RoomPlayerName :player="member" :players="detail.players" /></strong>
         <template v-if="detail.game === 'history-quiz'">
           <span v-if="!detail.solo">{{ formatPoints(member.points) }} 分</span><span>平均偏差 {{ average(member.deviation, member.settled_rounds) }}</span>
           <span>已答 {{ member.settled_rounds - member.unanswered }} 题</span>

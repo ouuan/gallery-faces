@@ -6,7 +6,7 @@ export function facePosition(box: number[], width: number, height: number) {
     width: `${100 * box[2]! / width}%`, height: `${100 * box[3]! / height}%` };
 }
 export class ApiError extends Error {
-  constructor(message: string, public status: number, public retryAfter: number) { super(message); }
+  constructor(message: string, public status: number, public retryAfter: number, public headers?: Headers) { super(message); }
 }
 export async function api<T = any>(
   path: string,
@@ -31,6 +31,7 @@ export async function api<T = any>(
       typeof detail === 'string' ? t(detail, fallback) : fallback,
       response.status,
       Number(response.headers.get("Retry-After")) || 0,
+      response.headers,
     );
   }
   return response.json();

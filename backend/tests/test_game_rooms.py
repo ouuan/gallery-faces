@@ -309,13 +309,44 @@ def test_feedback_ends_with_full_room_countdown(match, seconds, ending):
     assert state()['round'] == (2 if seconds else 1)
 
 
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)])
+def test_same_name_players_keep_the_best_score_in_either_order(client, match, order):
+    _, state, act, _ = match
+    act('settings', settings={'round_limit': 8, 'continue_seconds': 0})
+    act('rename', 1, nickname='   ', status=422)
+    act('rename', nickname='明' * 25, status=422)
+    act('rename', 1, status=422)
+    act('rename', nickname='小明')
+    lobby = act('rename', 1, nickname=' 小明 ', target_id=1)
+    assert [(player['id'], player['name']) for player in lobby['players']] == [(1, '小明'), (2, '小明')]
+    act('start')
+    assert act('rename', 1, stage=lobby['stage'], nickname='新名字', status=409)['detail'] == '游戏已开始，昵称未修改'
+    for index in range(8):
+        act('answer', choice=1 if index < 6 else 2)
+        reveal = act('answer', 1, choice=1)
+        if index >= 6:
+            assert {(item['player_id'], item['nickname']) for item in reveal['tallies']} == {(1, '小明'), (2, '小明')}
+        act('ready'); act('ready', 1)
+    result = state()
+    assert [(player['name'], player['public_correct']) for player in result['players']] == [('小明', 6), ('小明', 8)]
+    path = f"/api/v1/face-game/matches/{result['match_id']}/score"
+    for index in order:
+        player = game_rooms.rooms[result['code']].players[index + 1]
+        response = client.post(path, headers={'X-Room-Token': player.token}, json={})
+        assert response.status_code == 200 and response.json()['nickname'] == '小明'
+    board = client.post('/api/v1/face-game/boards/current', json={'settings': result['settings'], 'filters': result['filters']}).json()
+    assert [(row['nickname'], row['correct']) for row in board['records']] == [('小明', 8)]
+    with db.connect() as conn:
+        assert conn.execute('SELECT count(*) FROM game_uploads WHERE match_id=?', (result['match_id'],)).fetchone()[0] == 2
+
+
 def test_capacity_visibility_and_expiry(client, match):
     join, state, act, now = match
     view = state()
     path = f"{BASE}/{view['code']}"
     assert client.get(path, headers={'X-Room-Token': 'not-a-member'}).status_code == 403
-    assert client.post(path + '/join', json={'nickname': '甲'}).status_code == 409
-    for index in range(10):
+    join('甲')
+    for index in range(9):
         join(str(index))
     assert client.post(path + '/join', json={'nickname': '满'}).status_code == 409
     with db.connect(True) as conn:

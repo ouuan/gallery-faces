@@ -7529,13 +7529,25 @@
               }
             ],
             "title": "Nickname"
+          },
+          "player_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Player Id"
           }
         },
         "type": "object",
         "required": [
           "choice",
           "count",
-          "nickname"
+          "nickname",
+          "player_id"
         ],
         "title": "ChoiceTally"
       },
@@ -9935,6 +9947,10 @@
       },
       "MemberResult": {
         "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
           "name": {
             "type": "string",
             "title": "Name"
@@ -9982,6 +9998,7 @@
         },
         "type": "object",
         "required": [
+          "id",
           "name",
           "settled_rounds",
           "correct",
@@ -12152,7 +12169,8 @@
               "dispute",
               "finish",
               "leave",
-              "kick"
+              "kick",
+              "rename"
             ],
             "title": "Action"
           },
@@ -12174,6 +12192,19 @@
               }
             ],
             "title": "Target Id"
+          },
+          "nickname": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 24,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nickname"
           },
           "settings": {
             "anyOf": [

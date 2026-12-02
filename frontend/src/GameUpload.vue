@@ -7,6 +7,7 @@ import type { components } from './schema';
 import GameBoardRecords from './GameBoardRecords.vue';
 
 const props = defineProps<{ room: RoomView; token: string; gamePath: string }>();
+const emit = defineEmits<{ uploaded: [code: string, token: string] }>();
 const player = computed(() => props.room.players.find(member => member.id === props.room.me)!);
 const nickname = defineModel<string>('nickname', { required: true });
 const submissionKey = `game:score:${props.room.match_id}:${props.room.me}`;
@@ -24,9 +25,11 @@ watch([submittedName, retry], async (_, __, cleanup) => {
 async function upload() {
   if (busy.value || submittedName.value) return;
   busy.value = true;
+  const { code } = props.room, token = props.token;
   try {
-    const result = await api<components['schemas']['UploadResult']>(`${props.gamePath}/matches/${props.room.match_id}/score`, { method: 'POST', headers: { 'X-Room-Token': props.token },
+    const result = await api<components['schemas']['UploadResult']>(`${props.gamePath}/matches/${props.room.match_id}/score`, { method: 'POST', headers: { 'X-Room-Token': token },
       body: JSON.stringify(props.room.solo ? { nickname: nickname.value.trim() } : {}) });
+    emit('uploaded', code, token);
     submittedName.value = result.nickname; sessionStorage.setItem(submissionKey, result.nickname);
     if (result.updated) message.success('已更新榜单成绩');
     else message.info('本次未超过最佳成绩，已保留原纪录');

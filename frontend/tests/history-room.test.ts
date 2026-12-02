@@ -55,10 +55,10 @@ test('points take priority over personal mean deviation and equal means share a 
 });
 
 test('reveal names the closest players and avoids repeating the viewer’s own result', () => {
-  expect(closestResult(history, players, 3)).toBe('甲、乙并列最接近 · 相差 1 天');
-  expect(closestResult(history, players, 2)).toBe('你和甲并列最接近');
-  expect(closestResult({ ...history, closest: [1] }, players, 1)).toBe('你猜得最接近');
-  expect(closestResult({ ...history, closest: [] }, players, 1)).toBe('本题无人作答，不计分');
+  expect(closestResult(history, 3)).toEqual({ others: [1, 2], prefix: '', suffix: '并列最接近 · 相差 1 天' });
+  expect(closestResult(history, 2)).toEqual({ others: [1], prefix: '你和', suffix: '并列最接近' });
+  expect(closestResult({ ...history, closest: [1] }, 1)?.suffix).toBe('你猜得最接近');
+  expect(closestResult({ ...history, closest: [] }, 1)?.suffix).toBe('本题无人作答，不计分');
 });
 
 test.each([
@@ -67,6 +67,6 @@ test.each([
   ['2026-01-10', '正好猜中'],
 ])('reveal describes the shared closest date %s', (date, detail) => {
   const round = { ...history, guesses: { 1: date, 2: date, 3: '2026-01-07' } };
-  expect(closestResult(round, players, 3)).toBe(`甲、乙并列最接近 · ${detail}`);
-  expect(closestResult({ ...round, closest: [1], guesses: { 1: date } }, players, 3)).toBe(`甲最接近 · ${detail}`);
+  expect(closestResult(round, 3)).toEqual({ others: [1, 2], prefix: '', suffix: `并列最接近 · ${detail}` });
+  expect(closestResult({ ...round, closest: [1], guesses: { 1: date } }, 3)).toEqual({ others: [1], prefix: '', suffix: `最接近 · ${detail}` });
 });

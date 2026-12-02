@@ -69,17 +69,19 @@ export function compareHistory(history: HistoryStatus, first: RankedPlayer, seco
   if (!first.settled_rounds || !second.settled_rounds) return second.settled_rounds - first.settled_rounds;
   return history.total_deviations[first.id]! * second.settled_rounds - history.total_deviations[second.id]! * first.settled_rounds;
 }
-export function closestResult(history: HistoryStatus, players: { id: number; name: string }[], me: number) {
+export function closestResult(history: HistoryStatus, me: number) {
   const { closest, correct_date, guesses } = history;
-  if (!closest || !correct_date || !guesses) return '';
-  if (!closest.length) return '本题无人作答，不计分';
-  const others = players.filter(player => player.id !== me && closest.includes(player.id)).map(player => player.name).join('、');
-  if (closest.includes(me)) return others ? `你和${others}并列最接近` : '你猜得最接近';
+  if (!closest || !correct_date || !guesses) return null;
+  if (!closest.length) return { others: [], prefix: '', suffix: '本题无人作答，不计分' };
+  const others = closest.filter(id => id !== me);
+  if (closest.includes(me)) return others.length
+    ? { others, prefix: '你和', suffix: '并列最接近' }
+    : { others, prefix: '', suffix: '你猜得最接近' };
   const firstGuess = guesses[closest[0]!]!;
   const detail = closest.some(id => guesses[id] !== firstGuess)
     ? `相差 ${Math.abs(dayNumber(firstGuess) - dayNumber(correct_date))} 天`
     : firstGuess === correct_date ? '正好猜中' : difference(firstGuess, correct_date);
-  return `${others}${closest.length > 1 ? '并列' : ''}最接近 · ${detail}`;
+  return { others, prefix: '', suffix: `${closest.length > 1 ? '并列' : ''}最接近 · ${detail}` };
 }
 export function difference(guess: string, correct: string) {
   const days = dayNumber(guess) - dayNumber(correct);

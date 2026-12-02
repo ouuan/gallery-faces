@@ -96,7 +96,7 @@ test('history room splits a point between three closest guesses and preserves th
   await host.getByRole('button', { name: '创建并进入' }).click();
   await expect(host.getByRole('heading', { name: /等待开局/ })).toBeVisible();
   const path = new URL(host.url()).pathname;
-  for (const [player, name] of [[guest, '乙'], [late, '丙']] as const) {
+  for (const [player, name] of [[guest, '甲'], [late, '丙']] as const) {
     await player.goto(path);
     await expect(player.getByRole('region', { name: '对战规则' })).toContainText('共 1 题');
     await player.getByRole('textbox', { name: '昵称' }).fill(name);
@@ -128,7 +128,9 @@ test('history room splits a point between three closest guesses and preserves th
   await expect(guest).toHaveURL(new URL(path, guest.url()).href);
   await expect(post).toHaveCount(0);
   await late.reload();
-  await expect(late.getByText('你和甲、乙并列最接近')).toBeVisible();
+  const closest = late.getByText('你和甲1、甲2并列最接近');
+  await expect(closest).toBeVisible();
+  await expect(closest.locator('sup')).toHaveText(['1', '2']);
   await expect(late.getByRole('group', { name: '我的战绩' })).toContainText('平均偏差 0.0 天');
   await expect(late.getByRole('group', { name: '我的战绩' })).toContainText('已结算 1 题 · 未答 0');
   for (const player of [host, guest, late]) await player.getByRole('button', { name: '确认结算' }).click();

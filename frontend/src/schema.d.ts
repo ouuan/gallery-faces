@@ -2294,6 +2294,8 @@ export interface components {
             count: number;
             /** Nickname */
             nickname: string | null;
+            /** Player Id */
+            player_id: number | null;
         };
         /** Cleanup */
         Cleanup: {
@@ -3195,6 +3197,8 @@ export interface components {
         };
         /** MemberResult */
         MemberResult: {
+            /** Id */
+            id: number;
             /** Name */
             name: string;
             /** Settled Rounds */
@@ -3962,13 +3966,15 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "settings" | "start" | "restart" | "image_loaded" | "answer" | "give_up" | "ready" | "push_streak" | "draft" | "cancel" | "submit" | "vote" | "dispute" | "finish" | "leave" | "kick";
+            action: "settings" | "start" | "restart" | "image_loaded" | "answer" | "give_up" | "ready" | "push_streak" | "draft" | "cancel" | "submit" | "vote" | "dispute" | "finish" | "leave" | "kick" | "rename";
             /** Stage */
             stage: number;
             /** Match Id */
             match_id: string;
             /** Target Id */
             target_id?: number | null;
+            /** Nickname */
+            nickname?: string | null;
             settings?: components["schemas"]["RoomSettings-Input"] | null;
             filters?: components["schemas"]["GameFilters"] | null;
             /** Choice */
