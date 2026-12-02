@@ -3,11 +3,13 @@ import { createPinia } from "pinia";
 import { createRouter, createWebHistory } from "vue-router";
 import App from "./App.vue";
 import Gallery from "./Gallery.vue";
+import { gameQrRoutes } from './game-qr-routes';
 const Admin = () => import("./Admin.vue");
 import "./style.css";
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    ...gameQrRoutes,
     { path: "/", component: Gallery, children: [
       { path: "posts/:key", name: "gallery-post", component: () => import("./PostDetail.vue"), props: route => ({ postKey: route.params.key }) },
     ] },

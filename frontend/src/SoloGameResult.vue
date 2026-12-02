@@ -2,14 +2,16 @@
 import { onMounted, ref } from 'vue';
 import { NButton, NStatistic } from 'naive-ui';
 import { RotateCcw } from '@lucide/vue';
+import type { RouteLocationRaw } from 'vue-router';
+import GameShareCode from './GameShareCode.vue';
 import GameFilterSummary from './GameFilterSummary.vue';
 import type { Filter } from './filters';
 
 defineProps<{
+  setupRoute: RouteLocationRaw;
   filter: Filter; count: number; label: string; value: string; unit?: string; detail: string;
   breakdown: { label: string; count: number; tone: 'success' | 'error' | 'muted' | 'accent' | 'amber' }[];
 }>();
-defineEmits<{ setup: [] }>();
 const heading = ref<HTMLElement | null>(null);
 onMounted(() => heading.value?.focus());
 </script>
@@ -31,8 +33,13 @@ onMounted(() => heading.value?.focus());
         <p v-else>本局尚未提交答案</p>
       </section>
     </div>
-    <GameFilterSummary class="result-filters" :filter="filter" />
-    <n-button type="primary" @click="$emit('setup')"><template #icon><RotateCcw :size="17" aria-hidden="true" /></template>再来一局</n-button>
+    <div class="result-footer">
+      <div class="replay-actions">
+        <GameFilterSummary :filter="filter" />
+        <n-button type="primary" @click="$router.push(setupRoute)"><template #icon><RotateCcw :size="17" aria-hidden="true" /></template>再来一局</n-button>
+      </div>
+      <GameShareCode :to="setupRoute" label="开局链接" />
+    </div>
   </section>
 </template>
 
@@ -43,7 +50,8 @@ h2, h3, p, dl, dd { margin: 0; }
 .result-heading span, p, .unit { color: var(--muted); }
 .report { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: center; gap: 40px; padding-block: 32px; border-bottom: 1px solid var(--line); }
 .measure { min-width: 0; }
-.result-filters { margin-top: 20px; }
+.result-footer { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-top: 20px; }
+.result-footer .share-code { margin-top: calc(4px - var(--qr-quiet-zone)); }
 .measure :deep(.n-statistic-value) { line-height: 1.18; overflow-wrap: anywhere; }
 .unit { font-size: 20px; font-weight: 500; }
 .measure p { margin-top: 12px; }
@@ -56,9 +64,10 @@ dd > span:last-child { min-width: 4ch; }
 .track i { display: block; height: 100%; }
 .success { background: var(--success); } .error { background: var(--error); } .muted { background: var(--muted); } .accent { background: var(--accent); }
 .amber { background: var(--chart-amber); }
-.solo-result button { margin-top: 24px; min-width: 9rem; }
+.replay-actions { display: grid; flex: 1; min-width: 0; gap: 24px; }
+.replay-actions button { justify-self: start; min-width: 9rem; min-height: 44px; }
 @media (max-width: 600px) {
   .report { grid-template-columns: minmax(0, 1fr); gap: 24px; padding-block: 24px; }
-  .solo-result button { width: 100%; }
+  .replay-actions button { justify-self: stretch; min-width: 0; }
 }
 </style>

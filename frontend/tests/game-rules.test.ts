@@ -1,8 +1,44 @@
 import { describe, expect, it } from 'vitest';
+import { createMemoryHistory, createRouter } from 'vue-router';
+import { compactQrRoute, gameQrRoutes } from '../src/game-qr-routes';
+import { decodeBase32, encodeBase32 } from '../src/base32';
 import { emptyFilter, fromQuery } from '../src/filters';
 import { parseRules, ruleQuery } from '../src/game-rules';
 
 describe('game sharing links', () => {
+  it('round-trips QR-only routes with default and custom settings', async () => {
+    for (const history of [false, true]) for (const suffix of ['', '/rooms', '/boards/current']) {
+      const path = (history ? '/history-quiz' : '/face-game') + suffix;
+      const router = createRouter({ history: createMemoryHistory(), routes: [...gameQrRoutes, { path, component: {} }] });
+      for (const input of [{}, { people: '1-3', publishers: 'x:alice', n: history ? '5' : 'life', cells: '32', next: '0', t: '30' }]) {
+        const query = ruleQuery(parseRules(input, history), fromQuery(input), history, suffix === '/rooms');
+        const compact = compactQrRoute(path, query);
+        expect(compact.path).toMatch(/^\/Q1\/[A-Z2-7]+$/);
+        await router.push(compact);
+        expect(router.currentRoute.value.path).toBe(path);
+        const expected = { ...query };
+        if (query.grid && query.grid !== 'off') expected.cells = String(parseRules(query, history).grid_cells);
+        expect(router.currentRoute.value.query).toEqual(expected);
+      }
+    }
+  });
+
+  it('keeps the Q1 wire format stable and rejects broken links', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [...gameQrRoutes,
+      { path: '/', component: {} }, { path: '/history-quiz', component: {} }] });
+    const query = { n: '25', t: '15' };
+    expect(compactQrRoute('/history-quiz', query).path).toBe('/Q1/AMMQ6AA');
+    await router.push('/Q1/AMMQ6AA');
+    expect(router.currentRoute.value.query).toEqual(query);
+    for (const invalid of ['1', 'AMMQ6AB', 'AMMQ', 'AMMQ6AAAAA']) {
+      await router.push('/Q1/' + invalid);
+      expect(router.currentRoute.value.path).toBe('/');
+    }
+    const bytes = [...new TextEncoder().encode('foobar')];
+    expect(encodeBase32(bytes)).toBe('MZXW6YTBOI');
+    expect([...decodeBase32('MZXW6YTBOI')]).toEqual(bytes);
+  });
+
   it('writes every effective rule even when starting with the defaults', () => {
     for (const history of [false, true]) for (const multiplayer of [false, true]) {
       const settings = parseRules({}, history);

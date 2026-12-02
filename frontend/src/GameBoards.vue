@@ -7,6 +7,7 @@ import { filterOnlyQuery, fromQuery } from './filters';
 import { parseRules, ruleQuery } from './game-rules';
 import GameFilterSummary from './GameFilterSummary.vue';
 import GameBoardRecords from './GameBoardRecords.vue';
+import GameShareCode from './GameShareCode.vue';
 import { usePageTitle } from './page-title';
 import type { components } from './schema';
 
@@ -44,8 +45,9 @@ function label(board: Board) {
   <main class="boards"><header><div><h1>{{ title }}</h1><p v-if="scope !== 'current' && nickname" class="nickname">当前昵称：{{ nickname }}</p></div><router-link :to="{ path, query: rules }">返回游戏</router-link></header>
     <GameFilterSummary v-if="scope === 'filters'" class="scope-filter" :filter="filter" />
     <p v-if="error" role="alert">{{ error }} <n-button @click="retry++">重试</n-button></p>
-    <template v-else-if="detail"><div class="board-row"><div class="board-info"><h2>{{ label(detail.board) }}</h2><GameFilterSummary :filter="fromQuery(detail.board.filters)" /></div>
+    <template v-else-if="detail"><div class="current-board"><div class="board-info"><h2>{{ label(detail.board) }}</h2><GameFilterSummary :filter="fromQuery(detail.board.filters)" />
       <router-link :to="{ path, query: boardQuery(detail.board) }">按此规则开局</router-link></div>
+      <GameShareCode :to="{ path: route.path, query: rules }" label="榜单链接" /></div>
       <GameBoardRecords :board="detail" />
     </template>
     <template v-else-if="boards"><p v-if="!boards.length">暂无榜单</p><div v-else><article v-for="board in boards" :key="board.id" class="board-row">
@@ -65,6 +67,9 @@ header, article, .scope-filter { border-bottom: 1px solid var(--line); }
 .scope-filter { padding-bottom: 16px; }
 article { padding-block: 8px 12px; }
 .board-info { flex: 1 1 24rem; min-width: 0; display: grid; gap: 8px; }
+.current-board { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 16px; }
+.current-board .share-code { margin-top: calc(4px - var(--qr-quiet-zone)); }
+.current-board .board-info > a { justify-self: start; }
 .board-actions { align-items: center; font-variant-numeric: tabular-nums; }
 .board-actions span, .nickname { color: var(--muted); }
 .nickname { margin: 0 0 8px; overflow-wrap: anywhere; }
