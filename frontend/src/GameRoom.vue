@@ -32,7 +32,7 @@ const props = defineProps<{ history?: boolean; solo?: boolean }>();
 const gamePath = props.history ? '/history-quiz' : '/face-game';
 const route = useRoute(), router = useRouter(), toast = useMessage(), library = useLibrary();
 const PostDetail = defineAsyncComponent(() => import('./PostDetail.vue'));
-const postKey = computed(() => props.solo && typeof route.query.post === 'string' ? route.query.post : '');
+const postKey = computed(() => (props.solo || props.history) && typeof route.query.post === 'string' ? route.query.post : '');
 const { code, token, room, busy, error, syncError, seconds, gridStarted, enter, act } = useGameRoom(props.history, props.solo);
 const gameName = props.history ? '史官测验' : '认脸游戏';
 usePageTitle(() => props.solo ? gameName : code.value ? `对战房间 ${code.value}` : '多人对战');
@@ -202,7 +202,7 @@ async function saveSettings() {
           <p v-if="!me?.playing" role="status">{{ spectatorStatus }}</p>
           <p v-else-if="room.phase === 'answer' && me.answered" role="status">已提交，等待揭晓</p>
           <n-button v-if="room.phase === 'reveal' && me?.playing" type="primary" :disabled="busy || me.ready" @click="act('ready')">{{ readyLabel }}</n-button>
-          <GameRoomSources v-if="room.source_photo" :group-id="room.source_photo.group_id" :image-id="room.source_photo.image_id" :query="query" />
+          <GameRoomSources v-if="room.source_photo" :group-id="room.source_photo.group_id" :image-id="room.source_photo.image_id" :query="query" inline-post />
         </HistoryBoard>
         <GameBoard v-else-if="room.photo" v-slot="{ gridComplete }" :key="room.round" :photo="room.photo" :preloading="room.phase === 'loading'" :cropped="room.settings.cropped" :revealed="room.phase !== 'loading' && room.phase !== 'answer'" @loaded="me?.playing && act('image_loaded')"
           :order="room.grid?.order" :grid-size="room.settings.grid_size" :started="gridStarted" :interval="room.settings.grid_seconds" :wrong-choices="room.grid?.wrong_choices" :review-cells="room.grid?.correct_cells" :review-label="solo ? '按住查看作答时的格子' : undefined"
