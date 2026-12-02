@@ -143,6 +143,26 @@ test('three guests share a cropped round, a correction and the final score', asy
     await expect(answerTime).toHaveValue('15');
 });
 
+test('reveal stays open after the countdown until a player continues', async ({ guests }) => {
+  const [host, guest] = guests;
+  await host.goto('/face-game/rooms?grid=off&people=1,2&next=1');
+  await host.getByRole('textbox', { name: '昵称' }).fill('玩家甲');
+  await host.getByRole('button', { name: '创建并进入' }).click();
+  await expect(host.getByRole('heading', { name: /等待开局/ })).toBeVisible();
+  await guest.goto(new URL(host.url()).pathname);
+  await guest.getByRole('textbox', { name: '昵称' }).fill('玩家乙');
+  await guest.getByRole('button', { name: '进入房间' }).click();
+  await host.getByRole('button', { name: '开始对战' }).click();
+  for (const player of [host, guest]) {
+    await player.getByRole('button', { name: '人2', exact: true }).click();
+  }
+  for (const player of [host, guest]) {
+    await expect(player.getByText('等待有人继续', { exact: true })).toBeVisible();
+  }
+  await guest.getByRole('button', { name: '继续', exact: true }).click();
+  await expect(host.getByRole('heading', { name: /第 2.*答题中/ })).toBeVisible();
+});
+
 test('one-life players see the final ranking and can play a rematch', async ({ guests }) => {
     const [host, guest, late] = guests;
     await host.goto('/face-game/rooms?grid=off&people=1,2');

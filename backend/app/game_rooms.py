@@ -560,7 +560,8 @@ class Room:
             eligible = self.online() & active
             if self.ending:
                 self.enter('finished')
-            elif expired or (eligible and eligible <= self.ready) or (not eligible and self.online() & self.survivors()):
+            elif ((eligible and eligible <= self.ready) or (expired and self.ready)
+                  or (self.deadline is None and not eligible and self.online() & self.survivors())):
                 await self.next_question()
         elif self.phase == 'draft' and expired:
             self.proposer = None
@@ -1036,7 +1037,11 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
                 return room.view(player)
             check(polls < 32, '同步繁忙，请稍后重试', 503)
             event = room.event
-            delay = min(10, max(0, room.deadline - clock())) if room.deadline is not None else 10
+            delay = 10
+            if room.deadline is not None:
+                remaining = room.deadline - clock()
+                if remaining > 0 or room.phase != 'reveal' or room.ready:
+                    delay = min(10, max(0, remaining))
             polls += 1
         try:
             with suppress(TimeoutError):

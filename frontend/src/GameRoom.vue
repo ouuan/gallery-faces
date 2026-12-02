@@ -150,7 +150,11 @@ async function saveSettings() {
 
 <template>
   <main class="room-page" :class="{ 'game-start': !token || !inRound }">
-    <header v-if="inRound && room" class="round-bar"><h1><template v-if="room.round">第 {{ room.round }}<template v-if="room.settings.round_limit">/{{ room.settings.round_limit }}</template> 题 · </template>{{ phaseName[room.phase] }}</h1><strong v-if="seconds !== null" role="timer">{{ seconds }} 秒</strong></header>
+    <header v-if="inRound && room" class="round-bar">
+      <h1><template v-if="room.round">第 {{ room.round }}<template v-if="room.settings.round_limit">/{{ room.settings.round_limit }}</template> 题 · </template>{{ phaseName[room.phase] }}</h1>
+      <strong v-if="room.phase === 'reveal' && seconds === 0" role="status">{{ lastRound ? '等待确认结算' : '等待有人继续' }}</strong>
+      <strong v-else-if="seconds !== null" role="timer">{{ seconds }} 秒</strong>
+    </header>
     <header v-else class="game-heading"><h1>{{ solo ? gameName : history ? '史官测验 · 多人对战' : '多人对战' }}</h1><nav><router-link :to="otherMode">{{ solo ? '多人对战' : '单人游戏' }}</router-link><router-link :to="{ path: '/', query }">返回图库</router-link></nav></header>
     <n-alert v-if="error" type="error" role="alert" closable @close="error = ''">{{ error }}</n-alert>
     <p v-if="syncError" role="status">{{ syncError }}</p>

@@ -158,6 +158,7 @@ def test_round_limit_finishes_after_last_reveal(match, automatic):
             act('draft'); act('submit', suggested_person_id=2)
             assert act('vote', 1, support=True)['accepted']
         if automatic:
+            assert act('ready')['phase'] == 'reveal'
             now[0] += 5
             after = state()
         else:
@@ -166,6 +167,22 @@ def test_round_limit_finishes_after_last_reveal(match, automatic):
         assert after['round'] == 2
     new = act('restart')
     assert new['round'] == 1 and new['settings']['round_limit'] == 2
+
+
+def test_reveal_waits_after_deadline_until_someone_is_ready(match):
+    join, state, act, now = match
+    act('start'); act('answer', choice=1); reveal = act('answer', 1, choice=2)
+    now[0] += 10
+    expired = state()
+    assert expired['phase'] == 'reveal' and expired['remaining'] == 0
+    assert expired['stage'] == reveal['stage'] and not any(player['ready'] for player in expired['players'])
+    now[0] += 31
+    join('丙')
+    assert state(2)['phase'] == 'reveal'
+    assert state(1)['phase'] == 'reveal'
+    following = act('ready', stage=reveal['stage'])
+    assert following['round'] == 2 and following['phase'] == 'answer'
+    assert not any(player['ready'] for player in following['players'])
 
 
 def test_restart_alone_reopens_lobby(match):
@@ -257,7 +274,9 @@ def test_deadlines_and_host_transfer(match, reject):
         result = state(1)
     assert result['accepted'] is False and result['players'][0]['correct'] == 1
     assert result['players'][1]['unanswered'] == 1 and result['players'][1]['wrong'] == 0
-    state(); now[0] += 10
+    state(); state(1)
+    assert act('ready')['phase'] == 'reveal'
+    now[0] += 10
     assert state(1)['round'] == 2
 
 
@@ -283,6 +302,7 @@ def test_feedback_ends_with_full_room_countdown(match, seconds, ending):
             result = state()
     assert result['phase'] == 'reveal' and result['remaining'] == (seconds or None)
     assert state(1)['remaining'] == (seconds or None)
+    assert act('ready')['phase'] == 'reveal'
     now[0] += seconds - 1 if seconds else 20
     assert state()['round'] == 1
     now[0] += 1
@@ -588,7 +608,8 @@ def test_grid_life_last_survivor_chases_leader(match, last_action):
     reveal = state(1)
     assert reveal['phase'] == 'reveal' and not reveal['grid_gap']
     now[0] += 10
-    final = state(1)
+    assert state(1)['phase'] == 'reveal'
+    final = act('ready', 1)
     assert final['phase'] == 'finished' and final['round'] == 4
     assert final['players'][1]['correct'] == (2 if last_action == 'correct' else 1)
     assert not any(player['eligible'] for player in final['players'])
@@ -714,6 +735,7 @@ def test_single_life_spectators_and_locked_roster(client, match):
     now[0] += 15
     original = state()['players']
     assert [(player['correct'], player['wrong'], player['unanswered']) for player in original] == [(1, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    assert act('ready')['phase'] == 'reveal'
     now[0] += 10
     players = state(2)['players']
     assert [player['playing'] for player in players] == [True, True, False, False]
@@ -721,7 +743,8 @@ def test_single_life_spectators_and_locked_roster(client, match):
     act('answer', choice=1); act('answer', 1, choice=2)
     assert state(3)['players'][3]['unanswered'] == 1
     now[0] += 10
-    final = state()
+    assert state()['phase'] == 'reveal'
+    final = act('ready')
     assert final['phase'] == 'finished' and final['round'] == 2
     assert [player['correct'] for player in final['players']] == [2, 1, 0, 0]
 
@@ -740,7 +763,8 @@ def test_single_life_final_feedback_can_restore_players(match, surviving):
     now[0] += 15
     assert state()['phase'] == 'reveal'
     now[0] += 10
-    final = state(1)
+    assert state(1)['phase'] == 'reveal'
+    final = act('ready', 1)
     assert final['phase'] == 'finished' and final['round'] == 2
     assert all(player['eliminated'] and player['unanswered'] == 1 and not player['correct'] for player in final['players'])
 
