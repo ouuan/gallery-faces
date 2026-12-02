@@ -104,7 +104,9 @@ test('solo reveals the magnified viewport and averages only correct answers', as
   await page.keyboard.up('Space');
   await expect(page.locator('.grid-mask')).toHaveCount(0);
   await page.getByRole('button', { name: '结束本局' }).click();
-  await expect(page.getByRole('region', { name: '本局结果' })).toContainText('每边 3 格 · 答对时平均 1.0 格');
+  const result = page.getByRole('region', { name: '本局结果' });
+  await expect(result).toContainText('答对时平均 1.0 格');
+  await expect(result.getByText(/本局规则 看图认人/)).toContainText('逐格 3×3');
   await page.reload();
   await page.getByRole('button', { name: '再来一局' }).click();
   await expect(page.getByRole('radio', { name: '逐格显示' })).toBeChecked();
@@ -172,7 +174,8 @@ test('grid players can retry privately and see all attempted options after the r
   await expect(host.getByRole('button', { name: '都不是', exact: true }).locator('.option-tally')).toHaveCount(0);
   for (const player of [host, guest, late]) await player.getByRole('button', { name: '结束我的游戏' }).click();
   await expect(late.getByRole('group', { name: '我的战绩' })).toContainText('第 1 名');
-  await expect(late.getByRole('group', { name: '我的战绩' })).toContainText('每边 10 格');
+  await expect(late.getByRole('group', { name: '我的战绩' })).not.toContainText('每边');
+  await expect(late.getByText(/本局规则 看图认人/)).toContainText('逐格 10×10');
   await expect(host.getByRole('group', { name: '我的战绩' })).toContainText('并列第 2 名');
   await expect(guest.getByRole('table').getByRole('columnheader')).toHaveText(['名次', '玩家', '分数', '正确', '错误', '平均格数']);
   expect(await host.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

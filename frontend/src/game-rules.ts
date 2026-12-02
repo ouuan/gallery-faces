@@ -2,6 +2,14 @@ import type { Settings } from './use-game-room';
 import { filterOnlyQuery, type Filter } from './filters';
 import { defaultGrid } from './face-grid';
 
+export function ruleSummary(settings: Settings, history: boolean) {
+  const mode = settings.single_life ? '一命' : settings.round_limit ? `固定 ${settings.round_limit} 题` : '无尽';
+  const grid = !history && settings.grid;
+  const crop = settings.cropped ? '仅截取人脸' : grid ? '人脸及周围' : '全图';
+  if (grid) return `${mode} · ${crop} · 逐格 ${settings.grid_size}×${settings.grid_size} · 每格 ${settings.grid_seconds} 秒，揭开 ${settings.grid_cells} 格后限时 ${settings.answer_seconds} 秒`;
+  return `${mode} · 每题 ${settings.answer_seconds} 秒 · ${crop}${history ? '' : ' · 直接显示'}`;
+}
+
 export function parseRules(query: Record<string, unknown>, history: boolean): Settings {
   function number(raw: unknown, fallback: number, min: number, max: number, integer = true) {
     const value = Number(raw);

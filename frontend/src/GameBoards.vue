@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router';
 import { NButton } from 'naive-ui';
 import { api } from './api';
 import { filterOnlyQuery, fromQuery } from './filters';
-import { parseRules, ruleQuery } from './game-rules';
+import { parseRules, ruleQuery, ruleSummary } from './game-rules';
 import GameFilterSummary from './GameFilterSummary.vue';
 import GameBoardRecords from './GameBoardRecords.vue';
 import GameShareCode from './GameShareCode.vue';
@@ -34,25 +34,18 @@ watch([() => route.fullPath, retry], async (_, __, cleanup) => {
   } catch (cause) { if (!controller.signal.aborted) error.value = (cause as Error).message; }
 }, { immediate: true });
 const boardQuery = (board: Board) => ruleQuery(board.settings, fromQuery(board.filters), history.value);
-function label(board: Board) {
-  const rules = board.settings;
-  const mode = rules.single_life ? '一命' : rules.round_limit ? `固定 ${rules.round_limit} 题` : '无尽';
-  const crop = rules.cropped ? '仅截取人脸' : '全图';
-  const display = history.value ? ` · ${crop}` : ` · ${crop} · ${rules.grid ? `逐格 ${rules.grid_size}×${rules.grid_size}（显示 ${rules.grid_cells} 格，每格 ${rules.grid_seconds} 秒）` : '直接显示'}`;
-  return `${mode} · 每题 ${rules.answer_seconds} 秒${display}`;
-}
 </script>
 <template>
   <main class="boards"><header><div><h1>{{ title }}</h1><p v-if="scope !== 'current' && nickname" class="nickname">当前昵称：{{ nickname }}</p></div><router-link :to="{ path, query: rules }">返回游戏</router-link></header>
     <GameFilterSummary v-if="scope === 'filters'" class="scope-filter" :filter="filter" />
     <p v-if="error" role="alert">{{ error }} <n-button @click="retry++">重试</n-button></p>
-    <template v-else-if="detail"><div class="current-board"><div class="board-info"><h2>{{ label(detail.board) }}</h2><GameFilterSummary :filter="fromQuery(detail.board.filters)" />
+    <template v-else-if="detail"><div class="current-board"><div class="board-info"><h2>{{ ruleSummary(detail.board.settings, history) }}</h2><GameFilterSummary :filter="fromQuery(detail.board.filters)" />
       <router-link :to="{ path, query: boardQuery(detail.board) }">按此规则开局</router-link></div>
       <GameShareCode :to="{ path: route.path, query: rules }" label="榜单链接" /></div>
       <GameBoardRecords :board="detail" />
     </template>
     <template v-else-if="boards"><p v-if="!boards.length">暂无榜单</p><div v-else><article v-for="board in boards" :key="board.id" class="board-row">
-      <div class="board-info"><h2><router-link :to="{ path: path + '/boards/current', query: boardQuery(board) }">{{ label(board) }}</router-link></h2>
+      <div class="board-info"><h2><router-link :to="{ path: path + '/boards/current', query: boardQuery(board) }">{{ ruleSummary(board.settings, history) }}</router-link></h2>
         <GameFilterSummary v-if="scope === 'all'" :filter="fromQuery(board.filters)" /></div>
       <div class="board-actions">
         <strong v-if="board.my_rank != null">我的排名 {{ board.my_rank }} / {{ board.members }}</strong>

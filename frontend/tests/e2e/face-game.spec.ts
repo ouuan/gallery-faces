@@ -32,8 +32,14 @@ for (const index of [0, 1]) test(`solo review and public one-life score at viewp
   await page.getByRole('button', { name: '查看结果' }).click();
   const summary = page.getByRole('region', { name: '本局结果' });
   await expect(summary).toContainText('已答 1 题');
+  await expect(summary.getByText('本局规则 看图认人 · 一命 · 每题 15 秒 · 全图 · 直接显示')).toBeVisible();
   const replay = summary.getByRole('link', { name: '开局链接' });
   await expect(replay.locator('svg')).toBeVisible();
+  const rulesBox = (await summary.getByText('本局规则', { exact: true }).boundingBox())!;
+  const qrBox = (await replay.locator('svg').boundingBox())!;
+  expect(qrBox.x).toBeGreaterThan(rulesBox.x + rulesBox.width);
+  expect(qrBox.y).toBeLessThan(rulesBox.y + rulesBox.height);
+  expect(qrBox.y + qrBox.height).toBeGreaterThan(rulesBox.y);
   const setupLink = new URL(await replay.evaluate(link => (link as HTMLAnchorElement).href));
   expect(setupLink.pathname).toBe('/face-game');
   expect(Object.fromEntries(setupLink.searchParams)).toMatchObject({ people: '1-2', crop: '0', grid: 'off', n: 'life' });

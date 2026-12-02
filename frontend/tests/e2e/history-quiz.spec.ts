@@ -144,6 +144,7 @@ test('history room splits a point between three closest guesses and preserves th
   await expect(late.getByRole('group', { name: '我的战绩' })).toContainText('已结算 1 题 · 未答 0');
   for (const player of [host, guest, late]) await player.getByRole('button', { name: '确认结算' }).click();
   await expect(guest.getByRole('heading', { name: '最终排名' })).toBeVisible();
+  await expect(guest.getByText(/本局规则 猜最早来源日期 · 固定 1 题/)).toBeVisible();
   const finalRecord = late.getByRole('group', { name: '我的战绩' });
   await expect(finalRecord).toContainText('并列第 1 名');
   await expect(finalRecord).toContainText('0.33333 分');

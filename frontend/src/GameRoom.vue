@@ -11,9 +11,10 @@ import { usePageTitle } from './page-title';
 import GameBoard from './GameBoard.vue';
 import { faceAccuracy } from './face-game';
 import { averageCells, compareGrid, compareGridLife } from './face-grid';
-import { parseRules, ruleQuery } from './game-rules';
+import { parseRules, ruleQuery, ruleSummary } from './game-rules';
 import GameRoomSettings from './GameRoomSettings.vue';
 import GameRoomRules from './GameRoomRules.vue';
+import GameResultFooter from './GameResultFooter.vue';
 import { api } from './api';
 import type { components } from './schema';
 import RoomPersonalResult from './RoomPersonalResult.vue';
@@ -23,7 +24,6 @@ import { requestRoomNotifications, useRoomNotifications } from './room-notificat
 import { playerLabel } from './room-player';
 import GameUpload from './GameUpload.vue';
 import SoloGameResult from './SoloGameResult.vue';
-import GameShareCode from './GameShareCode.vue';
 import GameFilterEditor from './GameFilterEditor.vue';
 import GameFilterSummary from './GameFilterSummary.vue';
 import GameRoomSources from './GameRoomSources.vue';
@@ -50,6 +50,7 @@ watch(nickname, value => localStorage.setItem('game:nickname', value.trim()));
 const setupPath = props.solo ? gamePath : gamePath + '/rooms';
 const settings = ref(parseRules(route.query, !!props.history)), draftSettings = ref<Settings>({ ...settings.value });
 const activeSettings = computed(() => room.value?.settings ?? settings.value);
+const resultRules = computed(() => `${props.history ? '猜最早来源日期' : '看图认人'} · ${ruleSummary(activeSettings.value, !!props.history)}`);
 const rules = computed(() => ruleQuery(activeSettings.value, activeFilter.value, !!props.history));
 const setupRoute = computed(() => ({ path: setupPath, query: props.solo ? rules.value : ruleQuery(activeSettings.value, activeFilter.value, !!props.history, true) }));
 const otherMode = computed(() => ({ path: props.solo ? gamePath + '/rooms' : gamePath,
@@ -279,7 +280,7 @@ async function saveSettings() {
         <span class="spacer" /><router-link v-if="inRound" :to="{ path: gamePath, query: rules }">单人游戏</router-link><n-button quaternary :disabled="busy" @click="act('leave')">离开房间</n-button></div>
       <n-input v-if="showLink && canInvite" readonly :value="invite" :input-props="{ 'aria-label': '邀请链接' }" />
       <SoloGameResult v-if="solo && me && room.phase === 'finished'" :filter="activeFilter" :count="myAnswered" :label="record ? '平均偏差' : '正确率'" :value="record ? record.settled ? (deviation(me.id) / record.settled).toFixed(1) : '—' : myAccuracy" :unit="record?.settled ? '天' : undefined"
-        :detail="record ? `累计偏差 ${deviation(me.id)} 天 · 未答 ${me.unanswered} 题` : `答对 ${me.correct} 题 · 未答 ${me.unanswered} 题${room.grid ? ` · 每边 ${room.settings.grid_size} 格 · 答对时平均 ${averageCells(me.correct_cells ?? 0, me.correct)}` : ''}`"
+        :rules="resultRules" :detail="record ? `累计偏差 ${deviation(me.id)} 天 · 未答 ${me.unanswered} 题` : `答对 ${me.correct} 题 · 未答 ${me.unanswered} 题${room.settings.grid ? ` · 答对时平均 ${averageCells(me.correct_cells ?? 0, me.correct)}` : ''}`"
         :breakdown="record ? undefined : [{ label: '正确', count: me.correct, tone: 'success' }, { label: '错误', count: me.wrong - (me.disputed ?? 0), tone: 'error' }, { label: '存疑', count: me.disputed ?? 0, tone: 'muted' }]" :setup-route="setupRoute">
         <template v-if="record" #distribution><HistoryDayHistogram :counts="record.day_counts ?? {}" :answered="myAnswered" /></template>
       </SoloGameResult>
@@ -303,7 +304,9 @@ async function saveSettings() {
             <template v-if="record"><td v-if="showGuess && record.photo && record.correct_date"><template v-if="player.settled_rounds >= room.round"><span>{{ record.guesses?.[player.id] ?? '未答（按居中日期计）' }}</span><small>{{ difference(record.guesses?.[player.id] ?? dayLabel(middleDay(record.photo)), record.correct_date) }}</small></template><span v-else>—</span></td><td>{{ formatPoints(record.scores[player.id]!) }}</td><td>{{ average(deviation(player.id), player.settled_rounds) }}</td><td>{{ player.unanswered }}</td></template>
             <template v-else><td v-if="room.settings.grid && !room.settings.single_life">{{ player.correct - player.wrong }}</td><td>{{ player.correct }}</td><template v-if="!room.settings.single_life"><td>{{ player.wrong }}</td><td>{{ room.settings.grid ? averageCells(player.correct_cells ?? 0, player.correct) : player.unanswered }}</td></template></template></tr></tbody></table></div>
         <n-button v-if="inRound && me?.settlement === 'active'" :disabled="busy" @click="act('finish')">结束我的游戏</n-button>
-        <div v-if="room.phase === 'finished'" class="standings-filters"><GameFilterSummary :filter="activeFilter" /><GameShareCode :to="setupRoute" label="开局链接" /></div>
+        <GameResultFooter v-if="room.phase === 'finished' || me?.settlement === 'settled'" :summary="resultRules" :share-to="room.phase === 'finished' ? setupRoute : undefined">
+          <GameFilterSummary v-if="room.phase === 'finished'" :filter="activeFilter" />
+        </GameResultFooter>
       </section>
       <GameUpload v-if="me?.eligible" :key="`${room.match_id}:${room.me}`" v-model:nickname="nickname" :room="room" :token="token" :game-path="gamePath" @uploaded="refresh" />
     </template>
@@ -357,7 +360,6 @@ header a, .room-bar button, .actions button, .entry > button, .standings > butto
 .feedback p, .entry p, small, .rank { color: var(--muted); }
 .proposal { white-space: pre-wrap; overflow-wrap: anywhere; }
 .standings { padding-top: 20px; max-width: 960px; }
-.standings-filters { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .standings-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .my-record { flex-wrap: wrap; margin-top: 12px; font-variant-numeric: tabular-nums; }
 .standings table { width: 100%; border-collapse: collapse; margin: 8px 0 20px; font-variant-numeric: tabular-nums; }
