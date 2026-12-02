@@ -48,12 +48,13 @@ test('keeps the selected filters and score across mobile navigation', async ({ g
   await page.getByRole('button', { name: '结束本局' }).click();
   await expect(summary.getByText('4.5', { exact: true })).toBeVisible();
   const breakdown = summary.getByRole('region', { name: '作答分布' });
-  await expect(breakdown.getByRole('term')).toHaveText(['猜早', '正好', '猜晚']);
-  await expect(breakdown.getByRole('definition')).toHaveText(['1 题', '0 题', '1 题']);
+  await expect(breakdown.getByRole('term')).toHaveText(['-4', '-3～-2', '-1', '0', '1', '2～3', '4～5']);
+  await expect(breakdown.getByRole('definition')).toHaveText(['1 题', '', '', '', '', '', '1 题']);
   await expect(summary.getByRole('region', { name: '出题筛选' })).toContainText('包含无人脸图片');
   await expect(summary).toContainText('已答 2 题');
   await expect(summary).toContainText('累计偏差 9 天');
   await page.reload();
+  await expect(breakdown.getByRole('definition')).toHaveText(['1 题', '', '', '', '', '', '1 题']);
   await summary.getByRole('button', { name: '再来一局' }).click();
   await page.getByRole('button', { name: '开始游戏' }).click();
   await expect(page.getByText('已答 0/25 题')).toBeVisible();

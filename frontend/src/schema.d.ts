@@ -2907,6 +2907,10 @@ export interface components {
             total_deviations: {
                 [key: string]: number;
             };
+            /** Day Counts */
+            day_counts?: {
+                [key: string]: number;
+            } | null;
         };
         /** ImageAction */
         ImageAction: {

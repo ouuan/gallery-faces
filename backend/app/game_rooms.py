@@ -154,6 +154,7 @@ class HistoryStatus(BaseModel):
     scores: dict[int, float]
     closest: list[int] | None
     total_deviations: dict[int, int]
+    day_counts: dict[int, int] | None = None
 
 
 class ChoiceTally(BaseModel):
@@ -812,6 +813,7 @@ class HistoryRoom(Room):
     def reset_match(self):
         super().reset_match()
         self.settled = self.midpoint_total = 0
+        self.day_counts = {}
         self.range_days = None
         self.scores = {}
         self.closest = []
@@ -851,6 +853,9 @@ class HistoryRoom(Room):
                 continue
             player.deviation += deviations.get(key, midpoint_deviation)
             if key in self.answers:
+                if self.solo:
+                    days = (self.answers[key] - correct).days
+                    self.day_counts[days] = self.day_counts.get(days, 0) + 1
                 player.early += int(self.answers[key] < correct)
                 player.late += int(self.answers[key] > correct)
             if key not in self.answers:
@@ -863,6 +868,7 @@ class HistoryRoom(Room):
                                 range_days=player.locked_range_days if player.locked_rounds is not None else self.range_days,
                                 scores={key: float(self.scores.get(key, 0)) for key in self.players},
                                 closest=self.closest if revealed else None,
+                                day_counts=self.day_counts if self.solo and self.phase == 'finished' else None,
                                 total_deviations={key: member.deviation for key, member in self.players.items()})
         return dict(photo=None, choice=None, tallies=None, answer_name=None, history=history)
 
@@ -905,6 +911,7 @@ class MatchState(BaseModel):
     grid: GridRound | None
     settled: int = 0
     midpoint_total: int = 0
+    day_counts: dict[int, int] = Field(default_factory=dict)
     scores: dict[int, Fraction] = Field(default_factory=dict)
     closest: list[int] = Field(default_factory=list)
 

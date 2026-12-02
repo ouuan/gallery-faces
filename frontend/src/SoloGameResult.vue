@@ -10,7 +10,7 @@ import type { Filter } from './filters';
 defineProps<{
   setupRoute: RouteLocationRaw;
   filter: Filter; count: number; label: string; value: string; unit?: string; detail: string;
-  breakdown: { label: string; count: number; tone: 'success' | 'error' | 'muted' | 'accent' | 'amber' }[];
+  breakdown?: { label: string; count: number; tone: 'success' | 'error' | 'muted' }[];
 }>();
 const heading = ref<HTMLElement | null>(null);
 onMounted(() => heading.value?.focus());
@@ -27,9 +27,9 @@ onMounted(() => heading.value?.focus());
         <p>{{ detail }}</p>
       </div>
       <section class="breakdown" aria-label="作答分布"><h3>作答分布</h3>
-        <dl v-if="count"><div v-for="item in breakdown" :key="item.label" class="row">
+        <slot v-if="count" name="distribution"><dl><div v-for="item in breakdown" :key="item.label" class="row">
           <dt>{{ item.label }}</dt><dd><span class="track" aria-hidden="true"><i :class="item.tone" :style="{ width: `${item.count / count * 100}%` }" /></span><span>{{ item.count }} 题</span></dd>
-        </div></dl>
+        </div></dl></slot>
         <p v-else>本局尚未提交答案</p>
       </section>
     </div>
@@ -62,8 +62,7 @@ dd { grid-template-columns: minmax(0, 1fr) auto; text-align: end; }
 dd > span:last-child { min-width: 4ch; }
 .track { background: var(--line); height: 8px; border-radius: 2px; overflow: hidden; }
 .track i { display: block; height: 100%; }
-.success { background: var(--success); } .error { background: var(--error); } .muted { background: var(--muted); } .accent { background: var(--accent); }
-.amber { background: var(--chart-amber); }
+.success { background: var(--success); } .error { background: var(--error); } .muted { background: var(--muted); }
 .replay-actions { display: grid; flex: 1; min-width: 0; gap: 24px; }
 .replay-actions button { justify-self: start; min-width: 9rem; min-height: 44px; }
 @media (max-width: 600px) {

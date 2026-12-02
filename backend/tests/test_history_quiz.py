@@ -77,6 +77,7 @@ def test_early_upload_counts_half_the_date_span_per_unsettled_question(client, m
     game_rooms.rooms.clear()
     act('finish')
     assert view['players'][0]['eligible'] and view['history']['range_days'] == 9
+    assert view['history']['day_counts'] == ({} if finish_at == 'first_loading' else {'-1': 1})
     score = client.post(f"/api/v1/history-quiz/matches/{view['match_id']}/score", headers=headers, json={'nickname': '甲'})
     assert score.status_code == 200, score.text
     expected = 18 if finish_at == 'first_loading' else 14.5

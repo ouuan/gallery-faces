@@ -7,6 +7,60 @@ export const dayLabel = (day: number) => new Date(day * millisecondsPerDay).toIS
 export const middleDay = (photo: HistoryPhoto) => Math.floor((dayNumber(photo.first_date) + dayNumber(photo.last_date)) / 2);
 export const average = (total: number, count: number) => count ? `${(total / count).toFixed(1)} 天` : '—';
 export const formatPoints = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 5 }).format;
+function splitDays(start: number, end: number, groups: number) {
+  const boundary = (index: number) => start + Math.round(index * (end - start + 1) / groups);
+  return Array.from({ length: groups }, (_, index) => ({ start: boundary(index), end: boundary(index + 1) - 1, count: 0 }));
+}
+
+function mirrorDayBins(bins: ReturnType<typeof splitDays>) {
+  const low = bins[0].start, high = bins[bins.length - 1].end;
+  if (low >= 0 || high <= 0) return bins;
+  const widths = bins.map(bin => bin.end - bin.start + 1);
+  if (widths.every(width => width === widths[0])) return bins;
+  const current: typeof bins = [];
+  let best = bins, bestMatches = -1, bestOffset = Infinity;
+  function arrange(start: number, remaining: number[]) {
+    if (!remaining.length) {
+      const matches = current.filter(bin => current.some(other => other.start === -bin.end && other.end === -bin.start)).length;
+      const zero = current.find(bin => bin.start <= 0 && bin.end >= 0)!;
+      const offset = Math.abs(zero.start + zero.end);
+      if (matches > bestMatches || (matches === bestMatches && offset < bestOffset)) {
+        best = [...current]; bestMatches = matches; bestOffset = offset;
+      }
+      return;
+    }
+    for (const [index, width] of remaining.entries()) {
+      if (remaining.indexOf(width) !== index) continue;
+      const end = start + width - 1;
+      if (start > low && end < high && start <= 0 && end >= 0 && start !== -end) continue;
+      current.push({ start, end, count: 0 });
+      arrange(end + 1, remaining.filter((_, other) => other !== index));
+      current.pop();
+    }
+  }
+  arrange(low, widths);
+  return best;
+}
+
+export function dayHistogram(counts: Record<string, number>) {
+  const days = Object.keys(counts).map(Number);
+  if (!days.length) return [];
+  const low = days.reduce((min, day) => Math.min(min, day));
+  const high = days.reduce((max, day) => Math.max(max, day));
+  const span = high - low + 1;
+  const groups = Math.min(span, 7);
+  let bins = splitDays(low, high, groups);
+  const left = bins.findIndex(bin => bin.start <= 0 && bin.end >= 0);
+  if (left > 0 && left < groups - 1) {
+    const right = groups - left - 1;
+    const radius = Math.min(Math.floor(span / groups / 2), -low - left, high - right);
+    bins = [...splitDays(low, -radius - 1, left), { start: 0 - radius, end: radius, count: 0 },
+      ...splitDays(radius + 1, high, right)];
+  }
+  bins = mirrorDayBins(bins);
+  for (const day of days) bins.find(bin => day >= bin.start && day <= bin.end)!.count += counts[day];
+  return bins;
+}
 type HistoryStatus = components['schemas']['HistoryStatus'];
 type RankedPlayer = Pick<components['schemas']['PlayerView'], 'id' | 'settled_rounds'>;
 export function compareHistory(history: HistoryStatus, first: RankedPlayer, second: RankedPlayer) {

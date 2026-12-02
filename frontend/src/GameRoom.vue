@@ -25,6 +25,7 @@ import GameFilterSummary from './GameFilterSummary.vue';
 import GameRoomSources from './GameRoomSources.vue';
 import PersonSelect from './PersonSelect.vue';
 import HistoryBoard from './HistoryBoard.vue';
+import HistoryDayHistogram from './HistoryDayHistogram.vue';
 import { average, closestResult, compareHistory, dayLabel, difference, formatPoints, middleDay } from './history-quiz';
 
 const props = defineProps<{ history?: boolean; solo?: boolean }>();
@@ -233,7 +234,9 @@ async function saveSettings() {
       <n-input v-if="showLink && canInvite" readonly :value="invite" :input-props="{ 'aria-label': '邀请链接' }" />
       <SoloGameResult v-if="solo && me && room.phase === 'finished'" :filter="activeFilter" :count="myAnswered" :label="record ? '平均偏差' : '正确率'" :value="record ? record.settled ? (deviation(me.id) / record.settled).toFixed(1) : '—' : myAccuracy" :unit="record?.settled ? '天' : undefined"
         :detail="record ? `累计偏差 ${deviation(me.id)} 天 · 未答 ${me.unanswered} 题` : `答对 ${me.correct} 题 · 未答 ${me.unanswered} 题${room.grid ? ` · 每边 ${room.settings.grid_size} 格 · 答对时平均 ${averageCells(me.correct_cells ?? 0, me.correct)}` : ''}`"
-        :breakdown="record ? [{ label: '猜早', count: me.early ?? 0, tone: 'amber' }, { label: '正好', count: myAnswered - (me.early ?? 0) - (me.late ?? 0), tone: 'success' }, { label: '猜晚', count: me.late ?? 0, tone: 'accent' }] : [{ label: '正确', count: me.correct, tone: 'success' }, { label: '错误', count: me.wrong - (me.disputed ?? 0), tone: 'error' }, { label: '存疑', count: me.disputed ?? 0, tone: 'muted' }]" :setup-route="setupRoute" />
+        :breakdown="record ? undefined : [{ label: '正确', count: me.correct, tone: 'success' }, { label: '错误', count: me.wrong - (me.disputed ?? 0), tone: 'error' }, { label: '存疑', count: me.disputed ?? 0, tone: 'muted' }]" :setup-route="setupRoute">
+        <template v-if="record" #distribution><HistoryDayHistogram :counts="record.day_counts ?? {}" :answered="myAnswered" /></template>
+      </SoloGameResult>
       <RoomPersonalResult v-else-if="me?.settlement === 'settled'" :room="room" :player="me" :rank="showRank ? myRank : null" :tied="tied" />
       <div v-if="solo && inRound" class="actions"><n-button :disabled="busy" @click="act('finish')">结束本局</n-button><router-link :to="otherMode">多人对战</router-link><router-link :to="{ path: '/', query }">返回图库</router-link></div>
       <section v-if="!solo" class="standings"><div class="standings-heading"><h2>{{ room.phase === 'finished' ? '最终排名' : room.phase === 'lobby' ? '房间成员' : '排行榜' }}</h2>
