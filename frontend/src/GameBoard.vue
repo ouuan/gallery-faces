@@ -22,7 +22,7 @@ const canReview = computed(() => props.revealed && !!props.order && props.review
 const grid = computed(() => liveGrid.value || (canReview.value && preview.value === 'grid'));
 const crop = computed(() => props.cropped && (!props.revealed || grid.value));
 const liveCells = ref(0);
-const gridStart = computed(() => props.photo && imageReady.value && liveGrid.value ? props.started : null);
+const gridStart = computed(() => props.photo && liveGrid.value ? props.started : null);
 const shown = computed(() => props.revealed ? props.reviewCells ?? 0 : liveCells.value);
 watchEffect(cleanup => {
   const order = props.order, start = gridStart.value, seconds = props.interval;
@@ -122,7 +122,7 @@ const imageStyle = computed(() => {
           <span class="option-placeholder fallback" />
         </div>
         <div v-else class="game-options" role="group" aria-labelledby="game-prompt">
-          <button v-for="choice in choices" :key="choice.id ?? 'none'" type="button" :disabled="locked || !imageReady || (grid && shown === 0) || wrongChoices?.includes(choice.id)"
+          <button v-for="choice in choices" :key="choice.id ?? 'none'" type="button" :disabled="locked || (grid && shown === 0) || wrongChoices?.includes(choice.id)"
             :aria-description="choice.result && resultLabels[choice.result]" :title="choice.result && resultLabels[choice.result]"
             :class="[choice.result, { fallback: choice.id === null, selected: !revealed && choice.id === selected }]"
             @click="emit('choose', choice.id, shown)">

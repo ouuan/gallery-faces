@@ -12,7 +12,7 @@ const draft = ref(midpoint.value);
 const day = computed(() => props.selected ? dayNumber(props.selected) : props.unanswered ? midpoint.value : draft.value);
 const first = computed(() => props.photo ? dayNumber(props.photo.first_date) : 0), last = computed(() => props.photo ? dayNumber(props.photo.last_date) : 0);
 const loaded = ref(false), failed = ref(false);
-const disabled = computed(() => props.locked || !!props.correct || !loaded.value);
+const disabled = computed(() => props.locked || !!props.correct || !props.photo);
 const firstLocal = computed(() => Date.parse(`${props.photo?.first_date}T00:00:00`));
 const lastLocal = computed(() => Date.parse(`${props.photo?.last_date}T23:59:59.999`));
 function outsideRange(timestamp: number) {
