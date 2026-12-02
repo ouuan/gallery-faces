@@ -2973,6 +2973,7 @@
                 {
                   "enum": [
                     "lobby",
+                    "preparing",
                     "loading",
                     "answer",
                     "reveal",
@@ -9790,6 +9791,7 @@
             "type": "string",
             "enum": [
               "lobby",
+              "preparing",
               "loading",
               "answer",
               "reveal",
@@ -9887,6 +9889,7 @@
             "type": "string",
             "enum": [
               "lobby",
+              "preparing",
               "loading",
               "answer",
               "reveal",
@@ -12156,6 +12159,8 @@
             "enum": [
               "settings",
               "start",
+              "start_ready",
+              "force_start",
               "restart",
               "image_loaded",
               "answer",
@@ -12351,6 +12356,7 @@
             "type": "string",
             "enum": [
               "lobby",
+              "preparing",
               "loading",
               "answer",
               "reveal",
@@ -12580,6 +12586,7 @@
             "type": "string",
             "enum": [
               "lobby",
+              "preparing",
               "loading",
               "answer",
               "reveal",

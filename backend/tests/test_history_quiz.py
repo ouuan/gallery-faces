@@ -31,7 +31,7 @@ def test_personal_date_result_survives_later_questions_and_upload(client, monkey
         view = response.json()
     def upload(who):
         return client.post(f"/api/v1/history-quiz/matches/{view['match_id']}/score", json={}, headers={'X-Room-Token': who['token']})
-    act(host, 'start'); act(spectator, 'finish')
+    act(host, 'start'); act(host, 'force_start'); act(spectator, 'finish')
     act(host, 'image_loaded'); act(guest, 'image_loaded')
     act(guest, 'answer', guess_date='2026-01-07'); act(guest, 'finish')
     assert view['players'][1]['settlement'] == 'pending' and upload(guest).status_code == 409
@@ -151,6 +151,7 @@ def test_history_room_midpoint_timeout_backfill_and_reconnect(client, monkeypatc
 
     guest = join('乙')
     act(member, 'start')
+    act(guest, 'start_ready')
     assert client.get(path.replace('history-quiz', 'face-game'), headers=headers(member)).status_code == 404
     for round_number in range(1, 5):
         preload(member, guest)

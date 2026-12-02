@@ -3141,7 +3141,7 @@ export interface components {
              * Phase
              * @enum {string}
              */
-            phase: "lobby" | "loading" | "answer" | "reveal" | "draft" | "vote" | "waiting" | "finished";
+            phase: "lobby" | "preparing" | "loading" | "answer" | "reveal" | "draft" | "vote" | "waiting" | "finished";
             /** Round */
             round: number;
             /** Members */
@@ -3177,7 +3177,7 @@ export interface components {
              * Phase
              * @enum {string}
              */
-            phase: "lobby" | "loading" | "answer" | "reveal" | "draft" | "vote" | "waiting" | "finished";
+            phase: "lobby" | "preparing" | "loading" | "answer" | "reveal" | "draft" | "vote" | "waiting" | "finished";
             /** Round */
             round: number;
             /** Members */
@@ -3966,7 +3966,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "settings" | "start" | "restart" | "image_loaded" | "answer" | "give_up" | "ready" | "push_streak" | "draft" | "cancel" | "submit" | "vote" | "dispute" | "finish" | "leave" | "kick" | "rename";
+            action: "settings" | "start" | "start_ready" | "force_start" | "restart" | "image_loaded" | "answer" | "give_up" | "ready" | "push_streak" | "draft" | "cancel" | "submit" | "vote" | "dispute" | "finish" | "leave" | "kick" | "rename";
             /** Stage */
             stage: number;
             /** Match Id */
@@ -4017,7 +4017,7 @@ export interface components {
              * Phase
              * @enum {string}
              */
-            phase: "lobby" | "loading" | "answer" | "reveal" | "draft" | "vote" | "waiting" | "finished";
+            phase: "lobby" | "preparing" | "loading" | "answer" | "reveal" | "draft" | "vote" | "waiting" | "finished";
             /** Members */
             members: number;
             settings: components["schemas"]["RoomSettings-Output"];
@@ -4148,7 +4148,7 @@ export interface components {
              * Phase
              * @enum {string}
              */
-            phase: "lobby" | "loading" | "answer" | "reveal" | "draft" | "vote" | "waiting" | "finished";
+            phase: "lobby" | "preparing" | "loading" | "answer" | "reveal" | "draft" | "vote" | "waiting" | "finished";
             /** Round */
             round: number;
             /** Host */
@@ -6222,7 +6222,7 @@ export interface operations {
             query?: {
                 game?: ("face-game" | "history-quiz") | null;
                 mode?: ("solo" | "multi") | null;
-                phase?: ("lobby" | "loading" | "answer" | "reveal" | "draft" | "vote" | "waiting" | "finished") | "active" | null;
+                phase?: ("lobby" | "preparing" | "loading" | "answer" | "reveal" | "draft" | "vote" | "waiting" | "finished") | "active" | null;
                 page?: number;
                 limit?: number;
             };

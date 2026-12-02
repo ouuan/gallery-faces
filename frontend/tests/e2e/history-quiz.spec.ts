@@ -111,6 +111,7 @@ test('history room splits a point between three closest guesses and preserves th
       await host.getByRole('button', { name: '保存设置' }).click();
       await expect(summary).toContainText('未设置筛选');
       await host.getByRole('button', { name: '开始对战' }).click();
+      await host.getByRole('button', { name: '直接开始' }).click();
     }
   }
   await expect(late.getByRole('button', { name: '提交日期' })).toBeEnabled();

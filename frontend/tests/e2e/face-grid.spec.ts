@@ -138,6 +138,7 @@ test('grid players can retry privately and see all attempted options after the r
   });
   const hostLoaded = host.waitForResponse(response => response.request().postDataJSON()?.action === 'image_loaded');
   await host.getByRole('button', { name: '开始对战' }).click();
+  await host.getByRole('button', { name: '直接开始' }).click();
   expect((await (await hostLoaded).json()).phase).toBe('loading');
   await expect(host.getByRole('heading', { name: /等待玩家加载照片/ })).toBeVisible();
   await expect(host.locator('.grid-progress')).toHaveCount(0);
@@ -195,6 +196,7 @@ test('players can pass at the scaled display limit while the remaining grid stay
   await guest.getByRole('textbox', { name: '昵称' }).fill('乙');
   await guest.getByRole('button', { name: '进入房间' }).click();
   await host.getByRole('button', { name: '开始对战' }).click();
+  await host.getByRole('button', { name: '直接开始' }).click();
   const pass = host.getByRole('button', { name: '放弃作答' });
   await expect(host.locator('.grid-mask')).toBeVisible();
   await expect(pass).toHaveCount(0);

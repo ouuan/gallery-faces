@@ -42,7 +42,7 @@ def match(client, monkeypatch):
             return client.get(path, headers={'X-Room-Token': credentials[who]}).json()
         return view
 
-    def act(action, who=0, status=200, stage=None, **fields):
+    def act(action, who=0, status=200, stage=None, *, skip_preparation=True, **fields):
         nonlocal match_id
         if 'settings' in fields:
             fields['settings'].setdefault('grid', False)
@@ -54,6 +54,8 @@ def match(client, monkeypatch):
         view = response.json()
         if action == 'restart' and status == 200:
             match_id = view['match_id']
+        if action == 'start' and skip_preparation and view.get('phase') == 'preparing':
+            return act('force_start', who, stage=view['stage'])
         if view.get('phase') == 'loading' and not view['grid']:
             preload(view)
             return state(who)
@@ -61,6 +63,48 @@ def match(client, monkeypatch):
 
     join('乙')
     return join, state, act, now
+
+
+def test_preparation_membership_and_recovery(match):
+    join, state, act, now = match
+    pending = act('start', skip_preparation=False)
+    assert pending['round'] == 0 and pending['photo'] is None and pending['remaining'] == 30
+    assert [player['ready'] for player in pending['players']] == [True, False]
+    now[0] += 7
+    join('丙')
+    act('force_start', 1, status=403)
+    act('start_ready', 2); act('start_ready', 2)
+    game_rooms.rooms.clear()
+    recovered = state(2)
+    assert recovered['phase'] == 'preparing' and recovered['remaining'] == 23
+    assert [player['ready'] for player in recovered['players']] == [True, False, True]
+    act('leave'); result = state(1)
+    assert result['host'] == 2 and result['phase'] == 'answer' and result['round'] == 1
+    assert all(not player['ready'] for player in result['players'])
+
+
+def test_preparation_timeout_and_stale_confirmations(match):
+    _, state, act, now = match
+    pending = act('start', skip_preparation=False)
+    now[0] += 29
+    assert state(1)['remaining'] == 1
+    now[0] += 1
+    result = state()
+    assert result['round'] == 1 and all(player['playing'] for player in result['players'])
+    for action, who in [('force_start', 0), ('start_ready', 1)]:
+        assert act(action, who, stage=pending['stage'])['stage'] == result['stage']
+    assert act('answer', 1, choice=1)['players'][1]['answered']
+
+
+def test_preparation_cancelled_when_one_remains(match):
+    join, _, act, now = match
+    act('start', skip_preparation=False)
+    now[0] += 10
+    lobby = act('leave', 1)
+    assert lobby['phase'] == 'lobby' and lobby['remaining'] is None and not lobby['players'][0]['ready']
+    join('丙')
+    assert act('start', skip_preparation=False)['remaining'] == 30
+    assert act('start_ready', 2)['round'] == 1
 
 
 def test_filter_changes_are_validated_before_start(match):
@@ -132,7 +176,8 @@ def test_host_restarts_finished_room(match, single_life):
         act('finish'); finished = act('finish', 1)
     assert finished['phase'] == 'finished'
     act('restart', 1, status=403)
-    new = act('restart')
+    assert act('restart')['phase'] == 'lobby'
+    new = act('start')
     assert new['phase'] == 'answer' and new['round'] == 1 and new['stage'] > finished['stage']
     assert new['settings'] == first['settings'] and new['filters'] == first['filters'] and new['code'] == first['code']
     assert new['proposal'] is new['tallies'] is new['accepted'] is None and not new['ending']
@@ -165,7 +210,7 @@ def test_round_limit_finishes_after_last_reveal(match, automatic):
             act('ready'); after = act('ready', 1)
         assert after['phase'] == ('answer' if number == 1 else 'finished')
         assert after['round'] == 2
-    new = act('restart')
+    act('restart'); new = act('start')
     assert new['round'] == 1 and new['settings']['round_limit'] == 2
 
 
@@ -381,7 +426,7 @@ def test_start_and_kick_share_the_lobby_lock(client, match):
             'action': action, 'stage': view['stage'], 'match_id': view['match_id'], 'target_id': 2}).status_code
     with ThreadPoolExecutor(2) as pool:
         start, kick = pool.map(send, ('start', 'kick'))
-    assert (start, kick, state()['phase']) in ((200, 409, 'answer'), (409, 200, 'lobby'))
+    assert (start, kick, state()['phase']) in ((200, 409, 'preparing'), (409, 200, 'lobby'))
     assert len(state()['players']) == (2 if start == 200 else 1)
 
 

@@ -99,6 +99,7 @@ test('admin can inspect both matches from one room without uploading', async ({ 
       view = await response.json();
     }
     await act('start', host.token);
+    await act('start_ready', guest.token);
     await act('finish', host.token);
     await act('finish', guest.token);
     await act('restart', host.token);

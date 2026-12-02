@@ -16,7 +16,7 @@ from . import db
 
 
 Nickname = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=24)]
-Phase = Literal['lobby', 'loading', 'answer', 'reveal', 'draft', 'vote', 'waiting', 'finished']
+Phase = Literal['lobby', 'preparing', 'loading', 'answer', 'reveal', 'draft', 'vote', 'waiting', 'finished']
 clock = time.time
 RETENTION = 24 * 3600
 
@@ -75,7 +75,7 @@ class Membership(BaseModel):
 
 
 class RoomAction(BaseModel):
-    action: Literal['settings', 'start', 'restart', 'image_loaded', 'answer', 'give_up', 'ready', 'push_streak', 'draft', 'cancel', 'submit', 'vote', 'dispute', 'finish', 'leave', 'kick', 'rename']
+    action: Literal['settings', 'start', 'start_ready', 'force_start', 'restart', 'image_loaded', 'answer', 'give_up', 'ready', 'push_streak', 'draft', 'cancel', 'submit', 'vote', 'dispute', 'finish', 'leave', 'kick', 'rename']
     stage: int
     match_id: str
     target_id: int | None = None
@@ -339,6 +339,8 @@ class Room:
         self.event = asyncio.Event()
 
     def enter(self, phase, seconds=None):
+        if self.phase == 'preparing':
+            self.ready.clear()
         if phase == 'finished' and self.phase in ('reveal', 'draft', 'vote'):
             self.record_public_round()
         self.phase = phase
@@ -404,6 +406,8 @@ class Room:
         online = self.online()
         if online and self.host not in online:
             self.host = min(online)
+            if self.phase == 'preparing':
+                self.ready.add(self.host)
             self.changed()
 
     def record_public_round(self):
@@ -534,6 +538,13 @@ class Room:
 
     async def advance(self):
         expired = self.deadline is not None and clock() >= self.deadline
+        if self.phase == 'preparing':
+            online = self.online()
+            if len(online) < 2:
+                self.enter('lobby')
+            elif expired or online <= self.ready:
+                await self.next_question()
+            return
         active = self.active_playing()
         if self.phase == 'loading':
             if expired or (self.online() & active) <= self.loaded:
@@ -571,7 +582,7 @@ class Room:
             self.settle()
 
     def finish_player(self, player):
-        check(self.phase not in ('lobby', 'finished'), '当前无法结算')
+        check(self.phase not in ('lobby', 'preparing', 'finished'), '当前无法结算')
         if player.finishing:
             return
         key = player.id
@@ -602,11 +613,11 @@ class Room:
         if action == 'rename':
             check(self.phase == 'lobby', '游戏已开始，昵称未修改')
         if body.match_id != self.match_id:
-            if action in ('image_loaded', 'ready'):
+            if action in ('image_loaded', 'ready', 'start_ready', 'force_start'):
                 return
             raise HTTPException(409, '原对局已结束，本次操作未计入')
         if body.stage != self.stage and action not in ('finish', 'leave'):
-            if action in ('image_loaded', 'ready'):
+            if action in ('image_loaded', 'ready', 'start_ready', 'force_start'):
                 return
             if action == 'answer':
                 if self.grid and self.phase == 'reveal' and body.stage + 1 == self.stage:
@@ -617,7 +628,7 @@ class Room:
             if action == 'vote':
                 raise HTTPException(409, '投票已结束，本次投票未计入')
             raise HTTPException(409, '房间状态已更新，请确认当前题目')
-        if action in ('restart', 'settings', 'kick') or (action == 'start' and self.phase == 'lobby'):
+        if action in ('force_start', 'restart', 'settings', 'kick') or (action == 'start' and self.phase == 'lobby'):
             check(key == self.host, '仅房主可操作', 403)
         if action in ('image_loaded', 'answer', 'give_up', 'ready', 'draft', 'cancel', 'submit', 'vote'):
             check(not player.finishing, '你已结束本局，正在观战', 403)
@@ -641,7 +652,17 @@ class Room:
         elif action == 'start':
             minimum = 1 if self.phase == 'waiting' and (self.grid_gap() or self.streak_winner) else self.minimum
             check(self.phase in ('lobby', 'waiting') and len(self.online() & self.survivors()) >= minimum, '在线人数不足')
+            if self.phase == 'lobby' and not self.solo:
+                self.ready = {self.host}
+                self.enter('preparing', 30)
+                return
             await self.next_question()
+        elif action in ('start_ready', 'force_start'):
+            check(self.phase == 'preparing', '当前不在开局准备阶段')
+            if action == 'force_start':
+                await self.next_question()
+            else:
+                self.ready.add(key)
         elif action == 'restart':
             check(self.phase == 'finished', '仅可在对战结束后重新开始')
             self.players = {key: member for key, member in self.players.items() if member.online}
@@ -655,7 +676,7 @@ class Room:
                 member.public_stopped = False
                 member.disputed = member.early = member.late = 0
             self.reset_match()
-            if len(self.players) >= self.minimum:
+            if self.solo:
                 await self.next_question()
             else:
                 self.enter('lobby')
@@ -755,7 +776,7 @@ class Room:
                     elif self.phase == 'reveal' and self.deadline is None:
                         self.reveal()
             self.presence()
-            if self.phase == 'lobby':
+            if self.phase in ('lobby', 'preparing'):
                 del self.players[key]
                 if not self.players:
                     self.enter('finished')
@@ -1022,6 +1043,8 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
         guard(request)
         room = room_for(code)
         async with room.lock:
+            if room.phase == 'preparing':
+                room.presence()
             await room.advance()
             member = room.join(body.nickname)
             persist(room)

@@ -49,6 +49,7 @@ test('duplicate lobby names identify the right seat and a new tab restores its a
   await expect.poll(() => guest.evaluate(code => sessionStorage.getItem(`face-room:${code}`), code)).toBeNull();
   await rename.click(); await input.fill('来不及保存');
   await host.getByRole('button', { name: '开始对战' }).click();
+  await guest.getByRole('button', { name: '准备', exact: true }).click();
   await expect(guest.getByText('游戏已开始，昵称未修改')).toBeVisible();
   await guest.getByRole('button', { name: '人2', exact: true }).click();
   const answered = '已提交，等待揭晓';
@@ -184,6 +185,7 @@ test('three guests share a cropped round, a correction and the final score', asy
     await expect(filters).toContainText('X @alice');
     await expect(filters).toContainText('开始时间');
     await host.getByRole('button', { name: '开始对战' }).click();
+    await host.getByRole('button', { name: '直接开始' }).click();
     await host.getByRole('button', { name: '人2', exact: true }).click();
     await host.reload();
     await expect(host.getByText(/已提交，等待揭晓/)).toBeVisible();
@@ -237,7 +239,10 @@ test('three guests share a cropped round, a correction and the final score', asy
     await host.screenshot({ path: testInfo.outputPath('final-mobile.png') });
     await guest.screenshot({ path: testInfo.outputPath('final-desktop.png') });
     await host.getByRole('button', { name: '再来一局' }).click();
-    await expect(late.getByRole('button', { name: '人2', exact: true })).toBeEnabled();
+    await host.getByRole('button', { name: '开始对战' }).click();
+    await late.getByRole('button', { name: '准备', exact: true }).click();
+    await guest.getByRole('button', { name: '准备', exact: true }).click();
+    await expect(late.getByRole('button', { name: '人2', exact: true })).toBeEnabled({ timeout: 10000 });
 
     await host.goto('/face-game/rooms?grid=off&people=1,2');
     await expect(answerTime).toHaveValue('15');
@@ -253,6 +258,10 @@ test('reveal stays open after the countdown until a player continues', async ({ 
   await guest.getByRole('textbox', { name: '昵称' }).fill('玩家乙');
   await guest.getByRole('button', { name: '进入房间' }).click();
   await host.getByRole('button', { name: '开始对战' }).click();
+  for (const player of [host, guest]) {
+    await expect(player.getByRole('dialog')).toContainText('已准备 1 / 2 人');
+  }
+  await guest.getByRole('button', { name: '准备', exact: true }).click();
   for (const player of [host, guest]) {
     await player.getByRole('button', { name: '人2', exact: true }).click();
   }
@@ -275,6 +284,7 @@ test('one-life players see the final ranking and can play a rematch', async ({ g
     await guest.getByRole('textbox', { name: '昵称' }).fill('玩家乙');
     await guest.getByRole('button', { name: '进入房间' }).click();
     await host.getByRole('button', { name: '开始对战' }).click();
+    await guest.getByRole('button', { name: '准备', exact: true }).click();
     await late.goto(survivalRoom);
     await late.getByRole('textbox', { name: '昵称' }).fill('玩家丙');
     await late.getByRole('button', { name: '进入房间' }).click();
@@ -294,6 +304,8 @@ test('one-life players see the final ranking and can play a rematch', async ({ g
     await expect(guest.getByRole('group', { name: '我的战绩' })).toContainText('已通过 0 题 · 已淘汰');
     await expect(guest.getByRole('button', { name: '再来一局' })).toHaveCount(0);
     await host.getByRole('button', { name: '再来一局' }).click();
+    await host.getByRole('button', { name: '开始对战' }).click();
+    await guest.getByRole('button', { name: '准备', exact: true }).click();
     await expect(guest.getByRole('heading', { name: '第 1 题 · 答题中' })).toBeVisible();
     await expect(guest.getByRole('group', { name: '我的战绩' })).toContainText('已通过 0 题');
     await expect(guest.getByRole('button', { name: '人2', exact: true })).toBeEnabled();

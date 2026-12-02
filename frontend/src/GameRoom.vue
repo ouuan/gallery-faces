@@ -18,6 +18,8 @@ import { api } from './api';
 import type { components } from './schema';
 import RoomPersonalResult from './RoomPersonalResult.vue';
 import RoomPlayerName from './RoomPlayerName.vue';
+import RoomStartDialog from './RoomStartDialog.vue';
+import { requestRoomNotifications, useRoomNotifications } from './room-notifications';
 import { playerLabel } from './room-player';
 import GameUpload from './GameUpload.vue';
 import SoloGameResult from './SoloGameResult.vue';
@@ -37,6 +39,7 @@ const PostDetail = defineAsyncComponent(() => import('./PostDetail.vue'));
 const postKey = computed(() => (props.solo || props.history) && typeof route.query.post === 'string' ? route.query.post : '');
 const { code, token, room, busy, error, syncError, seconds, gridStarted, enter, act, refresh } = useGameRoom(props.history, props.solo);
 const gameName = props.history ? '史官测验' : '认脸游戏';
+useRoomNotifications(room, gameName);
 usePageTitle(() => props.solo ? gameName : code.value ? `对战房间 ${code.value}` : '多人对战');
 const filters = ref(fromQuery(route.query)), draftFilters = ref(filters.value);
 const activeFilter = computed(() => room.value ? fromQuery(room.value.filters) : filters.value);
@@ -128,17 +131,19 @@ const soloFeedback = computed(() => {
 const voteName = computed(() => room.value?.proposal?.suggested_name || (room.value?.proposal?.not_face ? '不是人脸' : '无法确定人物'));
 const proposer = computed(() => room.value?.players.find(player => player.id === room.value?.proposer));
 const invite = computed(() => `${location.origin}${gamePath}/rooms/${code.value}`);
-const phaseName = { lobby: '等待开局', loading: props.solo ? '加载中' : '等待玩家加载照片', answer: '答题中', reveal: '答案揭晓', draft: '填写反馈', vote: '反馈投票', waiting: '等待出题', finished: '最终排名' };
+const phaseName = { lobby: '等待开局', preparing: '开局准备中', loading: props.solo ? '加载中' : '等待玩家加载照片', answer: '答题中', reveal: '答案揭晓', draft: '填写反馈', vote: '反馈投票', waiting: '等待出题', finished: '最终排名' };
 const canInvite = computed(() => !props.solo && room.value && !room.value.ending && room.value.phase !== 'finished' && (!room.value.round || (room.value.settings.allow_late_join && !room.value.settings.single_life)));
-const inRound = computed(() => room.value && !['lobby', 'finished'].includes(room.value.phase));
+const beforeStart = computed(() => room.value?.phase === 'lobby' || room.value?.phase === 'preparing');
+const inRound = computed(() => room.value && !beforeStart.value && room.value.phase !== 'finished');
 const spectatorStatus = computed(() => me.value?.settlement === 'settled' ? '已结算，正在观战'
   : me.value?.settlement === 'pending' ? '等待本题结算，正在观战' : me.value?.eliminated ? '已淘汰，正在观战' : '你将从下一题起参赛');
 const showGuess = computed(() => room.value?.phase !== 'finished' && !!record.value?.correct_date);
-const showRank = computed(() => room.value?.phase !== 'lobby' && (!record.value || record.value.settled > 0));
+const showRank = computed(() => !beforeStart.value && (!record.value || record.value.settled > 0));
 const isJoin = computed(() => Boolean(code.value) || joining.value);
 const previewCode = computed(() => isJoin.value && !token.value ? code.value || joinCode.value.trim().toUpperCase() : '');
 const entryDisabled = computed(() => (!props.solo && !nickname.value.trim()) || (isJoin.value ? previewCode.value.length !== 6 : !!rangeError(filters.value.start, filters.value.end)));
 const preview = ref<components['schemas']['RoomPreview'] | null>(null), previewError = ref('');
+const phaseHeading = ref<HTMLElement | null>(null);
 watch(previewCode, async (target, _, cleanup) => {
   preview.value = null; previewError.value = '';
   if (target.length !== 6) return;
@@ -151,6 +156,7 @@ watch(previewCode, async (target, _, cleanup) => {
 }, { immediate: true });
 watch(() => room.value?.phase, (phase, previous) => {
   editing.value = false;
+  if (previous === 'preparing') void nextTick(() => phaseHeading.value?.focus());
   if (phase !== 'lobby' && draftName.value !== null) {
     if (phase && previous === 'lobby' && !savingName.value) toast.warning('游戏已开始，昵称未修改');
     draftName.value = null;
@@ -163,6 +169,7 @@ watch(() => room.value?.phase, (phase, previous) => {
 function enterRoom() {
   const name = nickname.value.trim();
   if (entryDisabled.value) return;
+  if (!props.solo) requestRoomNotifications();
   if (isJoin.value) void enter(name, previewCode.value);
   else void enter(name, '', { settings: settings.value, filters: roomFilters(filters.value) });
 }
@@ -185,7 +192,7 @@ async function saveSettings() {
 <template>
   <main class="room-page" :class="{ 'game-start': !token || !inRound }">
     <header v-if="inRound && room" class="round-bar">
-      <h1><template v-if="room.round">第 {{ room.round }}<template v-if="room.settings.round_limit">/{{ room.settings.round_limit }}</template> 题 · </template>{{ phaseName[room.phase] }}</h1>
+      <h1 ref="phaseHeading" tabindex="-1"><template v-if="room.round">第 {{ room.round }}<template v-if="room.settings.round_limit">/{{ room.settings.round_limit }}</template> 题 · </template>{{ phaseName[room.phase] }}</h1>
       <strong v-if="room.phase === 'reveal' && seconds === 0" role="status">{{ lastRound ? '等待确认结算' : '等待有人继续' }}</strong>
       <strong v-else-if="seconds !== null" role="timer">{{ seconds }} 秒</strong>
     </header>
@@ -221,13 +228,14 @@ async function saveSettings() {
         <template v-else><span>正确 {{ me.correct }}</span><span>错误 {{ me.wrong }}</span><span>未答 {{ me.unanswered }}</span></template>
       </div>
       <section v-if="room.phase === 'lobby'" class="entry" :class="{ 'setup-entry': editing }">
-        <h2>等待开局 · {{ online }}/12 人</h2>
+        <h2 ref="phaseHeading" tabindex="-1">等待开局 · {{ online }}/12 人</h2>
         <template v-if="editing"><div class="setup-columns"><GameRoomSettings v-model="draftSettings" :history="history" /><GameFilterEditor v-model="draftFilters" :face="!history" /></div><div class="actions"><n-button type="primary" :disabled="busy || !!rangeError(draftFilters.start, draftFilters.end)" @click="saveSettings">保存设置</n-button><n-button quaternary @click="editing = false">取消</n-button></div></template>
         <template v-else><GameRoomRules :settings="room.settings" :history="history" />
           <div v-if="host" class="actions"><n-button type="primary" :disabled="busy || online < 2" @click="act('start')">开始对战</n-button><n-button :disabled="busy" @click="editSettings">修改设置</n-button></div>
           <p v-else>等待房主开始对战</p></template>
         <GameFilterSummary v-if="!editing" :filter="activeFilter" />
       </section>
+      <RoomStartDialog v-else-if="room.phase === 'preparing'" :room="room" :seconds="seconds" :busy="busy" :sync-error="syncError" @action="act" />
       <template v-else-if="room.phase !== 'finished'">
         <div v-if="room.phase === 'waiting'" class="actions"><p role="status">{{ room.message }}</p><n-button :disabled="busy" @click="act('start')">重新出题</n-button></div>
         <HistoryBoard v-else-if="record?.photo" :key="room.round" :preloading="room.phase === 'loading'" @loaded="me?.playing && act('image_loaded')" :photo="record.photo" :selected="record.my_guess" :correct="record.correct_date"
@@ -277,7 +285,7 @@ async function saveSettings() {
       </SoloGameResult>
       <RoomPersonalResult v-else-if="me?.settlement === 'settled'" :room="room" :player="me" :rank="showRank ? myRank : null" :tied="tied" />
       <div v-if="solo && inRound" class="actions"><n-button :disabled="busy" @click="act('finish')">结束本局</n-button><router-link :to="otherMode">多人对战</router-link><router-link :to="{ path: '/', query }">返回图库</router-link></div>
-      <section v-if="!solo" class="standings"><div class="standings-heading"><h2>{{ room.phase === 'finished' ? '最终排名' : room.phase === 'lobby' ? '房间成员' : '排行榜' }}</h2>
+      <section v-if="!solo" class="standings"><div class="standings-heading"><h2>{{ room.phase === 'finished' ? '最终排名' : beforeStart ? '房间成员' : '排行榜' }}</h2>
         <n-button v-if="host && room.phase === 'finished'" type="primary" :disabled="busy" @click="act('restart')"><RotateCcw :size="16" aria-hidden="true" />再来一局</n-button></div>
         <p v-if="room.phase === 'finished' && eliminationOver"><template v-if="room.settings.grid || room.streak_winner || survivors.length">获胜：<template v-for="(player, index) in ranking.filter(player => rank(player) === 1)" :key="player.id">{{ index ? '、' : '' }}<RoomPlayerName :player="player" :players="room.players" /></template></template><template v-else>无人存活</template></p>
         <div class="table-scroll"><table aria-label="房间排行榜"><thead><tr><th v-if="showRank" class="place-col" scope="col">名次</th><th class="player-col" scope="col">玩家</th><template v-if="record"><th v-if="showGuess" scope="col">本题猜测</th><th scope="col">分数</th><th scope="col">平均偏差</th><th scope="col">未答</th></template><th v-else-if="room.settings.single_life" scope="col">通过题数</th><template v-else><th v-if="room.settings.grid" scope="col">分数</th><th scope="col">正确</th><th scope="col">错误</th><th scope="col">{{ room.settings.grid ? '平均格数' : '未答' }}</th></template></tr></thead>
