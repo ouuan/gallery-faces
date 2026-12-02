@@ -19,11 +19,13 @@ const scope = computed(() => String(route.params.scope)), rules = computed(() =>
 const labels: Record<string, string> = { current: '当前榜单', filters: '当前筛选的榜单', all: '全部榜单' };
 const title = computed(() => `${history.value ? '史官测验' : '认脸游戏'} · ${labels[scope.value]}`);
 usePageTitle(() => title.value);
-const detail = ref<components['schemas']['BoardView']>(), boards = ref<Board[]>(), error = ref(''), retry = ref(0);
+const nickname = localStorage.getItem('game:nickname')?.trim();
+const detail = ref<components['schemas']['BoardView']>(), boards = ref<components['schemas']['ListedBoard'][]>(), error = ref(''), retry = ref(0);
 watch([() => route.fullPath, retry], async (_, __, cleanup) => {
   const controller = new AbortController(); cleanup(() => controller.abort());
   detail.value = undefined; boards.value = undefined; error.value = '';
-  const body = { settings: settings.value, filters: { ...filterOnlyQuery(filter.value), include_no_faces: filter.value.include_no_faces } };
+  const body = { settings: settings.value, filters: { ...filterOnlyQuery(filter.value), include_no_faces: filter.value.include_no_faces },
+    nickname: scope.value !== 'current' && nickname ? nickname : undefined };
   const options = { method: 'POST', body: JSON.stringify(body), signal: controller.signal };
   try {
     if (scope.value === 'current') detail.value = await api(`${path.value}/boards/current`, options);
@@ -39,7 +41,7 @@ function label(board: Board) {
 }
 </script>
 <template>
-  <main class="boards"><header><h1>{{ title }}</h1><router-link :to="{ path, query: rules }">返回游戏</router-link></header>
+  <main class="boards"><header><div><h1>{{ title }}</h1><p v-if="scope !== 'current' && nickname" class="nickname">当前昵称：{{ nickname }}</p></div><router-link :to="{ path, query: rules }">返回游戏</router-link></header>
     <GameFilterSummary v-if="scope === 'filters'" class="scope-filter" :filter="filter" />
     <p v-if="error" role="alert">{{ error }} <n-button @click="retry++">重试</n-button></p>
     <template v-else-if="detail"><div class="board-row"><div class="board-info"><h2>{{ label(detail.board) }}</h2><GameFilterSummary :filter="fromQuery(detail.board.filters)" /></div>
@@ -49,7 +51,10 @@ function label(board: Board) {
     <template v-else-if="boards"><p v-if="!boards.length">暂无榜单</p><div v-else><article v-for="board in boards" :key="board.id" class="board-row">
       <div class="board-info"><h2><router-link :to="{ path: path + '/boards/current', query: boardQuery(board) }">{{ label(board) }}</router-link></h2>
         <GameFilterSummary v-if="scope === 'all'" :filter="fromQuery(board.filters)" /></div>
-      <div class="board-actions"><span>{{ board.members }} 人上榜</span><router-link :to="{ path, query: boardQuery(board) }">按此规则开局</router-link></div></article></div></template>
+      <div class="board-actions">
+        <strong v-if="board.my_rank != null">我的排名 {{ board.my_rank }} / {{ board.members }}</strong>
+        <span v-else>{{ board.members }} 人上榜</span>
+        <router-link :to="{ path, query: boardQuery(board) }">按此规则开局</router-link></div></article></div></template>
     <p v-else role="status">正在读取榜单…</p>
   </main>
 </template>
@@ -60,8 +65,9 @@ header, article, .scope-filter { border-bottom: 1px solid var(--line); }
 .scope-filter { padding-bottom: 16px; }
 article { padding-block: 8px 12px; }
 .board-info { flex: 1 1 24rem; min-width: 0; display: grid; gap: 8px; }
-.board-actions { align-items: center; }
-.board-actions span { color: var(--muted); }
+.board-actions { align-items: center; font-variant-numeric: tabular-nums; }
+.board-actions span, .nickname { color: var(--muted); }
+.nickname { margin: 0 0 8px; overflow-wrap: anywhere; }
 h2 { font-size: 1.1rem; }
 a { display: inline-flex; min-height: 44px; align-items: center; }
 @media (max-width: 599px) {

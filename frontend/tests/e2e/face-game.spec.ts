@@ -49,4 +49,14 @@ for (const index of [0, 1]) test(`solo review and public one-life score at viewp
   await expect(page.getByText('本次未超过最佳成绩，已保留原纪录')).toBeVisible();
   await expect(page.getByRole('button', { name: '成绩已提交' })).toBeDisabled();
   await expect(page.getByRole('region', { name: '榜单前五' }).getByRole('row', { name: /甲/ })).toContainText('0 题');
+  await page.goto('/face-game/boards/all');
+  await expect(page.getByText('当前昵称：甲')).toBeVisible();
+  await expect(page.getByRole('article').getByText('我的排名 1 / 1')).toBeVisible();
+  await expect(page.getByRole('article')).not.toContainText('人上榜');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath('boards.png') });
+  await page.evaluate(() => localStorage.removeItem('game:nickname'));
+  await page.reload();
+  await expect(page.getByRole('article').getByText('1 人上榜')).toBeVisible();
+  await expect(page.getByRole('article')).not.toContainText('我的排名');
 });

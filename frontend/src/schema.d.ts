@@ -2136,6 +2136,13 @@ export interface components {
              */
             members: number;
         };
+        /** BoardListRequest */
+        BoardListRequest: {
+            settings?: components["schemas"]["RoomSettings-Input"];
+            filters?: components["schemas"]["GameFilters"];
+            /** Nickname */
+            nickname?: string | null;
+        };
         /** BoardRules */
         BoardRules: {
             settings?: components["schemas"]["RoomSettings-Input"];
@@ -3063,6 +3070,25 @@ export interface components {
         LibraryReference: {
             /** Face Id */
             face_id: number;
+        };
+        /** ListedBoard */
+        ListedBoard: {
+            settings: components["schemas"]["RoomSettings-Output"];
+            filters: components["schemas"]["GameFilters"];
+            /** Id */
+            id: string;
+            /**
+             * Game
+             * @enum {string}
+             */
+            game: "face-game" | "history-quiz";
+            /**
+             * Members
+             * @default 0
+             */
+            members: number;
+            /** My Rank */
+            my_rank: number | null;
         };
         /** Login */
         Login: {
@@ -6119,7 +6145,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["BoardRules"];
+                "application/json": components["schemas"]["BoardListRequest"];
             };
         };
         responses: {
@@ -6129,7 +6155,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Board"][];
+                    "application/json": components["schemas"]["ListedBoard"][];
                 };
             };
             /** @description Validation Error */

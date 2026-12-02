@@ -20,12 +20,20 @@ class BoardRules(BaseModel):
     filters: games.GameFilters = Field(default_factory=games.GameFilters)
 
 
+class BoardListRequest(BoardRules):
+    nickname: games.Nickname | None = None
+
+
 class Board(BaseModel):
     settings: games.RoomSettings
     filters: games.GameFilters
     id: str
     game: Game
     members: int = 0
+
+
+class ListedBoard(Board):
+    my_rank: int | None
 
 
 class Upload(BaseModel):
@@ -133,14 +141,25 @@ def router(parse, bounds):
         board.members = len(records)
         return BoardView(board=board, records=records)
 
-    @routes.post('/boards/list', response_model=list[Board])
-    def boards(game: Game, rules: BoardRules, scope: Literal['filters', 'all'] = 'filters'):
+    @routes.post('/boards/list', response_model=list[ListedBoard])
+    def boards(game: Game, rules: BoardListRequest, scope: Literal['filters', 'all'] = 'filters'):
         board = board_for(game, rules, parse, bounds)
         with db.connect() as conn:
-            rows = conn.execute('SELECT b.*,count(*) AS members FROM game_boards b JOIN game_records r ON b.id=r.board '
-                'WHERE b.game=? AND (? OR b.filters=?) GROUP BY b.id ORDER BY members DESC,max(r.recorded_at) DESC,b.id',
-                (game, scope == 'all', board.filters.model_dump_json()))
-            return [Board(id=row['id'], game=game, settings=json.loads(row['settings']), filters=json.loads(row['filters']), members=row['members']) for row in rows]
+            rows = conn.execute('''
+                SELECT b.*, count(*) AS members, CASE WHEN mine.nickname IS NOT NULL THEN
+                    1 + count(*) FILTER (WHERE CASE WHEN b.game='history-quiz' THEN
+                        r.deviation * mine.rounds < mine.deviation * r.rounds
+                    ELSE r.correct > mine.correct OR (r.correct = mine.correct AND r.correct > 0
+                        AND json_extract(b.settings, '$.grid') AND r.cells < mine.cells) END)
+                    END AS my_rank
+                FROM game_boards b
+                LEFT JOIN game_records mine ON mine.board=b.id AND mine.nickname=?
+                JOIN game_records r ON r.board=b.id
+                WHERE b.game=? AND (? OR b.filters=?) GROUP BY b.id
+                ORDER BY members DESC, max(r.recorded_at) DESC, b.id
+            ''', (rules.nickname, game, scope == 'all', board.filters.model_dump_json()))
+            return [ListedBoard(id=row['id'], game=game, settings=json.loads(row['settings']), filters=json.loads(row['filters']),
+                                members=row['members'], my_rank=row['my_rank']) for row in rows]
 
     @routes.post('/matches/{match_id}/score', response_model=UploadResult)
     def upload(game: Game, match_id: str, body: Upload, request: Request, x_room_token: Annotated[str, Header()]):

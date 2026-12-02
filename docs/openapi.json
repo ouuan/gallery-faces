@@ -2815,7 +2815,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/BoardRules"
+                "$ref": "#/components/schemas/BoardListRequest"
               }
             }
           }
@@ -2828,7 +2828,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/Board"
+                    "$ref": "#/components/schemas/ListedBoard"
                   },
                   "title": "Response Boards Api V1  Game  Boards List Post"
                 }
@@ -6952,6 +6952,31 @@
         ],
         "title": "Board"
       },
+      "BoardListRequest": {
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/RoomSettings-Input"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/GameFilters"
+          },
+          "nickname": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 24,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nickname"
+          }
+        },
+        "type": "object",
+        "title": "BoardListRequest"
+      },
       "BoardRules": {
         "properties": {
           "settings": {
@@ -9574,6 +9599,53 @@
           "face_id"
         ],
         "title": "LibraryReference"
+      },
+      "ListedBoard": {
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/RoomSettings-Output"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/GameFilters"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "game": {
+            "type": "string",
+            "enum": [
+              "face-game",
+              "history-quiz"
+            ],
+            "title": "Game"
+          },
+          "members": {
+            "type": "integer",
+            "title": "Members",
+            "default": 0
+          },
+          "my_rank": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "My Rank"
+          }
+        },
+        "type": "object",
+        "required": [
+          "settings",
+          "filters",
+          "id",
+          "game",
+          "my_rank"
+        ],
+        "title": "ListedBoard"
       },
       "Login": {
         "properties": {

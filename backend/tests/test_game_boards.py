@@ -114,8 +114,24 @@ def test_board_scopes_population_and_unrounded_history_ties(client):
     records = client.post(base + 'current', json={}).json()['records']
     assert {item['nickname']: item['rank'] for item in records} == {'甲': 1, '乙': 1, '丙': 3}
     assert [board['members'] for board in client.post(base + 'list?scope=all', json={}).json()] == [3, 1]
+    for name, expected in [('甲', [1, 1]), ('乙', [1, None]), ('丙', [3, None]), (None, [None, None])]:
+        boards = client.post(base + 'list?scope=all', json={'nickname': name}).json()
+        assert [board['my_rank'] for board in boards] == expected
     assert [board['id'] for board in client.post(base + 'list', json={}).json()] == [first.id]
     assert client.post('/api/v1/face-game/boards/list?scope=all', json={}).json() == []
+
+
+def test_list_ranks_match_face_boards_with_and_without_grid(client):
+    with db.connect(True) as conn:
+        for grid in (False, True):
+            rules = game_boards.BoardRules(settings={'grid': grid})
+            board = game_boards.board_for('face-game', rules, main.parse_people_publishers, main.date_bounds)
+            game_boards.store_board(conn, board)
+            for name, correct, cells in [('甲', 3, 12), ('乙', 3, 12), ('丙', 3, 13), ('丁', 0, 2), ('戊', 0, 1)]:
+                conn.execute('INSERT INTO game_records VALUES(?,?,?,?,0,5,?)', (board.id, name, correct, cells, '2026-11-28T00:00:00Z'))
+    for name, direct, grid in [('乙', 1, 1), ('丙', 1, 3), ('丁', 4, 4), ('戊', 4, 4)]:
+        boards = client.post('/api/v1/face-game/boards/list', json={'nickname': name}).json()
+        assert {item['settings']['grid']: item['my_rank'] for item in boards} == {False: direct, True: grid}
 
 
 def test_board_lists_sort_equal_populations_by_latest_record(client):
@@ -159,4 +175,4 @@ def test_migrate_equivalent_boards_preserves_best_complete_record(client, game):
     current = client.post(base + 'current', json=legacy).json()
     assert {item['nickname']: item['rank'] for item in current['records']} == {'甲': 1, '乙': 1, '丙': 3, '丁': 3}
     assert current['board']['id'] == board.id and current['board']['members'] == 4
-    assert client.post(base + 'list', json=legacy).json() == [current['board']]
+    assert client.post(base + 'list', json=legacy).json() == [current['board'] | {'my_rank': None}]

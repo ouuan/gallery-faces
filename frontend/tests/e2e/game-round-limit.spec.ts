@@ -62,7 +62,7 @@ for (const game of ['face-game', 'history-quiz']) test(`${game} solo stops at th
   if (game === 'face-game') await expect(page.getByRole('radio', { name: '直接显示' })).toBeChecked();
   for (const name of ['当前筛选的榜单', '全部榜单']) {
     await page.getByRole('link', { name, exact: true }).click();
-    await expect(page.getByText('1 人上榜')).toBeVisible();
+    await expect(page.getByRole('article').getByText('我的排名 1 / 1', { exact: true })).toBeVisible();
     await page.getByRole('link', { name: '按此规则开局' }).click();
   }
   await page.getByRole('link', { name: '当前榜单', exact: true }).click();
