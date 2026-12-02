@@ -12,6 +12,7 @@ test('keeps the selected filters and score across mobile navigation', async ({ g
   await page.getByRole('button', { name: '图库菜单：Gallery Faces' }).click();
   await page.getByRole('link', { name: '史官测验' }).click();
   await expect(page).toHaveURL(/history-quiz\?people=1-2/);
+  await expect(page.getByRole('switch', { name: '仅截取人脸' })).not.toBeChecked();
   const slider = page.getByRole('slider', { name: '猜测日期' });
   await expect(slider).toHaveCount(0);
   const filterToggle = page.getByRole('button', { name: /筛选照片/ });
@@ -108,13 +109,19 @@ test('history room splits a point between three closest guesses and preserves th
       await host.getByRole('button', { name: '修改设置' }).click();
       await host.getByRole('button', { name: /筛选照片/ }).click();
       await host.getByRole('button', { name: '清空' }).click();
+      await host.getByRole('switch', { name: '仅截取人脸' }).click();
       await host.getByRole('button', { name: '保存设置' }).click();
       await expect(summary).toContainText('未设置筛选');
+      await expect(guest.getByRole('region', { name: '对战规则' })).toContainText('仅截取人脸');
       await host.getByRole('button', { name: '开始对战' }).click();
       await host.getByRole('button', { name: '直接开始' }).click();
     }
   }
   await expect(late.getByRole('button', { name: '提交日期' })).toBeEnabled();
+  for (const player of [host, guest, late]) {
+    await expect(player.getByRole('img', { name: '题目照片' })).toBeVisible();
+    await expect(player.locator('.photo-frame.cropped')).toHaveCSS('aspect-ratio', '40 / 30');
+  }
   await expect(host.getByRole('slider')).toBeDisabled();
   await expect(host.getByRole('table').getByRole('cell', { name: '—', exact: true })).toHaveCount(3);
   await host.getByRole('button', { name: '提交日期' }).click();
@@ -122,6 +129,7 @@ test('history room splits a point between three closest guesses and preserves th
   await guest.getByRole('button', { name: '提交日期' }).click();
   await late.getByRole('button', { name: '提交日期' }).click();
   await expect(host.getByRole('table').getByRole('columnheader', { name: '本题猜测' })).toBeVisible();
+  await expect(host.locator('.photo-frame.cropped')).toHaveCount(0);
   await guest.getByRole('region', { name: '图片来源' }).getByRole('link', { name: 'X · alice' }).click();
   const post = guest.getByRole('dialog', { name: '帖子详情' });
   await expect(post.getByText('hello', { exact: false })).toBeVisible();

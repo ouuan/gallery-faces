@@ -3,7 +3,7 @@ import { computed, ref, watch, watchEffect } from 'vue';
 import { Check, Flag, Grid2X2, X, ZoomIn } from '@lucide/vue';
 import { NButton } from 'naive-ui';
 import { facePosition } from './api';
-import { cropBox, faceZoom, gridViewport } from './face-game';
+import { cropBox, croppedImageStyle, faceZoom, gridViewport } from './face-game';
 import { visibleCells } from './face-grid';
 import LoadingOverlay from './LoadingOverlay.vue';
 import RoomPlayerName from './RoomPlayerName.vue';
@@ -83,8 +83,7 @@ const imageStyle = computed(() => {
   if (!props.photo) return;
   const { width, height } = props.photo;
   if (crop.value || grid.value) {
-    const [left, top, cropWidth, cropHeight] = bounds.value;
-    return { width: width / cropWidth * 100 + '%', height: height / cropHeight * 100 + '%', left: -left / cropWidth * 100 + '%', top: -top / cropHeight * 100 + '%' };
+    return croppedImageStyle(bounds.value, width, height);
   }
   if (!zoomed.value) return;
   const { scale, left, top } = faceZoom(props.photo.box, width, height);

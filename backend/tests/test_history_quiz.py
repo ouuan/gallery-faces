@@ -5,11 +5,28 @@ import pytest
 from fastapi import HTTPException
 
 from app import db, game_rooms, main, photo_draw
+from test_face_game import add_face, seed
 from test_photo_draw import photo
 from test_workflows import client
 
 
 ROOMS = '/api/v1/history-quiz/rooms'
+
+
+def test_cropped_question_uses_matching_visible_faces_and_dates(client):
+    with db.connect(True) as conn:
+        target = seed(conn)
+        add_face(conn, target, 2)
+        ignored = add_face(conn, target, 2)
+        conn.execute("UPDATE faces SET ignored=1,box='[8,8,8,8]' WHERE id=?", (ignored,))
+        photo(conn, faces=False, date='2020-01-01T12:00:00Z')
+    for people in ('', '2'):
+        question = main.draw_history_room_question(game_rooms.GameFilters(people=people, include_no_faces=True),
+                                                   None, game_rooms.RoomSettings(cropped=True))
+        assert question['image_id'] == target and question['first_date'] == question['last_date']
+        assert question['box'] != [8, 8, 8, 8]
+        if people:
+            assert question['box'] == [1, 2, 3, 4]
 
 
 def test_personal_date_result_survives_later_questions_and_upload(client, monkeypatch):
@@ -89,7 +106,7 @@ def test_early_upload_counts_half_the_date_span_per_unsettled_question(client, m
 def test_quiz_only_filters_first_public_source(client, monkeypatch):
     def draw(last_group=None, **filters):
         previous = {'group_id': last_group} if last_group is not None else None
-        return main.draw_history_room_question(game_rooms.GameFilters(**filters), previous)
+        return main.draw_history_room_question(game_rooms.GameFilters(**filters), previous, game_rooms.RoomSettings())
 
     def assert_empty(**filters):
         with pytest.raises(HTTPException) as error:

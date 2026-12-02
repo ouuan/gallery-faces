@@ -74,12 +74,14 @@ def canonical_board(game, source, filters):
     face = game == 'face-game'
     people_count = filters.people.count(',') + 1 if filters.people else 0
     filters = filters.model_copy(update=dict(match=canonical_people_match(people_count, filters.match),
-        include_no_faces=not face and not people_count and filters.include_no_faces))
+        include_no_faces=not face and not source.history_cropped and not people_count and filters.include_no_faces))
     life = face and source.single_life
     grid = face and source.grid
     rules_key = dict(round_limit=0 if life else source.round_limit, answer_seconds=source.answer_seconds)
     if face:
         rules_key.update(single_life=life, cropped=source.cropped, grid=grid)
+    elif source.history_cropped:
+        rules_key['cropped'] = True
     if grid:
         rules_key.update(grid_size=source.grid_size, grid_seconds=source.grid_seconds)
         if source.grid_cells != source.grid_size ** 2:

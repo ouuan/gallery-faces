@@ -9132,6 +9132,20 @@
             "type": "string",
             "title": "Image Url"
           },
+          "box": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Box"
+          },
           "width": {
             "type": "integer",
             "title": "Width"

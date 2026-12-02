@@ -8,13 +8,13 @@ import { rangeError } from './date-range';
 import { useLibrary } from './store';
 
 const filter = defineModel<Filter>({ required: true });
-defineProps<{ face?: boolean }>();
+const props = defineProps<{ face?: boolean }>();
 const library = useLibrary(), message = useMessage();
 const expanded = ref(matchMedia('(min-width: 760px)').matches || !!rangeError(filter.value.start, filter.value.end));
 const summary = computed(() => {
   const { people, publishers, start, end, include_no_faces } = filter.value;
   return rangeError(start, end) || [people.length && `${people.length} 位人物`, publishers.length && `${publishers.length} 个发布者`,
-    (start || end) && '已限日期', include_no_faces && '含无人脸图片'].filter(Boolean).join(' · ') || '未设置筛选';
+    (start || end) && '已限日期', !props.face && include_no_faces && '含无人脸图片'].filter(Boolean).join(' · ') || '未设置筛选';
 });
 onMounted(() => library.load().catch(cause => message.error(cause.message)));
 </script>

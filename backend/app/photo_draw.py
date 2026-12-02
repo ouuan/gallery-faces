@@ -81,7 +81,9 @@ def game_question(filters, last_group, last_face, pin):
     raise HTTPException(404, '当前筛选下没有可出题的人脸')
 
 
-def history_question(filters, last, pin):
+def history_question(filters, last, pin, cropped):
+    if cropped:
+        filters = (*filters[:-1], False)
     matches, args = gallery_matches(*filters, first_source=True)
     for group, representative in draw(filters, last, first_source=True):
         try:
@@ -94,10 +96,21 @@ def history_question(filters, last, pin):
             db.execute('BEGIN')
             if candidates(db, filters, group_id=group, first_source=True) != [(group, representative)]:
                 continue
+            box = None
+            if cropped:
+                sql = 'SELECT box FROM faces WHERE image_id=? AND ignored=0'
+                params = [representative]
+                if filters[0]:
+                    sql += ' AND person_id IN (SELECT value FROM json_each(?))'
+                    params.append(json.dumps(filters[0]))
+                face = db.execute(sql + ' ORDER BY random() LIMIT 1', params).fetchone()
+                if not face:
+                    continue
+                box = json.loads(face['box'])
             stamp = db.execute('SELECT stamp FROM public_groups WHERE group_id=?', (group,)).fetchone()[0]
             bounds = db.execute(f'SELECT MIN(stamp), MAX(stamp) FROM ({matches})', args).fetchone()
             earliest, latest, answer = (datetime.fromisoformat(value).astimezone().date() for value in (*bounds, stamp))
-            return group, asset, earliest, latest, answer
+            return group, asset, earliest, latest, answer, box
     raise HTTPException(404, '当前筛选下没有可用于史官测验的照片')
 
 

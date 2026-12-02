@@ -7,7 +7,7 @@ defineProps<{ settings: Settings; history?: boolean; solo?: boolean }>();
   <section aria-label="对战规则" class="room-rules">
     <h3>对战规则</h3>
     <p>{{ settings.single_life ? '一命模式' : settings.round_limit ? `固定局数 · 共 ${settings.round_limit} 题` : '无尽模式' }}</p>
-    <p v-if="history">史官测验 · 每题 {{ settings.answer_seconds }} 秒</p>
+    <p v-if="history">史官测验 · {{ settings.cropped ? '仅截取人脸' : '全图' }} · 每题 {{ settings.answer_seconds }} 秒</p>
     <p v-else-if="settings.grid">{{ settings.cropped ? '仅截取人脸' : '人脸及周围' }} · 逐格显示 · {{ settings.grid_size }}×{{ settings.grid_size }} · 每格 {{ settings.grid_seconds }} 秒 · 显示 {{ settings.grid_cells }} 格后还有 {{ settings.answer_seconds }} 秒作答</p>
     <p v-else>{{ settings.cropped ? '仅截取人脸' : '全图' }} · 直接显示 · 每题 {{ settings.answer_seconds }} 秒</p>
     <p>参赛者加载照片后开始，最多等 5 秒</p>

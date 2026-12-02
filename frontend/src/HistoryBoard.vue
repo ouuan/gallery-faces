@@ -4,6 +4,7 @@ import { NButton, NDatePicker } from 'naive-ui';
 import { ChevronLeft, ChevronRight } from '@lucide/vue';
 import { dayLabel, dayNumber, difference, middleDay, type HistoryPhoto } from './history-quiz';
 import LoadingOverlay from './LoadingOverlay.vue';
+import { cropBox, croppedImageStyle } from './face-game';
 
 const props = defineProps<{ photo: HistoryPhoto | null; selected?: string | null; correct?: string | null; locked?: boolean; unanswered?: boolean; preloading?: boolean }>();
 const emit = defineEmits<{ choose: [date: string]; change: [date: string]; loaded: [] }>();
@@ -12,6 +13,7 @@ const draft = ref(midpoint.value);
 const day = computed(() => props.selected ? dayNumber(props.selected) : props.unanswered ? midpoint.value : draft.value);
 const first = computed(() => props.photo ? dayNumber(props.photo.first_date) : 0), last = computed(() => props.photo ? dayNumber(props.photo.last_date) : 0);
 const loaded = ref(false), failed = ref(false);
+const crop = computed(() => props.photo?.box && !props.correct ? cropBox(props.photo.box, props.photo.width, props.photo.height) : null);
 const disabled = computed(() => props.locked || !!props.correct || !props.photo);
 const firstLocal = computed(() => Date.parse(`${props.photo?.first_date}T00:00:00`));
 const lastLocal = computed(() => Date.parse(`${props.photo?.last_date}T23:59:59.999`));
@@ -28,7 +30,11 @@ function select(value: number) {
   <div class="history-board">
     <div class="picture">
       <div v-if="failed" role="alert">照片加载失败 <n-button @click="failed = false">重试加载照片</n-button></div>
-      <img v-else-if="photo" :style="{ visibility: preloading ? 'hidden' : undefined }" :src="photo.image_url" :width="photo.width" :height="photo.height" alt="题目照片" @load="loaded = true; emit('loaded')" @error="loaded = false; failed = true" />
+      <div v-else-if="photo" class="photo-frame" :class="{ cropped: crop }" :style="{ visibility: preloading ? 'hidden' : undefined,
+        ...(crop && { aspectRatio: `${crop[2]} / ${crop[3]}`, width: `min(100%, ${100 * crop[2] / crop[3]}cqh)` }) }">
+        <img :src="photo.image_url" :width="photo.width" :height="photo.height" :style="crop ? croppedImageStyle(crop, photo.width, photo.height) : undefined"
+          alt="题目照片" @load="loaded = true; emit('loaded')" @error="loaded = false; failed = true" />
+      </div>
       <LoadingOverlay :show="(!loaded || !!preloading) && !failed" center :label="photo ? '正在加载照片…' : '正在出题…'" />
     </div>
     <section class="controls">
@@ -51,7 +57,10 @@ function select(value: number) {
 
 <style scoped>
 .history-board { display: grid; grid-template-columns: minmax(0, 2fr) minmax(270px, 1fr); align-items: start; gap: 28px; }
-.picture { position: sticky; top: calc(var(--site-header-height) + 12px); display: grid; place-items: center; height: 64svh; }
+.picture { position: sticky; top: calc(var(--site-header-height) + 12px); display: grid; grid-template: 100% / 100%; place-items: center; container-type: size; height: 64svh; }
+.photo-frame { width: 100%; height: 100%; }
+.photo-frame.cropped { position: relative; height: auto; overflow: hidden; }
+.cropped img { position: absolute; max-width: none; }
 .picture img { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
 .controls { min-width: 0; }
 .date-step, .bounds { display: flex; align-items: center; justify-content: space-between; font-variant-numeric: tabular-nums; }

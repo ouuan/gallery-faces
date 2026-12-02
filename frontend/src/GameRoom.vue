@@ -206,7 +206,7 @@ async function saveSettings() {
       <label>昵称<n-input v-model:value="nickname" :maxlength="24" :placeholder="solo ? '选填' : '你的昵称'" :input-props="{ 'aria-label': '昵称', autocomplete: 'nickname' }" /></label>
       <label v-if="joining && !code">房间码<n-input v-model:value="joinCode" :maxlength="6" placeholder="6 位房间码" :input-props="{ 'aria-label': '房间码', autocapitalize: 'characters' }" /></label>
       <GameRoomSettings v-if="!isJoin" v-model="settings" :history="history" :solo="solo" />
-      </div><GameFilterEditor v-if="!isJoin" v-model="filters" :face="!history" />
+      </div><GameFilterEditor v-if="!isJoin" v-model="filters" :face="!history || settings.cropped" />
       <div v-else-if="preview" class="setup-fields">
         <strong>{{ phaseName[preview.phase] }} · {{ preview.members }}/12 人</strong>
         <GameRoomRules :settings="preview.settings" :history="history" />
@@ -229,7 +229,7 @@ async function saveSettings() {
       </div>
       <section v-if="room.phase === 'lobby'" class="entry" :class="{ 'setup-entry': editing }">
         <h2 ref="phaseHeading" tabindex="-1">等待开局 · {{ online }}/12 人</h2>
-        <template v-if="editing"><div class="setup-columns"><GameRoomSettings v-model="draftSettings" :history="history" /><GameFilterEditor v-model="draftFilters" :face="!history" /></div><div class="actions"><n-button type="primary" :disabled="busy || !!rangeError(draftFilters.start, draftFilters.end)" @click="saveSettings">保存设置</n-button><n-button quaternary @click="editing = false">取消</n-button></div></template>
+        <template v-if="editing"><div class="setup-columns"><GameRoomSettings v-model="draftSettings" :history="history" /><GameFilterEditor v-model="draftFilters" :face="!history || draftSettings.cropped" /></div><div class="actions"><n-button type="primary" :disabled="busy || !!rangeError(draftFilters.start, draftFilters.end)" @click="saveSettings">保存设置</n-button><n-button quaternary @click="editing = false">取消</n-button></div></template>
         <template v-else><GameRoomRules :settings="room.settings" :history="history" />
           <div v-if="host" class="actions"><n-button type="primary" :disabled="busy || online < 2" @click="act('start')">开始对战</n-button><n-button :disabled="busy" @click="editSettings">修改设置</n-button></div>
           <p v-else>等待房主开始对战</p></template>

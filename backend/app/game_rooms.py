@@ -35,6 +35,10 @@ class RoomSettings(BaseModel):
     grid_cells: int = Field(default_factory=lambda data: data['grid_size'] ** 2, ge=1, le=256)
     grid_seconds: float = Field(default=0.2, ge=0.1, le=60)
 
+    @property
+    def history_cropped(self):
+        return 'cropped' in self.model_fields_set and self.cropped
+
     @field_validator('grid_cells')
     @classmethod
     def validate_grid_cells(cls, value: int, info: ValidationInfo) -> int:
@@ -139,6 +143,7 @@ class RevealedPhoto(BaseModel):
 
 class HistoryPhoto(BaseModel):
     image_url: str
+    box: list[float] | None = None
     width: int
     height: int
     first_date: date
@@ -468,7 +473,7 @@ class Room:
             self.enter('waiting')
             return
         try:
-            question = await run_in_threadpool(self.draw, self.filters, self.question)
+            question = await run_in_threadpool(self.draw, self.filters, self.question, self.settings)
         except HTTPException as error:
             self.message = str(error.detail)
             self.enter('waiting')
@@ -837,7 +842,10 @@ class HistoryRoom(Room):
 
     def __init__(self, code, setup, draw, validate):
         super().__init__(code, setup, draw, validate)
-        self.settings.grid = self.settings.cropped = self.settings.single_life = False
+        self.settings.cropped = self.settings.history_cropped
+        self.settings.grid = self.settings.single_life = False
+        if self.settings.cropped:
+            self.filters.include_no_faces = False
 
     def reset_match(self):
         super().reset_match()
@@ -863,8 +871,11 @@ class HistoryRoom(Room):
     async def act(self, player, body, save):
         check(body.action not in ('draft', 'cancel', 'submit', 'vote'), '史官测验不支持纠错投票')
         if body.action == 'settings' and body.settings:
-            body.settings.grid = body.settings.cropped = body.settings.single_life = False
+            body.settings.cropped = body.settings.history_cropped
+            body.settings.grid = body.settings.single_life = False
         await super().act(player, body, save)
+        if body.action == 'settings' and self.settings.cropped:
+            self.filters.include_no_faces = False
 
     def score(self):
         first, last, correct = (self.question[key] for key in ('first_date', 'last_date', 'correct_date'))

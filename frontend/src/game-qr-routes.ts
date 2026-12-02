@@ -59,8 +59,9 @@ function expand(payload: string) {
   if (!path) throw new Error('Unknown game QR destination');
   const rounds = integer(1000);
   const query: Record<string, string> = { n: rounds === 1000 ? 'life' : String(rounds), t: String(integer(300)) };
+  if (target < 3 || flags & 8) query.crop = flags & 8 ? '1' : '0';
   if (target < 3) {
-    query.crop = flags & 8 ? '1' : '0'; query.grid = 'off';
+    query.grid = 'off';
     if (flags & 16) {
       const size = integer(16), cells = integer(size ** 2);
       query.grid = `${size}x${text()}`; query.cells = String(cells);

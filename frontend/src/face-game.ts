@@ -24,3 +24,8 @@ export function cropBox(box: number[], width: number, height: number) {
   return [left, top, Math.max(1, Math.min(width, box[0]! + box[2]!) - left),
     Math.max(1, Math.min(height, box[1]! + box[3]!) - top)] as const;
 }
+
+export function croppedImageStyle([left, top, cropWidth, cropHeight]: readonly number[], width: number, height: number) {
+  return { width: width / cropWidth * 100 + '%', height: height / cropHeight * 100 + '%',
+    left: -left / cropWidth * 100 + '%', top: -top / cropHeight * 100 + '%' };
+}

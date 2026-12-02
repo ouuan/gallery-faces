@@ -2869,6 +2869,8 @@ export interface components {
         HistoryPhoto: {
             /** Image Url */
             image_url: string;
+            /** Box */
+            box?: number[] | null;
             /** Width */
             width: number;
             /** Height */

@@ -1218,14 +1218,14 @@ def draw_game_question(reads, scope, last_group, last_face):
                 image_url=variant_url(row, variant), face=face, choices=choices)
 
 
-def draw_history_question(reads, scope, last_group):
+def draw_history_question(reads, scope, last_group, cropped):
     def pin(identifier):
         reads.close()
         return pin_public(reads, public_row(identifier), 'image')
 
-    group, (variant, _, row), first, last, answer = photo_draw.history_question(scope, last_group, pin)
+    group, (variant, _, row), first, last, answer, box = photo_draw.history_question(scope, last_group, pin, cropped)
     return dict(group_id=group, image_id=row['id'], width=row['width'], height=row['height'],
-                image_url=variant_url(row, variant), first_date=first, last_date=last, correct_date=answer)
+                image_url=variant_url(row, variant), first_date=first, last_date=last, correct_date=answer, box=box)
 
 
 class GalleryDetail(GalleryPhoto):
@@ -1590,7 +1590,7 @@ def feedback_create(image_id: int, body: FeedbackInput, request: Request):
         return dict(db.execute("SELECT * FROM feedback WHERE id=?", (feedback_id,)).fetchone())
 
 
-def draw_room_question(filters, previous):
+def draw_room_question(filters, previous, settings):
     with MediaRead() as reads:
         question = draw_game_question(reads, game_scope(filters), previous and previous['group_id'],
                                       previous and previous['face']['id'])
@@ -1612,9 +1612,9 @@ app.include_router(game_admin.router(admin))
 app.include_router(announcements.router(admin))
 
 
-def draw_history_room_question(filters, previous):
+def draw_history_room_question(filters, previous, settings):
     with MediaRead() as reads:
-        return draw_history_question(reads, game_scope(filters), previous and previous['group_id'])
+        return draw_history_question(reads, game_scope(filters), previous and previous['group_id'], settings.history_cropped)
 
 
 app.include_router(game_rooms.router(draw_history_room_question, game_scope, room_type=game_rooms.HistoryRoom))
