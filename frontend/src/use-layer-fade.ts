@@ -1,7 +1,7 @@
 import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue';
 import type { Layer } from './relationship-layout';
 
-export function useLayerFade(layer: Ref<Layer>) {
+export function useLayerFade(layer: Ref<Layer>, focus: Ref<number | null>) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const reducedMotion = shallowRef(reduced.matches);
   const combined = shallowRef<Layer>();
@@ -14,8 +14,8 @@ export function useLayerFade(layer: Ref<Layer>) {
     opacity.value = new Map();
   }
 
-  watch(layer, (next, previous) => {
-    if (!previous.positions.length || !next.positions.length || reduced.matches) { finish(); return; }
+  watch([layer, focus], ([next, nextFocus], [previous, previousFocus]) => {
+    if (nextFocus !== previousFocus || !previous.positions.length || !next.positions.length || reduced.matches) { finish(); return; }
     const before = combined.value ?? previous;
     const targets = new Set(next.positions.map(node => node.id));
     const existing = new Set(before.positions.map(node => node.id));

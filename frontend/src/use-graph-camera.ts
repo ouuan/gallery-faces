@@ -18,10 +18,10 @@ export function useGraphCamera(viewport: Ref<HTMLElement | undefined>) {
   }
   onScopeDispose(cancelPending);
 
-  function reset() {
+  function reset(scale = 1, originOffset: Point = { x: 0, y: 0 }) {
     cancelPending();
     pointers.clear(); dragging.value = false; origin = undefined; suppressClick = false;
-    zoom.value = 1; offset.value = { x: 0, y: 0 };
+    zoom.value = scale; offset.value = originOffset;
   }
   function local(event: MouseEvent): Point {
     const bounds = viewport.value!.getBoundingClientRect();

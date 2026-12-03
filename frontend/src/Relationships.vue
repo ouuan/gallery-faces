@@ -63,6 +63,7 @@ function sharedGroup(first: number, second: number) {
 const highlighted = ref<number | null>(null);
 const edgeGroups = computed(() => new Map(ranked.value.map(edge => [edge, sharedGroup(edge.first, edge.second)])));
 const prepared = shallowRef<Layer[]>([]), complete = shallowRef<Layer>();
+const layoutFocus = ref<number | null>(null);
 const labelWidths = computed(() => {
   const context = document.createElement('canvas').getContext('2d');
   const widths = new Map<number, number>();
@@ -72,17 +73,27 @@ const labelWidths = computed(() => {
   }
   return widths;
 });
-watch([data, width, height, focus, labelWidths], ([graph, width, height, focus, labelWidths], _, cleanup) => {
-  prepared.value = []; complete.value = undefined; highlighted.value = null;
+watch([data, width, height, layoutFocus, labelWidths], ([graph, width, height, target, labelWidths], _, cleanup) => {
+  if (target === focus.value) { prepared.value = []; complete.value = undefined; }
+  highlighted.value = null;
   if (!width || !height || !graph.nodes.length) return;
+  const layers: Layer[] = [];
   const worker = new Worker(new URL('./relationship-layers.worker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = ({ data: { index, layer, done } }: MessageEvent<{ index: number; layer: Layer; done: boolean }>) => {
-    const updated = [...prepared.value];
-    updated[index] = layer;
-    prepared.value = updated;
-    if (done) complete.value = layer;
+    layers[index] = layer;
+    if (target === null && focus.value !== null) {
+      const anchor = layer.positions.find(node => node.id === focus.value);
+      if (!anchor && !done) return;
+      focus.value = null;
+      if (anchor) {
+        const scale = DETAIL_SCALES[index];
+        camera.reset(scale, { x: width / 2 - anchor.x * scale, y: height / 2 - anchor.y * scale });
+      } else camera.reset();
+    }
+    prepared.value = [...layers];
+    complete.value = done ? layer : undefined;
   };
-  worker.postMessage({ graph, width, height, focus, labelWidths, scales: DETAIL_SCALES });
+  worker.postMessage({ graph, width, height, focus: target, labelWidths, scales: DETAIL_SCALES });
   cleanup(() => worker.terminate());
 }, { immediate: true });
 const drawing = computed(() => {
@@ -90,7 +101,7 @@ const drawing = computed(() => {
   return prepared.value[Math.min(next < 0 ? DETAIL_SCALES.length - 1 : next - 1, prepared.value.length - 1)] ?? { width: width.value, height: height.value, positions: [] };
 });
 const localView = computed(() => viewportRelations(drawing.value, ranked.value, width.value, height.value, zoom.value, offset.value, focus.value));
-const { combined, opacity, reducedMotion, active: fading } = useLayerFade(drawing);
+const { combined, opacity, reducedMotion, active: fading } = useLayerFade(drawing, focus);
 const paintView = computed(() => combined.value && combined.value !== drawing.value
   ? viewportRelations(combined.value, ranked.value, width.value, height.value, zoom.value, offset.value, focus.value) : localView.value);
 const useCanvas = computed(() => moving.value || fading.value);
@@ -145,8 +156,16 @@ const photos = (ids: number[], exact = false) => relationshipPhotos(filter.value
 function apply(value: Filter) { void router.push({ path: '/relationships', query: filterOnlyQuery(value) }); }
 function closeDrawer() { if (drawer.value) { drawer.value = false; apply(draft.value); } }
 function selectPerson(id: number | null) {
+  if (layoutFocus.value !== focus.value) { prepared.value = []; complete.value = undefined; }
+  layoutFocus.value = id;
   closeRanking(); focus.value = id; selected.value = null; rankLimit.value = 20; camera.reset();
 }
+function pickPerson(id: number | null) {
+  if (id !== null || focus.value === null) { selectPerson(id); return; }
+  closeRanking(); selected.value = null; rankLimit.value = 20;
+  layoutFocus.value = null;
+}
+function activateNode(id: number) { pickPerson(id === focus.value ? null : id); }
 async function selectEdge(edge: Edge) {
   selected.value = edge;
   await nextTick(); detail.value?.focus({ preventScroll: true }); detail.value?.scrollIntoView({ block: 'nearest' });
@@ -178,8 +197,8 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
       <header class="heading"><div class="heading-title"><h1>人物关系图</h1><p class="muted" v-if="!loading && !error">{{ number(data.nodes.length) }} 位人物 · {{ number(data.edges.length) }} 对同框关系</p></div>
         <div class="heading-actions"><n-button v-if="data.nodes.length" aria-label="恢复初始总览" title="恢复初始总览" @click="selectPerson(null)"><template #icon><House /></template></n-button>
           <n-button @click="draft = filter; drawer = true"><template #icon><SlidersHorizontal /></template>{{ hasFilters(filter) ? '已筛选' : '筛选' }}</n-button></div>
-        <div v-if="data.nodes.length" class="person-picker"><PersonSelect v-if="useGroups" :model-value="focus" :grouped-options="groupedOptions" accessible-label="搜索人物" placeholder="搜索人物" @update:model-value="selectPerson" />
-          <n-select v-else filterable clearable virtual-scroll placeholder="搜索人物" aria-label="搜索人物" :value="focus" :options="options" @update:value="selectPerson" /></div>
+        <div v-if="data.nodes.length" class="person-picker"><PersonSelect v-if="useGroups" :model-value="focus" :grouped-options="groupedOptions" accessible-label="搜索人物" placeholder="搜索人物" @update:model-value="pickPerson" />
+          <n-select v-else filterable clearable virtual-scroll placeholder="搜索人物" aria-label="搜索人物" :value="focus" :options="options" @update:value="pickPerson" /></div>
       </header>
       <section class="loading-region" :aria-busy="loading">
         <LoadingOverlay v-if="loading" show center label="正在计算人物关系" />
@@ -200,7 +219,7 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
                 </g>
                 </g></g>
                 <g>
-                <g v-for="node in paintView.visible.values()" :key="node.id" class="node" role="button" :tabindex="localView.visible.has(node.id) ? 0 : -1" :aria-hidden="!localView.visible.has(node.id) || undefined" :style="{ pointerEvents: localView.visible.has(node.id) ? undefined : 'none' }" :opacity="(opacity.get(node.id) ?? 1) * (reducedMotion ? 1 : paintView.boundaryOpacity.get(node.id) ?? 1)" :aria-label="`${node.name}，入镜 ${node.photos} 张`" :transform="`translate(${node.x * zoom + offset.x} ${node.y * zoom + offset.y})`" @pointerenter="!moving && (highlighted = node.id)" @pointerleave="highlighted = null" @focus="highlighted = node.id" @blur="highlighted = null" @click="selectPerson(node.id)" @keydown.enter.prevent="selectPerson(node.id)" @keydown.space.prevent="selectPerson(node.id)">
+                <g v-for="node in paintView.visible.values()" :key="node.id" class="node" role="button" :tabindex="localView.visible.has(node.id) ? 0 : -1" :aria-hidden="!localView.visible.has(node.id) || undefined" :style="{ pointerEvents: localView.visible.has(node.id) ? undefined : 'none' }" :opacity="(opacity.get(node.id) ?? 1) * (reducedMotion ? 1 : paintView.boundaryOpacity.get(node.id) ?? 1)" :aria-label="`${node.name}，入镜 ${node.photos} 张`" :transform="`translate(${node.x * zoom + offset.x} ${node.y * zoom + offset.y})`" @pointerenter="!moving && (highlighted = node.id)" @pointerleave="highlighted = null" @focus="highlighted = node.id" @blur="highlighted = null" @click="activateNode(node.id)" @keydown.enter.prevent="activateNode(node.id)" @keydown.space.prevent="activateNode(node.id)">
                   <title>{{ node.name }} · {{ memberships.get(node.id)?.primary?.name ?? '未分组' }} · {{ number(node.photos) }} 张</title><circle r="22" fill="transparent" />
                   <circle v-if="node.id === focus" :r="node.radius + 4" fill="none" :stroke="color(memberships.get(node.id)?.primary?.id)" />
                   <circle :r="node.radius" :fill="color(memberships.get(node.id)?.primary?.id)" stroke="var(--panel)" stroke-width="2" />
