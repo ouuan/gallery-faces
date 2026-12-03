@@ -59,6 +59,7 @@ function update(keys: (string | number)[] | null) {
     :show-path="false"
     :virtual-scroll="false"
     expand-trigger="click"
+    placement="bottom"
     :options="options"
     :value="value"
     :max-tag-count="2"

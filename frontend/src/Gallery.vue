@@ -47,6 +47,10 @@ const photos = ref<Photo[]>([]),
   detail = ref<Photo | null>(null),
   detailError = ref(""),
   zoom = ref(1);
+const relationScope = computed((): Record<string, string> => typeof route.query.required === 'string' && route.query.required
+  ? { required: route.query.required, ...(route.query.required_exact === 'true' ? { required_exact: 'true' } : {}) } : {});
+const galleryQuery = computed(() => ({ ...toQuery(filter.value), ...relationScope.value }));
+const scopeNames = computed(() => relationScope.value.required?.split(',').map(id => store.people.find(person => person.id === Number(id))?.name ?? id).join('、'));
 const viewport = ref<HTMLElement | null>(null), photoImage = ref<HTMLImageElement | null>(null);
 const drag = ref<{ pointer: number; x: number; y: number; left: number; top: number } | null>(null);
 
@@ -188,7 +192,7 @@ async function load(more = false) {
   loading.value = true;
   error.value = "";
   try {
-    const q = new URLSearchParams(toQuery(filter.value));
+    const q = new URLSearchParams(galleryQuery.value);
     if (more && cursor.value) {
       q.set("cursor", cursor.value);
       q.set("include_total", "false");
@@ -211,8 +215,8 @@ function openFilters() {
   draft.value = JSON.parse(JSON.stringify(filter.value));
   drawer.value = true;
 }
-function apply(f: Filter) {
-  router.push({ query: toQuery(f) });
+function apply(f: Filter, keepScope = true) {
+  router.push({ query: { ...toQuery(f), ...(keepScope ? relationScope.value : {}) } });
 }
 function applyAndCloseFilters() {
   if (!drawer.value) return;
@@ -281,7 +285,7 @@ function keys(event: KeyboardEvent) {
   if (event.key === "ArrowRight") move(1);
 }
 watch(
-  () => JSON.stringify(toQuery(filter.value)),
+  () => JSON.stringify(galleryQuery.value),
   () => { stopSelecting(); load(); },
   { immediate: true },
 );
@@ -314,7 +318,7 @@ onUnmounted(() => {
       <Filters
         :model-value="filter"
         @update:model-value="apply"
-        @clear="apply(clearFilters(filter))"
+        @clear="apply(clearFilters(filter), false)"
       />
     </aside>
     <div class="gallery-content loading-region" :aria-busy="loading">
@@ -322,6 +326,7 @@ onUnmounted(() => {
       <div class="gallery-toolbar">
         <div class="gallery-heading">
           <h1>照片库</h1>
+          <p v-if="scopeNames">{{ relationScope.required_exact ? '仅限同框' : '必须入镜' }}：{{ scopeNames }} <button class="text-button" @click="apply(filter, false)">移除</button></p>
           <p class="muted">
             {{
               total == null
@@ -391,7 +396,7 @@ onUnmounted(() => {
         <Images :size="48" :stroke-width="1" />
         <h2>这里还没有照片</h2>
         <p>调整筛选条件，或在管理工作台导入第一批照片</p>
-        <n-button v-if="hasFilters(filter)" @click="apply(clearFilters(filter))">清空筛选</n-button
+        <n-button v-if="hasFilters(filter) || scopeNames" @click="apply(clearFilters(filter), false)">清空筛选</n-button
         ><router-link to="/admin/import">前往导入</router-link>
       </div>
       <div ref="photoGrid" class="photo-grid" :class="layout">
@@ -518,7 +523,7 @@ onUnmounted(() => {
           />
           <LoadingOverlay :show="failedDetailImages.has(detail.image_id) || !detailImageUrls.has(detail.image_id)" center :error="failedDetailImages.has(detail.image_id)" :label="failedDetailImages.has(detail.image_id) ? '图片加载失败' : '正在加载图片…'" />
         </div>
-        <PhotoSidebar :detail="detail" :authenticated="authenticated" :query="toQuery(filter)"
+        <PhotoSidebar :detail="detail" :authenticated="authenticated" :query="galleryQuery"
           @changed="detail.pending_feedback_count = (detail.pending_feedback_count || 0) + 1" />
       </div>
       <div v-else class="detail-loading loading-region" aria-busy="true"><LoadingOverlay show center label="正在加载照片详情" /></div></div

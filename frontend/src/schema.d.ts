@@ -523,6 +523,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/gallery/relationships": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Gallery Relationships */
+        get: operations["gallery_relationships_api_v1_gallery_relationships_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/gallery/heatmap": {
         parameters: {
             query?: never;
@@ -2820,6 +2837,8 @@ export interface components {
              * @default []
              */
             person_ids: number[];
+            /** Color */
+            color?: string | null;
         };
         /** GroupName */
         GroupName: {
@@ -3383,6 +3402,17 @@ export interface components {
             /** Name Ja */
             name_ja: string;
         };
+        /** PersonNode */
+        PersonNode: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Photos */
+            photos: number;
+            /** Circle */
+            circle: number;
+        };
         /** PhotoDraw */
         PhotoDraw: {
             /** Date */
@@ -3752,6 +3782,28 @@ export interface components {
         ReferenceInput: {
             /** Face Id */
             face_id: number;
+        };
+        /** Relationship */
+        Relationship: {
+            /** First */
+            first: number;
+            /** Second */
+            second: number;
+            /** Photos */
+            photos: number;
+            /** Duos */
+            duos: number;
+            /** Posts */
+            posts: number;
+            /** Score */
+            score: number;
+        };
+        /** RelationshipGraph */
+        RelationshipGraph: {
+            /** Nodes */
+            nodes: components["schemas"]["PersonNode"][];
+            /** Edges */
+            edges: components["schemas"]["Relationship"][];
         };
         /** Remove */
         Remove: {
@@ -5441,6 +5493,8 @@ export interface operations {
                 limit?: number;
                 /** @description Return the exact matching group count; false skips counting and returns null. */
                 include_total?: boolean;
+                required?: string;
+                required_exact?: boolean;
             };
             header?: never;
             path?: never;
@@ -5455,6 +5509,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GalleryPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    gallery_relationships_api_v1_gallery_relationships_get: {
+        parameters: {
+            query?: {
+                people?: string;
+                match?: "any" | "all" | "exact" | "subset";
+                publishers?: string;
+                start?: string;
+                end?: string;
+                include_no_faces?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RelationshipGraph"];
                 };
             };
             /** @description Validation Error */
@@ -7514,7 +7604,7 @@ export interface operations {
     site_manifest_api_v1_site_manifest_webmanifest_get: {
         parameters: {
             query?: {
-                entry?: "gallery" | "daily" | "random" | "heatmap" | "face-game" | "history-quiz" | "posts";
+                entry?: "gallery" | "daily" | "random" | "heatmap" | "relationships" | "face-game" | "history-quiz" | "posts";
             };
             header?: never;
             path?: never;

@@ -56,7 +56,7 @@ for (const [kind, width] of [["source", 390], ["group", 1280], ["person", 390]] 
         await page.keyboard.press("Enter");
         await page.getByRole("menuitem", { name: "人物", exact: true }).click();
       } else {
-        await page.getByRole("button", { name: kind === "source" ? "补全 / 编辑" : "编辑成员", exact: true }).first().click();
+        await page.getByRole("button", { name: kind === "source" ? "补全 / 编辑" : "编辑", exact: true }).first().click();
       }
       await expect(page.getByRole("dialog")).toBeVisible();
       await expectLocked(page);

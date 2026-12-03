@@ -39,13 +39,18 @@ def matching_groups(scope, people, match, *, group_id=None):
     return chosen, args
 
 
-def gallery_matches(people, match, source, source_args, include_no_faces, group_id=None, *, first_source=False):
+def gallery_matches(people, match, source, source_args, include_no_faces, group_id=None, *, first_source=False,
+                    required=(), required_exact=False):
     conditions, args = [], []
     if people:
         selected, args = matching_groups('public', people, match)
         conditions.append(f'g.group_id IN ({selected})')
     elif not include_no_faces:
         conditions.append('g.has_face=1')
+    if required:
+        selected, values = matching_groups('public', required, 'exact' if required_exact else 'all')
+        conditions.append(f'g.group_id IN ({selected})')
+        args.extend(values)
     if group_id is not None:
         conditions.append('g.group_id=?')
         args.append(group_id)
@@ -58,7 +63,7 @@ def gallery_matches(people, match, source, source_args, include_no_faces, group_
         conditions.append(source)
         args.extend(source_args)
         links = ('public_groups g JOIN public_group_posts link ON link.group_id=g.group_id JOIN posts p ON p.id=link.post_id'
-                 if people or group_id is not None else 'posts p CROSS JOIN public_group_posts link ON link.post_id=p.id CROSS JOIN public_groups g NOT INDEXED ON g.group_id=link.group_id')
+                 if people or required or group_id is not None else 'posts p CROSS JOIN public_group_posts link ON link.post_id=p.id CROSS JOIN public_groups g NOT INDEXED ON g.group_id=link.group_id')
         matches = f'''SELECT group_id,first_post,stamp FROM (SELECT g.group_id,p.id first_post,p.published_at stamp,
             row_number() OVER(PARTITION BY g.group_id ORDER BY p.published_at,p.id) AS rank
             FROM {links} WHERE ''' + ' AND '.join(conditions) + ') WHERE rank=1'
@@ -69,11 +74,13 @@ def gallery_matches(people, match, source, source_args, include_no_faces, group_
     return matches, args
 
 
-def gallery_rows(db, people, match, source, source_args, include_no_faces, order, edge, limit, total):
-    matches, args = gallery_matches(people, match, source, source_args, include_no_faces)
+def gallery_rows(db, people, match, source, source_args, include_no_faces, order, edge, limit, total,
+                 *, required=(), required_exact=False):
+    matches, args = gallery_matches(people, match, source, source_args, include_no_faces,
+                                   required=required, required_exact=required_exact)
     direction, comparison = ('DESC', '<') if order == 'newest' else ('ASC', '>')
     boundary = f'WHERE (stamp,group_id) {comparison} (?,?)' if edge else ''
-    materialize = 'MATERIALIZED' if total and (people or source) else 'NOT MATERIALIZED'
+    materialize = 'MATERIALIZED' if total and (people or required or source) else 'NOT MATERIALIZED'
     count = '(SELECT count(*) FROM matches)' if total else 'NULL'
     rows = db.execute(f'''WITH matches AS {materialize} ({matches}), page AS MATERIALIZED (
         SELECT * FROM matches {boundary} ORDER BY stamp {direction},group_id {direction} LIMIT ?)

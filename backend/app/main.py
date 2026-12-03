@@ -47,6 +47,7 @@ from .representatives import complete_source_sql, representative_sql, require_re
 from .archives import stream_zip
 from . import media_cache
 from . import cache_status
+from . import relationships
 from .hashtags import Hashtags
 
 
@@ -425,6 +426,7 @@ def groups():
 
 class GroupInput(GroupName):
     person_ids: list[int] = []
+    color: str | None = Field(default=None, pattern=r'^#[0-9a-fA-F]{6}$')
 
 
 @app.put("/api/v1/admin/groups/{group_id}")
@@ -447,6 +449,8 @@ def group_update(group_id: int, body: GroupInput, _: None = Depends(admin)):
         db.execute("UPDATE groups SET name=? WHERE id=?", (name, group_id))
         if 'name_ja' in body.model_fields_set:
             db.execute('UPDATE groups SET name_ja=? WHERE id=?', ((body.name_ja or '').strip() or None, group_id))
+        if 'color' in body.model_fields_set:
+            db.execute('UPDATE groups SET color=? WHERE id=?', (body.color, group_id))
         db.execute("DELETE FROM person_groups WHERE group_id=?", (group_id,))
         db.executemany(
             "INSERT INTO person_groups VALUES(?,?)",
@@ -994,14 +998,18 @@ def gallery(
     cursor: str = "",
     limit: int = Query(default=40, ge=1, le=100),
     include_total: bool = Query(default=True, description='Return the exact matching group count; false skips counting and returns null.'),
+    required: str = '', required_exact: bool = False,
 ):
     ids, accounts = parse_people_publishers(people, publishers)
+    required_ids, _ = parse_people_publishers(required, '')
+    if len(required_ids) > 2 or (required_exact and len(required_ids) != 2):
+        fail('同框条件无效')
     edge = list_edge(cursor, gallery=True)
     source, args = source_filter(accounts, *date_bounds(start, end))
     with connect() as db:
         db.execute('BEGIN')
         rows, total = list_queries.gallery_rows(db, ids, match, source, args, include_no_faces,
-                                              sort, edge, limit, include_total)
+                                              sort, edge, limit, include_total, required=required_ids, required_exact=required_exact)
         page = rows[:limit]
         next_cursor = (
             base64.urlsafe_b64encode(
@@ -1011,6 +1019,16 @@ def gallery(
             else None
         )
         return {"items": gallery_summaries(db, page), "next_cursor": next_cursor, "total": total}
+
+
+@app.get('/api/v1/gallery/relationships', response_model=relationships.RelationshipGraph)
+def gallery_relationships(people: str = '', match: PeopleMatch = 'any', publishers: str = '',
+                          start: str = '', end: str = '', include_no_faces: bool = False):
+    ids, accounts = parse_people_publishers(people, publishers)
+    source, args = source_filter(accounts, *date_bounds(start, end))
+    with connect() as db:
+        db.execute('BEGIN')
+        return relationships.graph(db, ids, match, source, args, include_no_faces)
 
 
 class HeatmapDay(BaseModel):
@@ -2551,13 +2569,13 @@ class ManifestResponse(JSONResponse):
 
 
 PWA_PAGES = {
-    "daily": "每日一图", "random": "随机图片", "heatmap": "热力图",
+    "daily": "每日一图", "random": "随机图片", "heatmap": "热力图", "relationships": "人物关系图",
     "face-game": "认脸游戏", "history-quiz": "史官测验",
 }
 
 
 @app.get("/api/v1/site/manifest.webmanifest", response_class=ManifestResponse)
-def site_manifest(entry: Literal["gallery", "daily", "random", "heatmap", "face-game", "history-quiz", "posts"] = "gallery"):
+def site_manifest(entry: Literal["gallery", "daily", "random", "heatmap", "relationships", "face-game", "history-quiz", "posts"] = "gallery"):
     with connect() as db:
         title = settings(db)["site_title"]
     page = PWA_PAGES.get(entry)

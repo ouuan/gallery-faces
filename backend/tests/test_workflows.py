@@ -504,6 +504,20 @@ def test_manual_face_without_person_remains_unknown(client):
     assert unknown[0]["faces"][0]["locked"] == 0
 
 
+def test_group_color_setting(client):
+    person = client.post('/api/v1/admin/people', json={'name': 'Alice', 'new_groups': ['Team']}).json()['id']
+    group = client.get('/api/v1/groups').json()[0]
+    path = f"/api/v1/admin/groups/{group['id']}"
+    body = {'name': group['name'], 'person_ids': [person]}
+    assert group['color'] is None
+    assert client.put(path, json={**body, 'color': '#2288ff'}).is_success
+    assert client.put(path, json=body).is_success
+    assert client.put(path, json={**body, 'color': 'invalid'}).status_code == 422
+    assert client.get('/api/v1/people').json()[0]['groups'][0]['color'] == '#2288ff'
+    assert client.put(path, json={**body, 'color': None}).is_success
+    assert client.get('/api/v1/groups').json()[0]['color'] is None
+
+
 def test_groups_transaction_and_concurrency(client):
     p = client.post(
         "/api/v1/admin/people", json={"name": "Alice", "new_groups": [" Team ", "Team"]}

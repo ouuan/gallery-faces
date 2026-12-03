@@ -2,17 +2,18 @@
 import { computed } from "vue";
 import { NCascader } from "naive-ui";
 import { useLibrary } from "./store";
-import { peopleOptions, peopleKeys } from "./people-cascader";
+import { peopleOptions, peopleKeys, type PeopleGroupOption } from "./people-cascader";
 
 const props = defineProps<{
   modelValue: number | null;
   disabled?: boolean;
   accessibleLabel: string;
   placeholder?: string;
+  groupedOptions?: PeopleGroupOption[];
 }>();
 const emit = defineEmits<{ "update:modelValue": [value: number | null] }>();
 const store = useLibrary();
-const options = computed(() => peopleOptions(store.people, store.groups));
+const options = computed(() => props.groupedOptions ?? peopleOptions(store.people, store.groups));
 const value = computed(() =>
   props.modelValue == null
     ? null
@@ -35,6 +36,7 @@ function update(key: string | number | (string | number)[] | null) {
     filterable
     check-strategy="child"
     expand-trigger="click"
+    placement="bottom"
     :show-path="false"
     :virtual-scroll="false"
     :placeholder="placeholder || '未知人物'"

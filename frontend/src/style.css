@@ -60,6 +60,10 @@ a {
 a:hover {
   text-decoration: underline;
 }
+.relationship-count-link:focus-visible { text-decoration: underline; }
+@media (prefers-contrast: more) {
+  .relationship-count-link { text-decoration: underline; }
+}
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
@@ -245,10 +249,17 @@ svg {
 .people-cascader-menu,
 .people-cascader-search {
   max-width: calc(100vw - 32px);
+  --menu-room: calc((100dvh - var(--v-target-height, 44px)) / 2 - 12px);
 }
 .people-cascader-menu .n-cascader-submenu {
   width: max-content;
-  max-width: calc((100vw - 48px) / 2);
+  --column-room: min(calc((100vw - 48px) / 2), calc((100vw + var(--v-target-width, 0px)) / 4 - 8px));
+  min-width: min(var(--n-column-width), var(--column-room));
+  max-width: var(--column-room);
+  height: min(var(--n-menu-height), var(--menu-room));
+}
+.people-cascader-search :is(.n-scrollbar, .n-virtual-list) {
+  max-height: min(var(--n-height), var(--menu-room));
 }
 .people-cascader-menu .n-cascader-option {
   min-width: 0;
@@ -829,11 +840,11 @@ td:first-child {
 [role="dialog"] :is(.n-cascader, .n-date-picker) {
   container-type: inline-size;
 }
-[role="dialog"] :is(.n-select, .n-cascader, .n-date-picker) > .v-binder-follower-container {
+[role="dialog"] :is(.n-select, .n-cascader, .n-date-picker, .group-color) > .v-binder-follower-container {
   position: static;
   height: auto;
 }
-[role="dialog"] :is(.n-select, .n-cascader, .n-date-picker) > .v-binder-follower-container > .v-binder-follower-content {
+[role="dialog"] :is(.n-select, .n-cascader, .n-date-picker, .group-color) > .v-binder-follower-container > .v-binder-follower-content {
   position: static;
   transform: none !important;
 }

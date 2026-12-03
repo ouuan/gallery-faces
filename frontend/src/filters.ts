@@ -85,6 +85,19 @@ export const clearFilters = (f: Filter): Filter => ({ ...emptyFilter(), sort: f.
 
 export const filterOnlyQuery = (filter: Filter) => toQuery({ ...filter, sort: 'newest' });
 
+export function relationshipPhotos(filter: Filter, ids: number[], exact = false) {
+  const selected = new Set(filter.people);
+  const any = ids.some(id => selected.has(id));
+  const all = filter.people.every(id => ids.includes(id));
+  const fits = !selected.size || ((filter.match === 'all' ? all : any) &&
+    (!filter.onlySelected || ids.every(id => selected.has(id))));
+  if (!selected.size || (exact && fits) || (!filter.onlySelected && (filter.match === 'all' || any))) {
+    const people = !exact && filter.match === 'all' ? [...new Set([...filter.people, ...ids])] : ids;
+    if (!exact || fits) return { path: '/', query: filterOnlyQuery({ ...filter, people, match: 'all', onlySelected: exact }) };
+  }
+  return { path: '/', query: { ...filterOnlyQuery(filter), required: ids.join(','), ...(exact ? { required_exact: 'true' } : {}) } };
+}
+
 export function feedHref(filter: Filter) {
   const query = new URLSearchParams(filterOnlyQuery(filter)).toString();
   return '/api/v1/gallery/rss.xml' + (query ? '?' + query : '');

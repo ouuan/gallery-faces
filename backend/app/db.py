@@ -194,6 +194,8 @@ def init():
         for table in ('people', 'groups'):
             if 'name_ja' not in {row[1] for row in db.execute(f'PRAGMA table_info({table})')}:
                 db.execute(f'ALTER TABLE {table} ADD COLUMN name_ja TEXT')
+        if 'color' not in {row[1] for row in db.execute('PRAGMA table_info(groups)')}:
+            db.execute('ALTER TABLE groups ADD COLUMN color TEXT')
         task_columns = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
         if 'download_after' not in task_columns:
             db.execute('ALTER TABLE tasks ADD COLUMN download_after INTEGER NOT NULL DEFAULT 0')

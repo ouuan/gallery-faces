@@ -14,7 +14,7 @@ export type PublisherCandidate = {
 };
 export const useLibrary = defineStore("library", () => {
   const people = ref<Person[]>([]),
-    groups = ref<{ id: number; name: string; name_ja?: string | null }[]>([]),
+    groups = ref<{ id: number; name: string; name_ja?: string | null; color?: string | null }[]>([]),
     publisherCandidates = ref<PublisherCandidate[]>([]),
     siteTitle = ref("Gallery Faces"),
     theme = ref(localStorage.getItem("theme") || "system"),

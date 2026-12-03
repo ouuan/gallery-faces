@@ -6,6 +6,7 @@ import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
 import {
   NButton,
+  NColorPicker,
   NCollapse,
   NCollapseItem,
   NInput,
@@ -24,6 +25,7 @@ import { useLatestRequest } from "./use-latest-request";
 import { useImageDownloads } from "./use-review-images";
 import PersonDetailsFields from "./PersonDetailsFields.vue";
 import { emptyGroup, groupPeople, personGroupPayload, type SelectedGroup } from "./person-groups";
+import { groupColors } from './group-colors';
 import type { components } from "./schema";
 import { api, send, platformLabel, type Person } from "./api";
 const store = useLibrary(),
@@ -40,6 +42,7 @@ const store = useLibrary(),
   newGroup = ref(emptyGroup()),
   baseline = ref("");
 const peopleGroups = computed(() => groupPeople(store.people, store.groups));
+const palette = computed(() => groupColors(store.groups, store.dark));
 const expandedGroups = ref<number[]>([]);
 const references = ref<{ id: number }[]>([]),
   referencesLoading = ref(false),
@@ -50,6 +53,12 @@ const references = ref<{ id: number }[]>([]),
   uploading = ref(false),
   removedReferences = ref<number[]>([]),
   groupEdit = ref<any>(null);
+const editedGroupColor = computed(() => {
+  const group = groupEdit.value;
+  if (!group || group.color) return group?.color;
+  const groups = store.groups.map(item => item.id === group.id ? { ...item, color: null } : item);
+  return groupColors(groups, store.dark).get(group.id);
+});
 const { urls: uploadUrls, failed: failedUploads } = useImageDownloads(() =>
   editing.value && upload.value ? [{ id: 0, url: `/api/v1/admin/reference-media/${upload.value.token}.jpg` }] : [],
 );
@@ -274,7 +283,7 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
       暂无分组。可在人物编辑中直接新建
     </p>
     <div v-for="g in store.groups" :key="g.id" class="person-row">
-      <strong class="grow">{{ g.name }}</strong
+      <i class="group-swatch" :style="{ background: palette.get(g.id) }" aria-hidden="true" /><strong class="grow">{{ g.name }}</strong
       ><span
         >{{
           store.people.filter((p) => p.groups.some((x) => x.id === g.id)).length
@@ -289,7 +298,7 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
               .map((p) => p.id),
           }
         "
-        >编辑成员</n-button
+        >编辑</n-button
       ><n-button @click="removeGroup(g)">删除</n-button>
     </div>
     </n-tab-pane>
@@ -437,6 +446,17 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
           >名称<n-input v-model:value="groupEdit.name" /></label
         >
         <label class="field-label">日语名称（可选）<n-input v-model:value="groupEdit.name_ja" maxlength="100" placeholder="未填写时使用原名" /></label>
+        <div class="group-color">
+          <span>关系图颜色</span>
+          <n-color-picker :value="editedGroupColor" :modes="['hex']" :show-alpha="false" :to="false"
+            :actions="groupEdit.color ? ['clear'] : []"
+            role="button" tabindex="0" :aria-label="`关系图颜色：${groupEdit.color || '自动配色'}`"
+            @keydown.enter.prevent="($event.currentTarget as HTMLElement).click()"
+            @keydown.space.prevent="($event.currentTarget as HTMLElement).click()"
+            @update:value="groupEdit.color = $event">
+            <template #label>{{ groupEdit.color || '自动配色' }}</template>
+          </n-color-picker>
+        </div>
         <label class="field-label"
           >成员<n-select
             :to="false"
@@ -492,4 +512,10 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
   opacity: 0.4;
 }
 
+.group-color { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; }
+.group-color > :deep(.v-binder-follower-container) { flex: 0 0 100%; min-width: 0; }
+.group-color :deep(.n-color-picker-panel) { max-width: 100%; }
+.group-color :deep(.n-color-picker-pallete) { height: min(180px, 28dvh); }
+.group-color .n-color-picker { width: 7em; }
+.group-swatch { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--line); }
 </style>

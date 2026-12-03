@@ -14,7 +14,7 @@ def test_public_manifest_uses_site_title(client):
     assert manifest['id'] == manifest['start_url'] == manifest['scope'] == '/'
     assert manifest['display'] == 'standalone'
     assert manifest['icons'][0]['src'].startswith('data:image/svg+xml,')
-    entries = {'/daily', '/random', '/heatmap', '/face-game', '/history-quiz'}
+    entries = {'/daily', '/random', '/heatmap', '/relationships', '/face-game', '/history-quiz'}
     assert {shortcut['url'] for shortcut in manifest['shortcuts']} == entries
     for shortcut in manifest['shortcuts']:
         path = shortcut['url']

@@ -15,6 +15,7 @@ const router = createRouter({
     ] },
     { path: "/:mode(daily|random)", component: () => import("./PhotoDraw.vue"), props: true },
     { path: '/heatmap', component: () => import('./Heatmap.vue') },
+    { path: '/relationships', component: () => import('./Relationships.vue') },
     { path: '/:game(face-game|history-quiz)/boards/:scope(current|filters|all)', component: () => import('./GameBoards.vue') },
     { path: '/face-game', component: () => import('./GameRoom.vue'), props: { solo: true, key: 'face-solo' } },
     { path: '/face-game/play/:code', component: () => import('./GameRoom.vue'), props: { solo: true, key: 'face-play' } },
@@ -34,7 +35,7 @@ const router = createRouter({
 router.afterEach(to => {
   const manifest = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
   const section = to.path.split('/')[1];
-  const entry = ['daily', 'random', 'heatmap', 'face-game', 'history-quiz'].includes(section) ? `?entry=${section}` : '';
+  const entry = ['daily', 'random', 'heatmap', 'relationships', 'face-game', 'history-quiz'].includes(section) ? `?entry=${section}` : '';
   const href = `/api/v1/site/manifest.webmanifest${entry}`;
   if (manifest && manifest.getAttribute('href') !== href) manifest.href = href;
 });

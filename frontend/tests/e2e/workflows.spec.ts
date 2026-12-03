@@ -57,7 +57,7 @@ test("gallery responsive states and transactional person groups", async ({
     ]),
   }));
   await page.getByRole("button", { name: "分组", exact: true }).click();
-  await page.locator(".person-row").filter({ hasText: "测试分组" }).getByRole("button", { name: "编辑成员" }).click();
+  await page.locator(".person-row").filter({ hasText: "测试分组" }).getByRole("button", { name: "编辑", exact: true }).click();
   const fields = page.getByRole("dialog").getByRole("textbox");
   await expect(fields.nth(0)).toHaveValue("测试分组");
   await expect(fields.nth(1)).toHaveValue("テスト組");

@@ -1560,6 +1560,26 @@
               "title": "Include Total"
             },
             "description": "Return the exact matching group count; false skips counting and returns null."
+          },
+          {
+            "name": "required",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Required"
+            }
+          },
+          {
+            "name": "required_exact",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Required Exact"
+            }
           }
         ],
         "responses": {
@@ -1569,6 +1589,102 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GalleryPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/gallery/relationships": {
+      "get": {
+        "summary": "Gallery Relationships",
+        "operationId": "gallery_relationships_api_v1_gallery_relationships_get",
+        "parameters": [
+          {
+            "name": "people",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "People"
+            }
+          },
+          {
+            "name": "match",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "any",
+                "all",
+                "exact",
+                "subset"
+              ],
+              "type": "string",
+              "default": "any",
+              "title": "Match"
+            }
+          },
+          {
+            "name": "publishers",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Publishers"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Start"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "End"
+            }
+          },
+          {
+            "name": "include_no_faces",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include No Faces"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationshipGraph"
                 }
               }
             }
@@ -4983,6 +5099,7 @@
                 "daily",
                 "random",
                 "heatmap",
+                "relationships",
                 "face-game",
                 "history-quiz",
                 "posts"
@@ -8988,6 +9105,18 @@
             "type": "array",
             "title": "Person Ids",
             "default": []
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9a-fA-F]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
           }
         },
         "type": "object",
@@ -10495,6 +10624,34 @@
         ],
         "title": "PersonNameJa"
       },
+      "PersonNode": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "photos": {
+            "type": "integer",
+            "title": "Photos"
+          },
+          "circle": {
+            "type": "integer",
+            "title": "Circle"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "photos",
+          "circle"
+        ],
+        "title": "PersonNode"
+      },
       "PhotoDraw": {
         "properties": {
           "date": {
@@ -11626,6 +11783,68 @@
           "face_id"
         ],
         "title": "ReferenceInput"
+      },
+      "Relationship": {
+        "properties": {
+          "first": {
+            "type": "integer",
+            "title": "First"
+          },
+          "second": {
+            "type": "integer",
+            "title": "Second"
+          },
+          "photos": {
+            "type": "integer",
+            "title": "Photos"
+          },
+          "duos": {
+            "type": "integer",
+            "title": "Duos"
+          },
+          "posts": {
+            "type": "integer",
+            "title": "Posts"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "first",
+          "second",
+          "photos",
+          "duos",
+          "posts",
+          "score"
+        ],
+        "title": "Relationship"
+      },
+      "RelationshipGraph": {
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/PersonNode"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/Relationship"
+            },
+            "type": "array",
+            "title": "Edges"
+          }
+        },
+        "type": "object",
+        "required": [
+          "nodes",
+          "edges"
+        ],
+        "title": "RelationshipGraph"
       },
       "Remove": {
         "properties": {

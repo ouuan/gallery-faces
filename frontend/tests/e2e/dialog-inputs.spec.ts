@@ -23,6 +23,32 @@ test.beforeEach(async ({ page }) => {
 });
 
 for (const viewport of [{ width: 320, height: 568 }, { width: 568, height: 320 }, { width: 1280, height: 900 }]) {
+  test(`group color picker fits inside the dialog at ${viewport.width}×${viewport.height}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.goto('/admin/people');
+    await page.getByRole('button', { name: '分组', exact: true }).click();
+    await page.getByRole('button', { name: '编辑', exact: true }).first().click();
+    const dialog = page.getByRole('dialog', { name: '编辑分组' });
+    const picker = dialog.getByRole('button', { name: /关系图颜色/ });
+    await picker.click();
+    const panel = dialog.locator('.n-color-picker-panel');
+    const hex = panel.locator('input');
+    await hex.fill('#234567');
+    await hex.press('Tab');
+    await expect(picker).toHaveText('#234567');
+    await panel.scrollIntoViewIfNeeded();
+    await expect.poll(() => panel.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const dialog = element.closest('[role="dialog"]')!.getBoundingClientRect();
+      return bounds.left >= dialog.left && bounds.right <= dialog.right && bounds.top >= dialog.top - 1 && bounds.bottom <= dialog.bottom + 1;
+    })).toBe(true);
+    const clear = panel.getByRole('button', { name: '清除' });
+    await expectReachable(clear);
+    await clear.click();
+    await expect(picker).toHaveText('自动配色');
+    await expect(panel).not.toBeVisible();
+  });
+
   test(`resume controls stay reachable at ${viewport.width}×${viewport.height}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await page.goto('/admin/monitors');
@@ -51,7 +77,7 @@ test('long option lists scroll inside short dialogs', async ({ page }) => {
   await page.setViewportSize({ width: 568, height: 320 });
   await page.goto('/admin/people');
   await page.getByRole('button', { name: '分组', exact: true }).click();
-  await page.getByRole('button', { name: '编辑成员', exact: true }).first().click();
+  await page.getByRole('button', { name: '编辑', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
   await dialog.locator('.n-base-selection').click();
   const list = dialog.locator('.n-virtual-list');
