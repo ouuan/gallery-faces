@@ -1198,7 +1198,8 @@
           "200": {
             "description": "Successful Response",
             "content": {
-              "image/jpeg": {}
+              "image/jpeg": {},
+              "image/webp": {}
             }
           },
           "422": {

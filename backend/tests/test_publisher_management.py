@@ -57,8 +57,8 @@ def test_purge_preserves_shared_images_and_other_group_members(client, tmp_path)
         conn.execute('INSERT INTO reference_images(person_id,image_id,embedding,model_version) VALUES(1,?,?,?)', (shared, b'feature', worker.MODEL_VERSION))
         conn.execute('UPDATE images SET hidden=1 WHERE id=?', (exclusive,))
         conn.execute("INSERT INTO duplicate_decisions VALUES(?,?, 'different',0.1)", (exclusive, shared))
-    for folder in ('images', 'thumbs'):
-        assert (tmp_path / folder / filename).exists()
+    assets = [tmp_path / 'images' / filename, tmp_path / 'thumbs' / (digest + '.webp')]
+    assert all(path.exists() for path in assets)
     before = preview(client)
     assert (before['posts'], before['exclusive'], before['shared'], before['references']) == (1, 1, 1, [])
     result = purge(client, before['scope_token'], ['retweets', 'quoted'])
@@ -70,7 +70,7 @@ def test_purge_preserves_shared_images_and_other_group_members(client, tmp_path)
         assert conn.execute('SELECT image_id FROM reference_images').fetchone()[0] == shared
         assert not conn.execute('PRAGMA foreign_key_check').fetchall()
     assert path.exists() and not list((tmp_path / 'originals').glob(digest + '.*'))
-    assert all(not (tmp_path / folder / filename).exists() for folder in ('images', 'thumbs'))
+    assert all(not path.exists() for path in assets)
     listing = client.get(ROOT, params={'platform': 'x', 'view': 'rules'}).json()
     assert (listing['posts_count'], listing['rules_count']) == (1, 1)
     assert listing['items'][0]['posts'] == 0

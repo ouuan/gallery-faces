@@ -34,7 +34,7 @@ def source(tmp_path, name='source.png', compress=6):
 def test_asset_crash_and_restart(client, tmp_path, folder, refresh):
     path = source(tmp_path)
     digest = db.file_hash(path)
-    target = tmp_path / folder / (digest + ('.png' if folder == 'originals' else '.jpg'))
+    target = tmp_path / folder / (digest + {'originals': '.png', 'images': '.jpg', 'thumbs': '.webp'}[folder])
     previous = None
     if refresh:
         importer.import_file(path, RAW)
@@ -76,7 +76,7 @@ with db.connect(True):
         row = conn.execute('SELECT * FROM images WHERE id=?', (identifier,)).fetchone()
     assert db.file_hash(tmp_path / 'originals' / row['original_filename']) == digest
     for directory, column in (('images', 'image_sha256'), ('thumbs', 'thumbnail_sha256')):
-        asset = tmp_path / directory / row['filename']
+        asset = tmp_path / directory / (db.thumbnails.name(row) if directory == 'thumbs' else row['filename'])
         with Image.open(asset) as image:
             image.load()
         assert db.file_hash(asset) == row[column]
@@ -85,12 +85,12 @@ with db.connect(True):
 def test_retry_repairs_legacy_partial_assets(client, tmp_path):
     path = source(tmp_path)
     digest = db.file_hash(path)
-    for folder, suffix in (('images', '.jpg'), ('thumbs', '.jpg'), ('originals', '.png')):
+    for folder, suffix in (('images', '.jpg'), ('thumbs', '.webp'), ('originals', '.png')):
         (tmp_path / folder / (digest + suffix)).write_bytes(b'partial')
     importer.import_file(path, RAW)
     assert db.file_hash(tmp_path / 'originals' / (digest + '.png')) == digest
-    for folder in ('images', 'thumbs'):
-        with Image.open(tmp_path / folder / (digest + '.jpg')) as image:
+    for folder, suffix in (('images', '.jpg'), ('thumbs', '.webp')):
+        with Image.open(tmp_path / folder / (digest + suffix)) as image:
             image.load()
 
 
@@ -166,7 +166,7 @@ worker.execute(worker.claim(('restore',)))
     db.init()
     assert db.cleanup_deleted_files() == 0
     assert not original.exists() and not display.exists()
-    assert (tmp_path / 'thumbs' / (digest + '.jpg')).exists()
+    assert (tmp_path / 'thumbs' / (digest + '.webp')).exists()
     worker.recover_tasks()
     db.init()
     with db.connect() as conn:

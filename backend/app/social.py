@@ -6,7 +6,7 @@ from html import escape
 from urllib.parse import quote, urlencode
 from xml.etree import ElementTree as XML
 
-from . import list_queries
+from . import list_queries, thumbnails
 from .metadata import validate_url
 
 
@@ -41,10 +41,10 @@ def find_post(db, key):
                       (platform, value)).fetchone()
 
 
-def picture_rows(db, seeds, conditions=(), args=(), *, thumbs=None):
+def picture_rows(db, seeds, conditions=(), args=(), *, include_trashed=False):
     where = ' AND ' + ' AND '.join(conditions) if conditions else ''
-    join = 'LEFT JOIN' if thumbs is not None else 'JOIN'
-    eligible = '(member.hidden=1 OR g.representative IS NOT NULL)' if thumbs is not None else 'member.hidden=0'
+    join = 'LEFT JOIN' if include_trashed else 'JOIN'
+    eligible = '(member.hidden=1 OR g.representative IS NOT NULL)' if include_trashed else 'member.hidden=0'
     rows = db.execute(f'''WITH seeds AS (SELECT p.* FROM json_each(?) seed JOIN posts p ON p.id=seed.value),
         aliases(root,id) AS (SELECT id,id FROM seeds WHERE embed_id IS NULL UNION ALL
             SELECT s.id,p.id FROM seeds s JOIN posts p ON p.platform=s.platform AND p.embed_id=s.embed_id),
@@ -59,12 +59,12 @@ def picture_rows(db, seeds, conditions=(), args=(), *, thumbs=None):
     chosen = {}
     for row in rows:
         key = row['root'], row['group_id']
-        if not row['hidden'] or (key not in chosen and (thumbs / row['filename']).is_file()):
+        if not row['hidden'] or (key not in chosen and thumbnails.available(row)):
             chosen[key] = row
     return chosen.values()
 
 
-def hydrate(db, post_ids, media_urls, gallery_labels, people=(), match='any', source='', args=(), include_no_faces=True, *, thumbs=None):
+def hydrate(db, post_ids, media_urls, gallery_labels, people=(), match='any', source='', args=(), include_no_faces=True, *, include_trashed=False):
     if not post_ids:
         return []
     seeds = json.dumps(post_ids)
@@ -81,7 +81,7 @@ def hydrate(db, post_ids, media_urls, gallery_labels, people=(), match='any', so
         bindings.extend(selected_args)
     elif not include_no_faces:
         conditions.append('g.has_face=1')
-    rows = picture_rows(db, seeds, conditions, bindings, thumbs=thumbs)
+    rows = picture_rows(db, seeds, conditions, bindings, include_trashed=include_trashed)
     labels = gallery_labels(db, list({row['id'] for row in rows if not row['hidden']})) if rows else {}
     for row in rows:
         post = posts[row['root']]

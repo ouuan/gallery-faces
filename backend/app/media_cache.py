@@ -19,14 +19,14 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from . import db as storage
+from . import db as storage, thumbnails
 from .cache_status import Cleanup, Evictions, count_activity, record
 from .security import download_url
 from .download_accounts import AccountPaused, recovery_accounts
 from .restore_batches import record_item
 
 FOLDERS = {'image': 'images', 'original': 'originals'}
-PRIVATE_FIELDS = {'image_used', 'original_used', 'image_evicted', 'original_evicted', 'cache_retry_at', 'original_failures', 'original_lost'}
+PRIVATE_FIELDS = {'image_used', 'original_used', 'image_evicted', 'original_evicted', 'cache_retry_at', 'original_failures', 'original_lost', 'thumbnail_format'}
 LOST_AFTER = 12
 DAY = 86400
 COPY_COST = 1
@@ -417,6 +417,13 @@ def record_access(row, variant, *, hit, touch=False):
 @contextmanager
 def asset(row, variant, *, timeout=None, descriptor=False, recover_missing=True, recovery=None):
     identifier = row['id']
+    if variant == 'thumbnail':
+        with storage.connect() as db:
+            current = active(db, identifier)
+        handle, _ = thumbnails.open_file(current)
+        with handle:
+            yield Path('/dev/fd') / str(handle.fileno())
+        return
     until = None if timeout is None else time.monotonic() + timeout
     missed = recovery is not None
     if missed:
@@ -424,14 +431,14 @@ def asset(row, variant, *, timeout=None, descriptor=False, recover_missing=True,
     while True:
         with storage.connect() as db:
             row = active(db, identifier)
-        path = storage.DATA / 'thumbs' / row['filename'] if variant == 'thumbnail' else asset_path(row, variant)
-        if variant != 'thumbnail' and not missed and (path is None or row[variant + '_evicted']):
+        path = asset_path(row, variant)
+        if not missed and (path is None or row[variant + '_evicted']):
             record_access(row, variant, hit=False)
             missed = True
         if path is None:
             raise FileNotFoundError(identifier)
         local_display = variant == 'image' and row['image_evicted'] and (not recover_missing or row['original_lost'])
-        if variant != 'thumbnail' and row[variant + '_evicted'] and not local_display:
+        if row[variant + '_evicted'] and not local_display:
             if not recover_missing:
                 raise FileNotFoundError(identifier)
             if row['original_lost'] or (row['cache_retry_at'] > time.time() and not path.is_file()):
@@ -442,13 +449,13 @@ def asset(row, variant, *, timeout=None, descriptor=False, recover_missing=True,
         try:
             handle = path.open('rb')
         except FileNotFoundError:
-            if variant != 'thumbnail' and not missed:
+            if not missed:
                 record_access(row, variant, hit=False)
                 missed = True
             if local_display:
                 raise
             with storage.connect() as db:
-                if variant != 'thumbnail' and active(db, identifier)[variant + '_evicted']:
+                if active(db, identifier)[variant + '_evicted']:
                     continue
             raise
         with handle:
@@ -468,7 +475,7 @@ def asset(row, variant, *, timeout=None, descriptor=False, recover_missing=True,
                     publish(row, 'image', before, digest=row['image_sha256'])
                 except StaleRecovery:
                     continue
-            if variant != 'thumbnail' and not missed:
+            if not missed:
                 record_access(row, variant, hit=True, touch=True)
             yield Path('/dev/fd') / str(handle.fileno()) if descriptor else path
             return

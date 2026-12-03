@@ -4,6 +4,7 @@ import json
 
 from fastapi import HTTPException
 from . import db as storage
+from . import thumbnails
 
 
 def require_active(db, image_id):
@@ -128,13 +129,14 @@ def restore_file(task, path):
         if not path.is_file() or storage.file_hash(path) != row["sha256"]:
             return False
         references_changed = has_references(db, [row["id"]])
-        filename, width, height, original = write_assets(path, row["sha256"], refresh=True)
+        filename, width, height, original, thumbnail_digest = write_assets(path, row["sha256"], refresh=True)
         db.execute(
-            "UPDATE images SET hidden=0,trashed_at=NULL,image_evicted=0,original_evicted=0,cache_retry_at=0,original_failures=0,original_lost=0,image_used=unixepoch(),original_used=unixepoch(),filename=?,width=?,height=?,original_filename=?,image_sha256=?,thumbnail_sha256=?,file_size=? WHERE id=?",
+            "UPDATE images SET hidden=0,trashed_at=NULL,image_evicted=0,original_evicted=0,cache_retry_at=0,original_failures=0,original_lost=0,image_used=unixepoch(),original_used=unixepoch(),filename=?,width=?,height=?,original_filename=?,image_sha256=?,file_size=? WHERE id=?",
             (filename, width, height, original, storage.file_hash(storage.DATA / "images" / filename),
-             storage.file_hash(storage.DATA / "thumbs" / filename), path.stat().st_size, row["id"]),
+             path.stat().st_size, row["id"]),
         )
-        db.execute("DELETE FROM pending_file_deletions WHERE sha256=?", (row["sha256"],))
+        db.execute("DELETE FROM pending_file_deletions WHERE sha256=? AND path NOT LIKE 'thumbs/%'", (row["sha256"],))
+        thumbnails.record(db, row['id'], row, thumbnail_digest)
         record_location(db, row["id"], path)
         if row["detection"] != "done":
             storage.schedule_detection(db, row["id"], tier=current['tier'])

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from PIL import Image, ImageOps
 from .db import DATA, IMPORT, connect, settings, file_hash
+from . import thumbnails
 from .vision import phash, similarity
 from .media_cache import asset, Unavailable
 from .metadata import metadata, validate_url, source_image, save_source, in_date_range, publisher_blocked
@@ -35,9 +36,11 @@ def atomic_asset(target):
             temporary.unlink(missing_ok=True)
 
 
-def valid_image(path):
+def valid_image(path, encoding=None):
     try:
         with Image.open(path) as image:
+            if encoding and image.format.lower() != encoding:
+                return False
             image.load()
         return True
     except (OSError, ValueError):
@@ -60,17 +63,16 @@ def write_assets(path, digest, *, refresh=False):
         if refresh or not valid_image(target):
             with atomic_asset(target) as temporary:
                 encode_display(im, temporary)
-        thumbnail = DATA / "thumbs" / filename
-        if refresh or not valid_image(thumbnail):
-            im.thumbnail((640, 640))
+        thumbnail = DATA / 'thumbs' / thumbnails.filename(filename, thumbnails.WRITE_FORMAT)
+        if refresh or not valid_image(thumbnail, thumbnails.WRITE_FORMAT):
             with atomic_asset(thumbnail) as temporary:
-                im.convert("RGB").save(temporary, format="JPEG", quality=85)
+                thumbnails.encode(im, temporary)
     if not original.exists() or file_hash(original) != digest:
         with atomic_asset(original) as temporary:
             shutil.copyfile(path, temporary)
             if file_hash(temporary) != digest:
                 raise ValueError("导入期间原文件发生变化，请重试")
-    return filename, width, height, original.name
+    return filename, width, height, original.name, file_hash(thumbnail)
 
 
 def record_location(db, image_id, path):
@@ -114,7 +116,7 @@ def import_media(db, path, meta, *, tier='bulk'):
         save_source(db, image['id'], meta)
         record_location(db, image['id'], path)
         return image['id'], 'skipped_trashed'
-    filename, width, height, original_name = write_assets(path, digest)
+    filename, width, height, original_name, thumbnail_digest = write_assets(path, digest)
     target = DATA / 'images' / filename
     if image:
         image_id = image['id']
@@ -130,9 +132,10 @@ def import_media(db, path, meta, *, tier='bulk'):
         schedule_detection(db, image_id, tier=tier)
         db.execute('INSERT INTO pending_deduplications(image_id) VALUES(?)', (image_id,))
     db.execute(
-        'UPDATE images SET image_evicted=0,original_evicted=0,cache_retry_at=0,original_failures=0,original_lost=0,image_used=unixepoch(),original_used=unixepoch(),image_sha256=?,thumbnail_sha256=?,original_filename=?,file_size=? WHERE id=?',
-        (file_hash(target), file_hash(DATA / 'thumbs' / filename), original_name, path.stat().st_size, image_id),
+        'UPDATE images SET image_evicted=0,original_evicted=0,cache_retry_at=0,original_failures=0,original_lost=0,image_used=unixepoch(),original_used=unixepoch(),image_sha256=?,original_filename=?,file_size=? WHERE id=?',
+        (file_hash(target), original_name, path.stat().st_size, image_id),
     )
+    thumbnails.record(db, image_id, image, thumbnail_digest)
     save_source(db, image_id, meta)
     record_location(db, image_id, path)
     return image_id, 'skipped_existing' if image else 'imported'

@@ -695,7 +695,14 @@ def main():
         cleanup_interrupted_files()
         from .importer import recover_deduplications
         recover_deduplications(stop)
-        run_worker(stop, limits, min_idle)
+        from .thumbnails import migrate
+        migration = threading.Thread(target=migrate, args=(stop,), name='thumbnail-migration')
+        migration.start()
+        try:
+            run_worker(stop, limits, min_idle)
+        finally:
+            stop.set()
+            migration.join()
 
 
 def cleanup_interrupted_files():

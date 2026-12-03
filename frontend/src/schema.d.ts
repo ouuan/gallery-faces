@@ -5391,6 +5391,7 @@ export interface operations {
                 };
                 content: {
                     "image/jpeg": unknown;
+                    "image/webp": unknown;
                 };
             };
             /** @description Validation Error */

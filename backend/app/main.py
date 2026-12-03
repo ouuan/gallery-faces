@@ -46,7 +46,7 @@ from . import duplicate_review
 from .representatives import complete_source_sql, representative_sql, require_representative, require_representative_face
 from .archives import stream_zip
 from . import media_cache
-from . import cache_status
+from . import cache_status, thumbnails
 from . import relationships
 from .hashtags import Hashtags
 
@@ -91,6 +91,14 @@ class MediaRead(ExitStack):
         super().__init__()
         self.wait_seconds = media_wait_seconds()
         self.deadline = None if background else time.monotonic() + self.wait_seconds
+
+    def thumbnail(self, row):
+        try:
+            handle, current = thumbnails.open_file(row)
+        except FileNotFoundError:
+            fail('图片不存在', 404)
+        self.enter_context(handle)
+        return Path('/dev/fd') / str(handle.fileno()), current
 
     def pin(self, row, variant, *, recover_missing=True, recovery=None):
         try:
@@ -933,21 +941,21 @@ def post_detail(key: str):
         row = social.find_post(db, key)
         if not row:
             fail('帖子不存在或已不可见', 404)
-        return social.hydrate(db, [row['id']], media_urls, gallery_labels, thumbs=DATA / 'thumbs')[0]
+        return social.hydrate(db, [row['id']], media_urls, gallery_labels, include_trashed=True)[0]
 
 
 @app.get('/api/v1/posts/{key}/thumbnails/{group_id}', response_class=FileResponse,
-         responses={200: {'content': {'image/jpeg': {}}}})
-def post_thumbnail(key: str, group_id: int):
-    thumbs = DATA / 'thumbs'
+         responses={200: {'content': {mime: {} for _, mime in thumbnails.FORMATS.values()}}})
+def post_thumbnail(key: str, group_id: int, reads: MediaReads):
     with connect() as db:
         db.execute('BEGIN')
         post = social.find_post(db, key)
         if post:
-            rows = social.picture_rows(db, json.dumps([post['id']]), ['member.group_id=?'], [group_id], thumbs=thumbs)
+            rows = social.picture_rows(db, json.dumps([post['id']]), ['member.group_id=?'], [group_id], include_trashed=True)
             for row in rows:
                 if row['hidden']:
-                    return FileResponse(thumbs / row['filename'], media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
+                    path, current = reads.thumbnail(row)
+                    return FileResponse(path, media_type=media_type(current, 'thumbnail'), headers={'Cache-Control': 'no-store'})
     fail('图片不存在', 404)
 
 
@@ -1204,7 +1212,7 @@ def register_photo_draw(mode):
     })
     def image(picked=Depends(selection)):
         _, _, (variant, path, row) = picked
-        return FileResponse(path, media_type=mimetypes.guess_type(media_name(row, variant))[0])
+        return FileResponse(path, media_type=media_type(row, variant))
 
 
 register_photo_draw('daily')
@@ -1324,7 +1332,15 @@ HASH_COLUMNS = {'original': 'sha256', 'image': 'image_sha256', 'thumbnail': 'thu
 
 
 def media_name(row, variant):
+    if variant == 'thumbnail':
+        return thumbnails.name(row)
     return row['original_filename' if variant == 'original' else 'filename']
+
+
+def media_type(row, variant):
+    if variant == 'thumbnail':
+        return thumbnails.FORMATS[row['thumbnail_format']][1]
+    return mimetypes.guess_type(media_name(row, variant))[0]
 
 
 def variant_url(row, variant, download=False):
@@ -1339,7 +1355,7 @@ def variant_url(row, variant, download=False):
 def media_urls(row):
     legacy = f"/api/v1/media/{row['id']}"
     def url(variant, column, folder, fallback):
-        if row[column] and ((variant == 'image' and row['image_evicted']) or (DATA / folder / row["filename"]).is_file()):
+        if row[column] and ((variant == 'image' and row['image_evicted']) or (DATA / folder / media_name(row, variant)).is_file()):
             return f"/api/v1/media/by-hash/{variant}/{row[column]}"
         return fallback
     image_url = url("image", "image_sha256", "images", legacy)
@@ -1375,14 +1391,20 @@ def fallback_asset(reads, row, variant, error):
         candidates.append('thumbnail')
     for actual in candidates:
         try:
-            path = reads.pin(latest, actual, recover_missing=False)
+            if actual == 'thumbnail':
+                path, pinned = reads.thumbnail(latest)
+            else:
+                path, pinned = reads.pin(latest, actual, recover_missing=False), latest
         except HTTPException as missing:
             if missing.status_code == 404:
                 continue
             raise
         current = public_row(row['id'])
-        if (current[HASH_COLUMNS[variant]] != row[HASH_COLUMNS[variant]] or current[HASH_COLUMNS[actual]] != latest[HASH_COLUMNS[actual]]
-                or media_name(current, actual) != media_name(latest, actual)):
+        if current[HASH_COLUMNS[variant]] != row[HASH_COLUMNS[variant]]:
+            fail('图片不存在', 404)
+        if current[HASH_COLUMNS[actual]] != pinned[HASH_COLUMNS[actual]] or media_name(current, actual) != media_name(pinned, actual):
+            if actual == 'thumbnail':
+                return pin_public(reads, current, actual)
             fail('图片不存在', 404)
         return actual, path, current
     if latest['original_lost']:
@@ -1391,6 +1413,10 @@ def fallback_asset(reads, row, variant, error):
 
 
 def pin_public(reads, row, variant, *, recovery=None):
+    if variant == 'thumbnail':
+        path, pinned = reads.thumbnail(row)
+        public_row(row['id'])
+        return variant, path, pinned
     try:
         path = reads.pin(row, variant, recovery=recovery)
     except HTTPException as error:
@@ -1446,7 +1472,7 @@ def hash_media(request: Request, reads: MediaReads, variant: Literal["image", "t
         with connect() as db:
             if not db.execute(f'SELECT 1 FROM images WHERE id=? AND {column}=? AND {PUBLIC_IMAGE}', (row['id'], digest)).fetchone():
                 continue
-        return conditional_file(request, path, headers={"Cache-Control": IMMUTABLE, "ETag": f'"{digest}"'}, filename=name if download or variant == "original" else None, media_type=mimetypes.guess_type(name)[0])
+        return conditional_file(request, path, headers={"Cache-Control": IMMUTABLE, "ETag": f'"{digest}"'}, filename=name if download or variant == "original" else None, media_type=media_type(row, variant))
     for row, error in fallbacks:
         try:
             actual, _, current = fallback_asset(reads, row, variant, error)
@@ -1475,7 +1501,7 @@ def media(image_id: int, reads: MediaReads, thumbnail: bool = False, download: b
             return FileResponse(original, filename=original.name)
     actual, path, current = pin_public(reads, row, variant)
     name = media_name(current, actual)
-    return FileResponse(path, filename=name if download else None, media_type=mimetypes.guess_type(name)[0])
+    return FileResponse(path, filename=name if download else None, media_type=media_type(current, actual))
 
 
 class FeedbackInput(BaseModel):
@@ -1690,11 +1716,14 @@ def feedback_apply(feedback_id: int, _: None = Depends(admin)):
 def admin_media(image_id: int, reads: MediaReads, thumbnail: bool = False, _: None = Depends(admin)):
     with connect() as db:
         row = db.execute(
-            "SELECT id,filename,hidden FROM images WHERE id=?", (image_id,)
+            "SELECT id,filename,hidden,thumbnail_format FROM images WHERE id=?", (image_id,)
         ).fetchone()
     if not row:
         fail("图片不存在", 404)
-    path = DATA / 'thumbs' / row['filename'] if thumbnail else reads.pin(row, 'image')
+    if thumbnail:
+        path, current = reads.thumbnail(row)
+        return FileResponse(path, media_type=media_type(current, 'thumbnail'))
+    path = reads.pin(row, 'image')
     if (row["hidden"] and not thumbnail) or not path.is_file():
         fail("原图已移入回收站或文件不存在", 404)
     return FileResponse(path, media_type='image/jpeg')

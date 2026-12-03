@@ -104,7 +104,7 @@ def test_reimport_never_resurrects_and_remembers_new_source(client, tmp_path, mo
         before = dict(conn.execute("SELECT * FROM images WHERE id=?", (identifier,)).fetchone())
     assert not (db.DATA / "images" / before["filename"]).exists()
     assert not list((db.DATA / "originals").iterdir())
-    assert (db.DATA / "thumbs" / before["filename"]).exists()
+    assert (db.DATA / 'thumbs' / db.thumbnails.name(before)).exists()
     counts = {"imported": 0, "skipped_existing": 0, "skipped_trashed": 0}
     assert importer.import_file(path, raw, counts=counts) == identifier
     assert importer.import_file(path, {**raw, "tweet_id": "2"}, counts=counts) == identifier
@@ -245,7 +245,7 @@ def test_migration_only_existing_hidden_members_and_idempotent(client, tmp_path,
         assert not rows[1]["hidden"]
         assert conn.execute("SELECT count(*) FROM pending_file_deletions").fetchone()[0] == 0
     assert not (db.DATA / "images" / rows[0]["filename"]).exists()
-    assert (db.DATA / "thumbs" / rows[0]["filename"]).exists()
+    assert (db.DATA / 'thumbs' / db.thumbnails.name(rows[0])).exists()
     assert (db.DATA / "images" / rows[1]["filename"]).exists()
 
 
@@ -346,7 +346,7 @@ def test_upgrade_checks_untracked_restores_once(client, tmp_path, monkeypatch):
     assert db.cleanup_deleted_files() == 0
     assert not (db.DATA / "images" / row["filename"]).exists()
     assert list(originals.iterdir()) == [originals / (db.file_hash(active) + '.png')]
-    assert (db.DATA / "thumbs" / row["filename"]).exists()
+    assert (db.DATA / 'thumbs' / db.thumbnails.name(row)).exists()
     scans.clear()
     db.init()
     assert not scans

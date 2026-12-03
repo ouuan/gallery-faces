@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import db as storage, media_cache, trash
+from . import db as storage, media_cache, thumbnails, trash
 from .group_index import REVIEW_FLAGS
 from .representatives import complete_source_sql
 from .review_format import Identifier, Result
@@ -225,13 +225,20 @@ def build(batch, instructions, selected_state):
                 for source in item['sources']:
                     source.pop('post_key')
                 for member in item['members']:
-                    thumb = storage.DATA / 'thumbs' / member.pop('filename')
+                    member.pop('filename')
                     if member['id'] == identifier:
                         member['preview'] = item['display']
                     else:
-                        path = f"images/{identifier}/member-{member['id']}.jpg"
                         try:
-                            archive.write(thumb, path)
+                            with storage.connect() as reader:
+                                row = reader.execute('SELECT id,filename,thumbnail_format FROM images WHERE id=?', (member['id'],)).fetchone()
+                            if row is None:
+                                raise FileNotFoundError(member['id'])
+                            handle, current = thumbnails.open_file(row)
+                            with handle:
+                                path = thumbnails.filename(f"images/{identifier}/member-{member['id']}", current['thumbnail_format'])
+                                with archive.open(path, 'w') as target:
+                                    shutil.copyfileobj(handle, target)
                             member['preview'] = path
                         except FileNotFoundError:
                             member['preview'] = None

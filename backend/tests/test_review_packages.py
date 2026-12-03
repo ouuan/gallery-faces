@@ -296,12 +296,14 @@ def test_create_person_does_not_use_replacement_group(client):
     assert [entry['name'] for entry in client.get('/api/v1/groups').json()] == ['Replacement']
 
 
-def test_export_includes_group_review_evidence(client):
+@pytest.mark.parametrize('encoding,extension', [('jpeg', '.jpg'), ('webp', '.webp')])
+def test_export_includes_group_review_evidence(client, encoding, extension):
     (identifier,) = seed()
-    Image.new('RGB', (32, 20)).save(db.DATA / 'thumbs' / 'fixture.jpg')
+    Image.new('RGB', (32, 20)).save(db.DATA / 'thumbs' / ('fixture' + extension))
     with db.connect(True) as conn:
         group = conn.execute('SELECT group_id FROM images WHERE id=?', (identifier,)).fetchone()[0]
         member = image(conn, author=None, group=group)
+        conn.execute('UPDATE images SET thumbnail_format=? WHERE id=?', (encoding, member))
         missing = image(conn, group=group)
         conn.execute("UPDATE images SET filename='missing.jpg' WHERE id=?", (missing,))
         conn.execute("UPDATE images SET detection='failed',error='无法解码' WHERE id=?", (identifier,))
@@ -319,7 +321,9 @@ def test_export_includes_group_review_evidence(client):
         assert (feedback['image_id'], feedback['content']) == (member, '请检查发布账号')
         representative, other, absent = item['members']
         assert representative['preview'] == item['display']
-        assert other['id'] == member and Image.open(io.BytesIO(archive.read(other['preview']))).size == (32, 20)
+        assert other['id'] == member and other['preview'].endswith(extension)
+        with Image.open(io.BytesIO(archive.read(other['preview']))) as decoded:
+            assert decoded.size == (32, 20) and decoded.format.lower() == encoding
         assert absent['id'] == missing and absent['preview'] is None
 
 

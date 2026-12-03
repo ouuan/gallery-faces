@@ -6,7 +6,7 @@ import time
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from . import group_index
+from . import group_index, thumbnails
 from .metadata import post_identity
 
 DATA = Path(os.environ.get("DATA_DIR", "./data")).resolve()
@@ -347,6 +347,11 @@ def init():
             migrate(db)
             db.execute('UPDATE schema_version SET version=22')
             logging.getLogger(__name__).info('Removed %d pre-execution download bindings', removed)
+        if 'thumbnail_format' not in columns:
+            db.execute("ALTER TABLE images ADD COLUMN thumbnail_format TEXT NOT NULL DEFAULT 'jpeg'")
+        db.execute("CREATE INDEX IF NOT EXISTS image_jpeg_thumbnail ON images(id) WHERE thumbnail_format='jpeg'")
+        db.execute('CREATE INDEX IF NOT EXISTS image_filename ON images(filename)')
+        db.execute('UPDATE schema_version SET version=23 WHERE version<23')
     from .download_accounts import migrate_cookies
     migrate_cookies()
     with startup_phase('interrupted restore cleanup scan'), connect(True) as db:
@@ -396,7 +401,7 @@ def backfill_media_hashes(batch_size=100):
                 for column, folder in (("image_sha256", "images"), ("thumbnail_sha256", "thumbs")):
                     if row[column] is None:
                         try:
-                            digest = file_hash(DATA / folder / row["filename"])
+                            digest = file_hash(DATA / folder / (thumbnails.name(row) if folder == 'thumbs' else row['filename']))
                         except OSError:
                             logging.getLogger(__name__).warning("%s unavailable for image %s", folder, row["id"])
                         else:
@@ -419,11 +424,15 @@ def cleanup_deleted_files():
     # Keep failed deletions durable for retry after a restart or permission fix.
     with connect(True) as db:
         for row in db.execute("SELECT * FROM pending_file_deletions").fetchall():
-            if not db.execute(
-                "SELECT 1 FROM images WHERE (sha256=? OR filename=?) AND (hidden=0 OR ? LIKE 'thumbs/%')",
-                (row["sha256"], row["filename"], row["path"]),
-            ).fetchone():
-                path = DATA / row["path"]
+            path = DATA / row['path']
+            if path.parent == DATA / 'thumbs':
+                owners = db.execute('SELECT filename,thumbnail_format FROM images WHERE sha256=? OR filename=?',
+                                    (row['sha256'], row['filename']))
+                owned = any(thumbnails.name(owner) == path.name for owner in owners)
+            else:
+                owned = db.execute('SELECT 1 FROM images WHERE (sha256=? OR filename=?) AND hidden=0',
+                                   (row['sha256'], row['filename'])).fetchone()
+            if not owned:
                 if path.parent not in (DATA / "images", DATA / "thumbs", DATA / "originals"):
                     continue
                 try:
@@ -437,8 +446,12 @@ def cleanup_deleted_files():
 def queue_image_cleanup(db, image, originals=None, *, thumbnail=False):
     paths = [DATA / "images" / image["filename"]]
     if thumbnail:
-        paths.append(DATA / 'thumbs' / image['filename'])
+        paths.extend(DATA / 'thumbs' / thumbnails.filename(image['filename'], encoding) for encoding in thumbnails.FORMATS)
     paths.extend((DATA / "originals").glob(image["sha256"] + ".*") if originals is None else originals)
+    queue_file_cleanup(db, image, paths)
+
+
+def queue_file_cleanup(db, image, paths):
     db.executemany(
         "INSERT OR IGNORE INTO pending_file_deletions(path,sha256,filename) VALUES(?,?,?)",
         [(str(path.relative_to(DATA)), image["sha256"], image["filename"]) for path in paths],

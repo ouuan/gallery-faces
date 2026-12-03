@@ -407,7 +407,7 @@ def test_filesystem_local_watermarks(client, tmp_path, monkeypatch, layout, low_
     monkeypatch.setattr(cache, 'free_bytes', lambda root: 1 if device(root) == low_disk and all(path.exists() for path in paths.values()) else 10)
     cache.clean(5, 10, cache.DAY)
     assert {variant for variant, path in paths.items() if not path.exists()} == ({removed} if removed else set())
-    assert (db.DATA / 'thumbs' / row['filename']).exists()
+    assert (db.DATA / 'thumbs' / db.thumbnails.name(row)).exists()
 
 
 def test_pressure_with_no_recovery_source_or_active_reader(client, tmp_path, monkeypatch):
@@ -839,14 +839,14 @@ def test_exponential_backoff_lost_fallback_and_reimport(client, tmp_path, monkey
             assert latest['original_lost'] and latest['cache_retry_at'] == 0
             assert response.status_code == 307 and response.headers['location'] == urls['thumbnail_url'] + '?download=true'
     db.init()
-    thumb = db.DATA / 'thumbs' / row['filename']
+    thumb = db.DATA / 'thumbs' / db.thumbnails.name(row)
     assert client.get(urls['image_url']).content == thumb.read_bytes()
     detail = client.get(f'/api/v1/gallery/{row["group_id"]}').json()
     assert detail['image_url'] == urls['thumbnail_url'] and detail['download_url'] == urls['thumbnail_url'] + '?download=true'
     assert 'attachment' in client.head(detail['download_url']).headers['content-disposition']
     prepared = client.post('/api/v1/gallery/downloads', json={'group_ids': [row['group_id']]})
     with ZipFile(io.BytesIO(client.get(prepared.json()['download_url']).content)) as archive:
-        assert archive.read(f'{row["group_id"]}-{row["filename"]}') == thumb.read_bytes()
+        assert archive.read(f'{row["group_id"]}-{thumb.name}') == thumb.read_bytes()
     inventory = client.get('/api/v1/admin/media-cache').json()['inventory'][1]
     assert inventory['lost'] == 1 and inventory['missing'] == inventory['evicted'] == 0
     thumb.unlink()
