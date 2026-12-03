@@ -11,6 +11,7 @@ import { api, ApiError, send, platformLabel, dateLabel, type Source } from "./ap
 import { useLibrary } from "./store";
 import { useReviewImages } from "./use-review-images";
 import { useLatestRequest } from "./use-latest-request";
+import { duplicateIndex } from './duplicate-cursor';
 
 type CandidateImage = {
   id: number; width: number; height: number; group_id: number;
@@ -106,10 +107,8 @@ async function load() {
     scopeGroup.value = Array.isArray(response) ? null : response.scope_group_id ?? null;
     page.value = Array.isArray(response) ? 1 : response.page;
     total.value = Array.isArray(response) ? result.length : response.total;
-    const next = successors?.map(pair => result.findIndex(r => r.a === pair.a && r.b === pair.b)).find(index => index >= 0);
     const fallback = page.value < targetPage ? result.length - 1 : targetIndex;
-    const restored = restorePair ? result.findIndex(pair => pair.a === restorePair?.[0] && pair.b === restorePair[1]) : -1;
-    current.value = restored >= 0 ? restored : next ?? Math.max(0, Math.min(fallback, result.length - 1));
+    current.value = duplicateIndex(result, successors, fallback, restorePair);
     restorePair = undefined;
     const advancePage = successors?.length === 0 && result[current.value]?.a === row.value?.a &&
       result[current.value]?.b === row.value?.b && current.value === result.length - 1 && position.value + 1 < total.value;
