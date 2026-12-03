@@ -154,10 +154,17 @@ const name = (id: number) => people.value.get(id)!.name;
 const color = (group?: number) => group == null ? 'var(--muted)' : palette.value.get(group) ?? 'var(--muted)';
 const photos = (ids: number[], exact = false) => relationshipPhotos(filter.value, ids, exact);
 function apply(value: Filter) { void router.push({ path: '/relationships', query: { ...filterOnlyQuery(value), person: route.query.person } }); }
+type PersonQuery = typeof route.query.person | undefined;
+let pendingPersonQuery: { previous: PersonQuery; next: PersonQuery } | undefined;
 function updatePersonQuery(id: number | null) {
   const person = route.query.person;
-  if ((id === null && person === undefined) || (id !== null && person === String(id))) return;
-  void router.push({ query: { ...route.query, person: id === null ? undefined : String(id) } });
+  const next = id === null ? undefined : String(id);
+  if (person === next) return;
+  pendingPersonQuery = { previous: person, next };
+  const query = { ...route.query };
+  if (next === undefined) delete query.person;
+  else query.person = next;
+  void router.push({ query });
 }
 function closeDrawer() { if (drawer.value) { drawer.value = false; apply(draft.value); } }
 function selectPerson(id: number | null) {
@@ -191,6 +198,14 @@ async function load() {
 watch(query, load, { immediate: true });
 watch([data, loading, () => route.query.person], ([graph, isLoading, value]) => {
   if (isLoading) return;
+  if (pendingPersonQuery) {
+    if (value === pendingPersonQuery.next) {
+      pendingPersonQuery = undefined;
+      return;
+    }
+    if (value === pendingPersonQuery.previous) return;
+    pendingPersonQuery = undefined;
+  }
   const id = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : null;
   if (id !== null && graph.nodes.some(node => node.id === id)) {
     if (focus.value !== id) selectPerson(id);
