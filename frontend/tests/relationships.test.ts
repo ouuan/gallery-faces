@@ -47,6 +47,89 @@ it('draws every in-view pair, ranks offscreen partners and lifts weak ties in sp
   expect(edgeOpacity(1, sparse.openness)).toBeCloseTo(edgeOpacity(1, dense.openness));
 });
 
+it('ends the painted line outside each node at every zoom, including the focus ring', () => {
+  const positions = [{ id: 1, x: 20, y: 20, radius: 5 }, { id: 2, x: 50, y: 60, radius: 12 }].map(node => ({ ...node, name: '', photos: 1, halfWidth: 16 }));
+  const layer = { positions, width: 200, height: 200 };
+  const edges = [{ first: 1, second: 2, score: 1, photos: 1, duos: 1, posts: 1 }];
+  for (const scale of [1, 1.5, 3]) for (const focus of [null, 1, 2]) {
+    const [link] = viewportRelations(layer, edges, 200, 200, scale, { x: 0, y: 0 }, focus).links;
+    expect(Math.hypot(link.x1 - link.from.x, link.y1 - link.from.y) * scale).toBeCloseTo(5 + (focus === 1 ? 4.5 : 1));
+    expect(Math.hypot(link.x2 - link.to.x, link.y2 - link.to.y) * scale).toBeCloseTo(12 + (focus === 2 ? 4.5 : 1));
+  }
+});
+
+it('keeps spokes to visible partners as the focus crosses the viewport boundary', () => {
+  const positions = [60, 100, 160, 300].map((x, id) => ({ id, x, y: 50, name: String(id), photos: 1, radius: 5, halfWidth: 8 }));
+  const edges = [[0, 1], [1, 2], [1, 3]].map(([first, second]) => ({ first, second, score: 1, photos: 1, duos: 1, posts: 1 }));
+  const layer = { positions, width: 100, height: 100 };
+  const view = (x: number, focus: number | null = 1) => viewportRelations(layer, edges, 100, 100, 1, { x, y: 0 }, focus);
+  for (const [offset, edge] of [[-101, edges[1]], [-100, edges[1]], [1, edges[0]]] as const) {
+    expect(view(offset).links).toMatchObject([{ edge, boundaryOpacity: 1 }]);
+  }
+  for (const offset of [-101, -100, -99, -1, 0, 1]) {
+    expect(view(offset).visible.has(1)).toBe(true);
+    expect(view(offset).boundaryOpacity.get(1) ?? 1).toBe(1);
+  }
+  expect(view(-109).visible.has(1)).toBe(false);
+  expect(view(9).visible.has(1)).toBe(false);
+  expect(view(-101).rows).toEqual([edges[1]]);
+  expect(view(-148).links[0].boundaryOpacity).toBe(.5);
+  expect(view(-101, null).links).toHaveLength(0);
+  expect(view(-400).links).toHaveLength(0);
+});
+
+it('spreads the first four partners without a regular cross or random jitter', () => {
+  const nodes = [1, 2, 3, 4, 5].map(id => ({ id, name: String(id), photos: 1 }));
+  const edges = nodes.slice(1).map(({ id }) => ({ first: 1, second: id, score: 6 - id, photos: 1, duos: 1, posts: 1 }));
+  const plan = layoutPlan({ nodes, edges }, 800, 600, 1, new Map());
+  const { positions } = extendLayer(plan, [], 1);
+  expect(positions).toHaveLength(5);
+  expect(extendLayer(plan, [], 1).positions).toEqual(positions);
+  const angles = positions.slice(1).map(point => Math.atan2(point.y - 300, point.x - 400) * 180 / Math.PI).sort((left, right) => left - right);
+  const gaps = angles.map((angle, index) => (angles[index + 1] ?? angles[0] + 360) - angle);
+  expect(Math.min(...gaps)).toBeGreaterThan(30);
+  expect(Math.max(...gaps) - Math.min(...gaps)).toBeGreaterThan(20);
+});
+
+it('reveals a ranked prefix, with radial ordering only among newcomers and clear spokes across layers', () => {
+  const nodes = Array.from({ length: 38 }, (_, id) => ({ id, name: `Person ${id}`, photos: 10 }));
+  const edges = nodes.slice(1).map(({ id }) => ({ first: 0, second: id, score: 40 - Math.floor(id / 2), photos: 1, duos: 1, posts: 1 }));
+  const plan = layoutPlan({ nodes, edges: [...edges].reverse() }, 480, 420, 0, new Map());
+  let previous: ReturnType<typeof extendLayer>['positions'] = [], reusedInnerSpace = false;
+  const distance = (point: { x: number; y: number }) => Math.hypot(point.x - 240, point.y - 210);
+  for (const scale of [1, 1.5, 2, 3, 4, 6, 8]) {
+    const { positions } = extendLayer(plan, previous, scale);
+    expect(positions[0]).toMatchObject({ id: 0, x: 240, y: 210 });
+    expect(positions.map(node => node.id)).toEqual(nodes.slice(0, positions.length).map(node => node.id));
+    expect(positions.slice(0, previous.length)).toEqual(previous);
+    const newcomers = positions.slice(Math.max(1, previous.length));
+    for (const [index, node] of newcomers.entries()) {
+      for (const earlier of newcomers.slice(0, index)) {
+        if (plan.scores.get(earlier.id)! > plan.scores.get(node.id)!) expect(distance(earlier)).toBeLessThan(distance(node));
+      }
+      if (previous.some(old => distance(node) < distance(old))) reusedInnerSpace = true;
+    }
+    for (const end of positions.slice(1)) for (const dot of positions.slice(1)) {
+      if (end === dot) continue;
+      const dx = end.x - 240, dy = end.y - 210;
+      const along = Math.max(0, Math.min(1, ((dot.x - 240) * dx + (dot.y - 210) * dy) / (dx * dx + dy * dy)));
+      expect(Math.hypot(dot.x - 240 - along * dx, dot.y - 210 - along * dy) * scale).toBeGreaterThan(dot.radius);
+    }
+    previous = positions;
+  }
+  expect(reusedInnerSpace).toBe(true);
+  expect(previous).toHaveLength(nodes.length);
+});
+
+it('defers a partner that cannot fit and does not skip ahead in the ranking', () => {
+  const nodes = [1, 2, 3].map(id => ({ id, name: String(id), photos: 1 }));
+  const edges = [2, 3].map(id => ({ first: 1, second: id, score: 5 - id, photos: 1, duos: 1, posts: 1 }));
+  const plan = layoutPlan({ nodes, edges }, 300, 300, 1, new Map([[2, 600]]));
+  const first = extendLayer(plan, [], 1);
+  expect(first.positions.map(node => node.id)).toEqual([1]);
+  expect(extendLayer(plan, first.positions, 3).positions.map(node => node.id)).toEqual([1, 2, 3]);
+});
+
 it('uses ties between two newcomers in the same zoom layer and reproduces their positions', () => {
   const nodes = [1, 2, 3].map(id => ({ id, name: String(id), photos: 1 }));
   const previous = [{ ...nodes[0], x: 150, y: 100, radius: 18, halfWidth: 22 }];

@@ -89,10 +89,10 @@ const drawing = computed(() => {
   const next = DETAIL_SCALES.findIndex(scale => scale > zoom.value);
   return prepared.value[Math.min(next < 0 ? DETAIL_SCALES.length - 1 : next - 1, prepared.value.length - 1)] ?? { width: width.value, height: height.value, positions: [] };
 });
-const localView = computed(() => viewportRelations(drawing.value, ranked.value, width.value, height.value, zoom.value, offset.value));
+const localView = computed(() => viewportRelations(drawing.value, ranked.value, width.value, height.value, zoom.value, offset.value, focus.value));
 const { combined, opacity, reducedMotion, active: fading } = useLayerFade(drawing);
 const paintView = computed(() => combined.value && combined.value !== drawing.value
-  ? viewportRelations(combined.value, ranked.value, width.value, height.value, zoom.value, offset.value) : localView.value);
+  ? viewportRelations(combined.value, ranked.value, width.value, height.value, zoom.value, offset.value, focus.value) : localView.value);
 const useCanvas = computed(() => moving.value || fading.value);
 const settledView = computed<ReturnType<typeof viewportRelations>>(previous => useCanvas.value && previous ? previous : localView.value);
 const drawnLinks = computed(() => settledView.value.links.map(link => ({ ...link, group: edgeGroups.value.get(link.edge) })));
@@ -117,7 +117,7 @@ watchPostEffect(() => {
   const { colors, muted, accent } = canvasColors.value, groups = edgeGroups.value, chosen = selected.value;
   const dashed = [5, 4], solid: number[] = [];
   const fadeBoundary = !reducedMotion.value;
-  for (const { from, to, weight, edge, boundaryOpacity } of links) {
+  for (const { from, to, x1, y1, x2, y2, weight, edge, boundaryOpacity } of links) {
     const group = groups.get(edge), active = edge === chosen;
     context.strokeStyle = active ? accent : (group != null && colors.get(group)) || muted;
     const visibility = alpha.size ? Math.min(alpha.get(from.id) ?? 1, alpha.get(to.id) ?? 1) : 1;
@@ -125,8 +125,8 @@ watchPostEffect(() => {
     context.lineWidth = .55 + 5.45 * weight ** 1.8;
     context.setLineDash(group == null ? dashed : solid);
     context.beginPath();
-    context.moveTo(from.x * scale + origin.x, from.y * scale + origin.y);
-    context.lineTo(to.x * scale + origin.x, to.y * scale + origin.y);
+    context.moveTo(x1 * scale + origin.x, y1 * scale + origin.y);
+    context.lineTo(x2 * scale + origin.x, y2 * scale + origin.y);
     context.stroke();
   }
 });
@@ -196,7 +196,7 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
                 <g v-for="link in drawnLinks" :key="link.edge.first + ':' + link.edge.second" class="edge" :opacity="reducedMotion ? undefined : link.boundaryOpacity" role="button" tabindex="0" :aria-label="`${name(link.edge.first)}与${name(link.edge.second)}，同框 ${link.edge.photos} 张`" @click="selectEdge(link.edge)" @keydown.enter.prevent="selectEdge(link.edge)" @keydown.space.prevent="selectEdge(link.edge)">
                   <title>{{ name(link.edge.first) }} × {{ name(link.edge.second) }} · {{ link.edge.photos }} 张</title>
                   <line :x1="link.from.x" :y1="link.from.y" :x2="link.to.x" :y2="link.to.y" stroke="transparent" stroke-width="16" />
-                  <line class="ink" :class="{ chosen: selected?.first === link.edge.first && selected?.second === link.edge.second }" :x1="link.from.x" :y1="link.from.y" :x2="link.to.x" :y2="link.to.y" :stroke="color(link.group)" :stroke-dasharray="link.group == null ? '5 4' : undefined" :opacity="highlighted === null ? edgeOpacity(link.weight, settledView.openness) : highlighted === link.from.id || highlighted === link.to.id ? .85 : .025" :stroke-width=".55 + 5.45 * link.weight ** 1.8" />
+                  <line class="ink" :class="{ chosen: selected?.first === link.edge.first && selected?.second === link.edge.second }" :x1="link.x1" :y1="link.y1" :x2="link.x2" :y2="link.y2" :stroke="color(link.group)" :stroke-dasharray="link.group == null ? '5 4' : undefined" :opacity="highlighted === null ? edgeOpacity(link.weight, settledView.openness) : highlighted === link.from.id || highlighted === link.to.id ? .85 : .025" :stroke-width=".55 + 5.45 * link.weight ** 1.8" />
                 </g>
                 </g></g>
                 <g>

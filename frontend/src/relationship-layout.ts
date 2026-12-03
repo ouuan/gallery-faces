@@ -1,5 +1,6 @@
 import type { components } from './schema';
 import { forceTargets } from './relationship-forces';
+import { extendFocus } from './relationship-radial';
 
 export type Graph = components['schemas']['RelationshipGraph'];
 export type Person = Graph['nodes'][number];
@@ -17,17 +18,18 @@ function layerBudget(width: number, scale: number) {
 }
 
 export function layoutPlan(graph: Graph, width: number, height: number, focus: number | null, labelWidths: Map<number, number>) {
-  const ranked = [...graph.edges].sort(byScore);
+  const ranked = graph.edges.filter(edge => focus === null || edge.first === focus || edge.second === focus).sort(byScore);
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
+  const scores = new Map(focus === null ? [] : ranked.map(edge => [partner(edge, focus), edge.score] as const));
   const order = focus === null ? [...graph.nodes].sort((left, right) => right.photos - left.photos || left.id - right.id).map(node => node.id)
-    : [focus, ...ranked.filter(edge => edge.first === focus || edge.second === focus).map(edge => partner(edge, focus))];
+    : [focus, ...scores.keys()];
   const maxPhotos = graph.nodes.reduce((max, node) => Math.max(max, node.photos), 1);
   const candidates = [...new Set(order)].filter(id => byId.has(id)).map(id => {
     const node = byId.get(id)!;
     const radius = 5 + 13 * Math.sqrt(node.photos / maxPhotos);
     return { ...node, radius, halfWidth: Math.max(radius + 4, (labelWidths.get(id) ?? node.name.length * 14) / 2 + 3) };
   });
-  return { width, height, ranked, focus, candidates };
+  return { width, height, ranked, focus, candidates, scores };
 }
 
 export function extendLayer(plan: ReturnType<typeof layoutPlan>, previous: LayoutPoint[], scale: number, last = false): Layer {
@@ -35,6 +37,7 @@ export function extendLayer(plan: ReturnType<typeof layoutPlan>, previous: Layou
   const positions = [...previous];
   const placed = new Set(positions.map(node => node.id));
   const budget = last ? candidates.length : layerBudget(width, scale);
+  if (plan.focus !== null && width && height) return extendFocus(plan, positions, scale, budget);
   const additions = candidates.filter(node => !placed.has(node.id)).slice(0, Math.max(0, budget - previous.length));
   if (!additions.length || !width || !height) return { width, height, positions };
   const targets = forceTargets(plan, previous, additions, scale);
@@ -77,31 +80,42 @@ export function hiddenInViewport(all: Point[], drawn: Set<number>, width: number
 }
 
 export function viewportRelations(drawing: Layer, ranked: Edge[], width: number, height: number,
-                                  scale: number, offset: { x: number; y: number }) {
+                                  scale: number, offset: { x: number; y: number }, focus: number | null = null) {
   const visible = new Map<number, LayoutPoint>();
+  let center: LayoutPoint | undefined;
   const interior = new Map<number, number>();
   const boundaryOpacity = new Map<number, number>();
   for (const node of drawing.positions) {
+    if (node.id === focus) center = node;
     const x = node.x * scale + offset.x, y = node.y * scale + offset.y;
-    if (x < 0 || x > width || y < 0 || y > height) continue;
+    if (x < 0 || x > width || y < 0 || y > height) {
+      if (node.id === focus && x + node.halfWidth >= 0 && x - node.halfWidth <= width &&
+          y + node.radius + 22 >= 0 && y - node.radius - 5 <= height) visible.set(node.id, node);
+      continue;
+    }
     visible.set(node.id, node);
     const clearance = Math.min(x, y, width - x, height - y);
     interior.set(node.id, Math.min(1, clearance / 48));
-    if (clearance < 24) {
+    if (node.id !== focus && clearance < 24) {
       const fraction = clearance / 24;
       boundaryOpacity.set(node.id, fraction * fraction * (3 - 2 * fraction));
     }
   }
-  const links: { edge: Edge; from: LayoutPoint; to: LayoutPoint; weight: number; boundaryOpacity: number }[] = [], rows: Edge[] = [];
+  const links: { edge: Edge; from: LayoutPoint; to: LayoutPoint; x1: number; y1: number; x2: number; y2: number; weight: number; boundaryOpacity: number }[] = [], rows: Edge[] = [];
   let length = 0;
   const maxWeight = Math.log1p(ranked[0]?.score ?? 1);
   for (const edge of ranked) {
-    const from = visible.get(edge.first), to = visible.get(edge.second);
-    if (!from && !to) continue;
+    if (!interior.has(edge.first) && !interior.has(edge.second)) continue;
     rows.push(edge);
+    const from = edge.first === focus ? center : visible.get(edge.first);
+    const to = edge.second === focus ? center : visible.get(edge.second);
     if (!from || !to) continue;
-    length += Math.hypot(from.x - to.x, from.y - to.y) * scale * interior.get(from.id)! * interior.get(to.id)!;
-    links.push({ edge, from, to, weight: Math.log1p(edge.score) / maxWeight,
+    const dx = to.x - from.x, dy = to.y - from.y, distance = Math.hypot(dx, dy) * scale;
+    const start = from.radius + (from.id === focus ? 4.5 : 1), end = to.radius + (to.id === focus ? 4.5 : 1);
+    if (distance <= start + end) continue;
+    length += distance * (interior.get(from.id) ?? 0) * (interior.get(to.id) ?? 0);
+    links.push({ edge, from, to, x1: from.x + dx * start / distance, y1: from.y + dy * start / distance,
+      x2: to.x - dx * end / distance, y2: to.y - dy * end / distance, weight: Math.log1p(edge.score) / maxWeight,
       boundaryOpacity: Math.min(boundaryOpacity.get(from.id) ?? 1, boundaryOpacity.get(to.id) ?? 1) });
   }
   const density = length / Math.max(1, width * height);
