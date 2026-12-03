@@ -153,17 +153,24 @@ const number = (count: number) => count.toLocaleString('zh-CN');
 const name = (id: number) => people.value.get(id)!.name;
 const color = (group?: number) => group == null ? 'var(--muted)' : palette.value.get(group) ?? 'var(--muted)';
 const photos = (ids: number[], exact = false) => relationshipPhotos(filter.value, ids, exact);
-function apply(value: Filter) { void router.push({ path: '/relationships', query: filterOnlyQuery(value) }); }
+function apply(value: Filter) { void router.push({ path: '/relationships', query: { ...filterOnlyQuery(value), person: route.query.person } }); }
+function updatePersonQuery(id: number | null) {
+  const person = route.query.person;
+  if ((id === null && person === undefined) || (id !== null && person === String(id))) return;
+  void router.push({ query: { ...route.query, person: id === null ? undefined : String(id) } });
+}
 function closeDrawer() { if (drawer.value) { drawer.value = false; apply(draft.value); } }
 function selectPerson(id: number | null) {
   if (layoutFocus.value !== focus.value) { prepared.value = []; complete.value = undefined; }
   layoutFocus.value = id;
   closeRanking(); focus.value = id; selected.value = null; rankLimit.value = 20; camera.reset();
+  updatePersonQuery(id);
 }
 function pickPerson(id: number | null) {
   if (id !== null || focus.value === null) { selectPerson(id); return; }
   closeRanking(); selected.value = null; rankLimit.value = 20;
   layoutFocus.value = null;
+  updatePersonQuery(null);
 }
 function activateNode(id: number) { pickPerson(id === focus.value ? null : id); }
 async function selectEdge(edge: Edge) {
@@ -172,7 +179,7 @@ async function selectEdge(edge: Edge) {
 }
 async function load() {
   const signal = requests.start();
-  selectPerson(null); data.value = { nodes: [], edges: [] };
+  data.value = { nodes: [], edges: [] };
   error.value = rangeError(filter.value.start, filter.value.end); loading.value = !error.value;
   if (error.value) return;
   try {
@@ -182,6 +189,13 @@ async function load() {
   finally { if (!signal.aborted) loading.value = false; }
 }
 watch(query, load, { immediate: true });
+watch([data, loading, () => route.query.person], ([graph, isLoading, value]) => {
+  if (isLoading) return;
+  const id = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : null;
+  if (id !== null && graph.nodes.some(node => node.id === id)) {
+    if (focus.value !== id) selectPerson(id);
+  } else if (focus.value !== null || value !== undefined) selectPerson(null);
+});
 watch(viewport, (element, _, cleanup) => {
   if (!element) return;
   function measure() { width.value = element!.clientWidth; height.value = element!.clientHeight; }
