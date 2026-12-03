@@ -1,13 +1,13 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { expect, test as base, type Page } from '@playwright/test';
+import { expect, test as base, type BrowserContext, type Page } from '@playwright/test';
 
 export const test = base.extend<{ guests: Page[]; dateRange: boolean }>({
   dateRange: [false, { option: true }],
-  guests: async ({ browser, baseURL, dateRange, timezoneId }, use) => {
+  guests: async ({ browser, dateRange, timezoneId }, use) => {
     const server = spawn('.venv/bin/python', ['tests/serve_room_fixture.py'], { cwd: '../backend', env: { ...process.env, PYTHONPATH: '.', FIXTURE_DATE_RANGE: dateRange ? '1' : '0' }, stdio: ['ignore', 'pipe', 'inherit'] });
     const exited = new Promise(resolve => server.once('exit', resolve));
-    const contexts = await Promise.all([{ width: 375, height: 667 }, { width: 1280, height: 860 }, { width: 390, height: 844 }].map(viewport => browser.newContext({ baseURL, viewport, timezoneId })));
+    const contexts: BrowserContext[] = [];
     try {
       let origin = '';
       for await (const line of createInterface({ input: server.stdout })) {
@@ -15,17 +15,15 @@ export const test = base.extend<{ guests: Page[]; dateRange: boolean }>({
       }
       expect(origin).toBeTruthy();
       await expect.poll(async () => fetch(origin + '/api/v1/health').then(response => response.ok).catch(() => false)).toBe(true);
-      for (const context of contexts) {
-        await context.route('**/api/v1/**', async route => {
-          const url = new URL(route.request().url());
-          try { await route.fulfill({ response: await route.fetch({ url: origin + url.pathname + url.search }) }); }
-          catch (error) { if (context.pages().length) throw error; }
-        });
-      }
+      for (const viewport of [{ width: 375, height: 667 }, { width: 1280, height: 860 }, { width: 390, height: 844 }])
+        contexts.push(await browser.newContext({ baseURL: origin, viewport, timezoneId }));
       await use(await Promise.all(contexts.map(context => context.newPage())));
     } finally {
-      await Promise.all(contexts.map(context => context.close()));
-      server.kill(); await exited;
+      try {
+        await Promise.all(contexts.map(context => context.close()));
+      } finally {
+        server.kill(); await exited;
+      }
     }
   },
 });

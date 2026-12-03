@@ -11,8 +11,9 @@ from PIL import Image, ImageDraw
 
 def serve(port=0):
     with TemporaryDirectory(dir='/tmp/gallery-faces', prefix='room-') as directory:
-        os.environ.update(DATA_DIR=directory, IMPORT_DIR=str(Path(directory) / 'imports'), ADMIN_PASSWORD='test-password')
-        from app import db
+        os.environ.update(DATA_DIR=directory, IMPORT_DIR=str(Path(directory) / 'imports'), ADMIN_PASSWORD='test-password',
+                          REQUEST_RATE_PER_SECOND='50')
+        from app import db, game_rooms
         from app.main import app
         from test_face_game import game_photo, seed
 
@@ -27,10 +28,17 @@ def serve(port=0):
         ImageDraw.Draw(image).rectangle((10, 10, 49, 39), fill='#3167aa')
         for identifier in images:
             image.save(db.DATA / 'images' / f'{identifier}.jpg')
+
+        class RoomFixtureServer(uvicorn.Server):
+            async def shutdown(self, sockets=None):
+                for room in game_rooms.rooms.values():
+                    room.event.set()
+                await super().shutdown(sockets)
+
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', port))
             print(f'ROOM_ORIGIN=http://127.0.0.1:{listener.getsockname()[1]}', flush=True)
-            uvicorn.Server(uvicorn.Config(app, access_log=False, log_level='error')).run(sockets=[listener])
+            RoomFixtureServer(uvicorn.Config(app, access_log=False, log_level='error')).run(sockets=[listener])
 
 
 if __name__ == '__main__':

@@ -115,7 +115,7 @@ cd ../frontend
 pnpm run types
 ```
 
-安装前后端依赖后，可直接运行端到端测试。Playwright 会启动独立的前后端，并使用临时空白图库，不会改动开发数据。若设置 `PLAYWRIGHT_BASE_URL`，测试会向指定服务写入数据，请仅指向使用空白图库、管理员密码为 `test-password` 的测试实例。
+安装前后端依赖后，可直接运行端到端测试。测试命令先构建前端，再由临时图库后端提供页面和 API，不会改动开发数据。若设置 `PLAYWRIGHT_BASE_URL`，测试会向指定服务写入数据，请仅指向使用空白图库、管理员密码为 `test-password` 的测试实例。
 
 ```sh
 cd frontend
