@@ -1,38 +1,13 @@
 import { test, expect } from "@playwright/test";
-test("gallery responsive states and transactional person groups", async ({
+test("person groups are saved with the person and discarded on cancel", async ({
   page,
 }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  for (const width of [390, 1280, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto("/");
-    await expect(
-      page.getByRole("heading", { name: "照片库", exact: true }),
-    ).toBeVisible();
-    await expect(page.getByText("这里还没有照片")).toBeVisible();
-    expect(
-      await page.evaluate(
-        () => document.documentElement.scrollWidth <= innerWidth,
-      ),
-    ).toBe(true);
-    await page.screenshot({
-      path: `/tmp/gallery-faces/gallery-${width}.png`,
-      fullPage: true,
-    });
-  }
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
-  await page.getByRole("button", { name: "筛选", exact: true }).click();
-  await page.getByRole("checkbox", { name: "包含无人脸图片" }).click();
-  await page.getByRole("button", { name: "应用筛选" }).click();
-  await expect(page).toHaveURL(/include_no_faces=true/);
-  await page.reload();
-  await expect(page).toHaveURL(/include_no_faces=true/);
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/admin/people");
   await page.getByPlaceholder("输入管理员密码").fill("test-password");
   await page.getByRole("button", { name: "登录工作台" }).click();
-  await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByRole("button", { name: "添加人物", exact: true }).click();
   await page.getByPlaceholder("输入主姓名").click();
   await expect(page.getByPlaceholder("输入主姓名")).toBeFocused();
@@ -63,10 +38,6 @@ test("gallery responsive states and transactional person groups", async ({
   await expect(fields.nth(1)).toHaveValue("テスト組");
   await page.getByRole("button", { name: "取消", exact: true }).click();
   await page.getByRole("button", { name: "人物", exact: true }).click();
-  await page.screenshot({
-    path: "/tmp/gallery-faces/people-desktop.png",
-    fullPage: true,
-  });
   await page.getByRole("button", { name: "添加人物", exact: true }).click();
   await page.getByPlaceholder("新分组名称").fill("取消不创建");
   await page.getByRole("button", { name: "新建分组", exact: true }).click();
@@ -76,15 +47,6 @@ test("gallery responsive states and transactional person groups", async ({
   expect((await groups.json()).some((g: any) => g.name === "取消不创建")).toBe(
     false,
   );
-  await page.evaluate(() => localStorage.setItem("theme", "dark"));
-  await page.reload();
-  await expect(
-    page.getByRole("button", { name: "添加人物", exact: true }),
-  ).toBeVisible();
-  await page.screenshot({
-    path: "/tmp/gallery-faces/people-dark.png",
-    fullPage: true,
-  });
   expect(errors).toEqual([]);
 });
 

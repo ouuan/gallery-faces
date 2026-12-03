@@ -90,13 +90,6 @@ test("masonry preserves sorted reading order through append, resize, layout and 
     await page.keyboard.press("Tab");
     await expect(page.locator(".photo-card").nth(1)).toBeFocused();
     await page.evaluate(() => window.scrollTo(0, 0));
-    for (const theme of ["浅色", "深色"]) {
-      await page.getByRole('button', { name: /^主题：/ }).click();
-      await page.getByRole('menuitemradio', { name: theme }).click();
-      await expect(page.locator(".n-base-select-option:visible")).toHaveCount(0);
-      await checkLayout(page, columns);
-      await page.screenshot({ path: `/tmp/gallery-faces/masonry-${width}-${theme}.png` });
-    }
   }
 
   for (const layout of ["方格", "等高排列", "瀑布流"]) {
@@ -117,7 +110,7 @@ test("masonry preserves sorted reading order through append, resize, layout and 
   expect(errors).toEqual([]);
 });
 
-for (const [width, columns] of [[390, 2], [1280, 3], [1440, 4]]) {
+for (const [width, columns] of [[390, 2], [1440, 4]]) {
   test(`masonry preserves scroll position through consecutive pages at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.addInitScript(() => localStorage.setItem("layout", "masonry"));

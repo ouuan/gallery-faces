@@ -6,14 +6,13 @@ for (const [movement, width] of [['jump', 390], ['scrub', 1440]] as const) {
     const thumbnails: number[] = [], originals: number[] = [];
     let peak = 0, queueReads = 0, cancelled = 0;
     const pending = new Set<Request>();
-    const completed: string[] = [];
     page.on('request', request => {
       if (!request.url().includes('thumbnail=true')) return;
       pending.add(request);
       peak = Math.max(peak, pending.size);
     });
     page.on('requestfinished', request => {
-      if (pending.delete(request)) completed.push(request.url());
+      pending.delete(request);
     });
     page.on('requestfailed', request => {
       if (pending.delete(request)) cancelled++;
@@ -74,13 +73,18 @@ for (const [movement, width] of [['jump', 390], ['scrub', 1440]] as const) {
     await expect.poll(() => page.locator('.face-box-editor img').evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(800);
     await expect(page).toHaveURL(/image=200/);
     // Return to the beginning and end to check reuse after the rapid movement.
+    const cached = await strip.locator('img[data-thumbnail]').evaluateAll(images => images
+      .filter((image): image is HTMLImageElement => image instanceof HTMLImageElement && image.naturalWidth > 0)
+      .map(image => Number(new URL(image.dataset.thumbnail!, location.href).pathname.split('/').pop())));
+    expect(cached).toContain(200);
+    const beforeReturn = thumbnails.length;
     await strip.evaluate(element => { element.scrollLeft = 0; });
     await expect(strip.locator('img').first()).toBeInViewport();
     await expect.poll(() => strip.locator('img').first().evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(800);
     await strip.evaluate(element => { element.scrollLeft = element.scrollWidth; });
     await expect(last).toBeInViewport();
     await page.waitForLoadState('networkidle');
-    expect(completed.length).toBe(new Set(completed).size);
+    expect(thumbnails.slice(beforeReturn).filter(id => cached.includes(id))).toEqual([]);
     expect(originals).toEqual([1, 200]);
     expect(queueReads).toBe(1);
   });

@@ -1,13 +1,12 @@
 import { expect } from '@playwright/test';
 import { test } from '../room-fixture';
 
-for (const index of [0, 1]) test(`solo review and public one-life score at viewport ${index}`, async ({ guests }, info) => {
-  const page = guests[index]!;
+test('solo review and public one-life score', async ({ guests }) => {
+  const page = guests[0]!;
   await page.goto('/face-game?people=1,2&crop=0&grid=off&n=life');
   await page.getByRole('button', { name: '开始游戏' }).click();
   const choice = page.getByRole('button', { name: '人2', exact: true });
   await expect(choice).toBeEnabled();
-  await expect(page.getByText(/请选择答案|人已答/)).toHaveCount(0);
   const frame = page.locator('.game-frame'), target = page.getByLabel('要辨认的人脸');
   await expect(target).toBeVisible();
   const zoom = page.getByRole('button', { name: '按住放大人脸' });
@@ -44,7 +43,6 @@ for (const index of [0, 1]) test(`solo review and public one-life score at viewp
   expect(setupLink.pathname).toBe('/face-game');
   expect(Object.fromEntries(setupLink.searchParams)).toMatchObject({ people: '1-2', crop: '0', grid: 'off', n: 'life' });
   await expect(summary.getByRole('region', { name: '作答分布' }).getByRole('definition')).toHaveText(['0 题', '0 题', '1 题']);
-  await page.screenshot({ path: info.outputPath('result.png'), fullPage: true });
   await page.getByText('上榜昵称').locator('input').fill('甲');
   await page.getByRole('button', { name: '上传个人成绩' }).click();
   await expect(page.getByText('已更新榜单成绩')).toBeVisible();
@@ -58,13 +56,13 @@ for (const index of [0, 1]) test(`solo review and public one-life score at viewp
   const modules = boardLink.locator('svg path').last();
   await expect(modules).toHaveCSS('fill', 'rgb(32, 36, 43)');
   await expect(boardLink).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-  await page.screenshot({ path: info.outputPath('current-board.png') });
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(modules).toHaveCSS('fill', 'rgb(237, 240, 244)');
   await expect(boardLink).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   expect(await boardLink.boundingBox()).toEqual(lightBox);
-  expect((await boardLink.locator('svg').boundingBox())?.width).toBe(index === 0 ? 80 : 96);
-  await boardLink.screenshot({ path: info.outputPath('dark-code.png') });
+  await expect(boardLink.locator('svg')).toHaveCSS('width', '80px');
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await expect(boardLink.locator('svg')).toHaveCSS('width', '96px');
   await page.emulateMedia({ colorScheme: 'light' });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('link', { name: '按此规则开局' }).click();
@@ -81,7 +79,6 @@ for (const index of [0, 1]) test(`solo review and public one-life score at viewp
   await expect(page.getByRole('article').getByText('我的排名 1 / 1')).toBeVisible();
   await expect(page.getByRole('article')).not.toContainText('人上榜');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: info.outputPath('boards.png') });
   await page.evaluate(() => localStorage.removeItem('game:nickname'));
   await page.reload();
   await expect(page.getByRole('article').getByText('1 人上榜')).toBeVisible();

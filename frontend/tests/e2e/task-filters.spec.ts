@@ -82,17 +82,6 @@ test("task filters combine multiple values and survive polling, actions, errors 
   await expect(currentPage).toHaveText("1");
   expect(queries.at(-1)!.getAll("status")).toEqual(["failed"]);
 
-  for (const width of [390, 1280]) {
-    await page.setViewportSize({ width, height: 900 });
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await page.clock.runFor(500);
-      await page.locator(".task-filters").scrollIntoViewIfNeeded();
-      await page.screenshot({ animations: "disabled", path: `/tmp/gallery-faces/task-filters-${width}-${colorScheme}.png` });
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    }
-  }
-
   delayNext = true;
   await select("任务类型", "人脸检测");
   await expect.poll(() => !!release).toBe(true);
@@ -117,8 +106,8 @@ test("task filters combine multiple values and survive polling, actions, errors 
   await expect(page.getByText("没有符合筛选条件的任务")).toBeVisible();
 });
 
-for (const width of [390, 1280]) test(`subtypes, imported and collapsed tiers at ${width}px`, async ({ page }) => {
-  await page.setViewportSize({ width, height: 900 });
+test('task subtype and tier filters retain focus across polling on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
   const queries: URLSearchParams[] = [];
   await page.route('**/api/v1/**', route => {
     const url = new URL(route.request().url());

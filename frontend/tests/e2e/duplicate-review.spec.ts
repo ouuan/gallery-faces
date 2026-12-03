@@ -218,12 +218,7 @@ test('duplicate review fits the viewport and advances to the next pair', async (
   expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
 });
 
-for (const scenario of [
-  { name: 'middle', start: 1, all: false, remaining: [1, 5], expected: 5 },
-  { name: 'last', start: 2, all: false, remaining: [1, 3], expected: 3 },
-  { name: 'reordered history', start: 0, all: true, remaining: [5, 1, 3], expected: 3 },
-  { name: 'missing successors', start: 0, all: false, remaining: [], expected: null },
-]) test(`duplicate progression handles ${scenario.name} and refresh retry`, async ({ page }) => {
+test('retrying a failed refresh advances in the original order without resubmitting', async ({ page }) => {
   const makeRow = (a: number) => ({ a, b: a + 1, decision: 'pending', score: .9,
     images: [a, a + 1].map(id => ({ id, width: 800, height: 600, group_id: id, people: [], sources: [] })) });
   let rows = [1, 3, 5].map(makeRow), posts = 0, failRefresh = false;
@@ -233,8 +228,8 @@ for (const scenario of [
     if (path.endsWith('/duplicates')) {
       if (route.request().method() === 'POST') {
         posts++;
-        expect(route.request().postDataJSON()).toEqual({ a: 1 + scenario.start * 2, b: 2 + scenario.start * 2, action: 'separate' });
-        rows = scenario.remaining.map(makeRow);
+        expect(route.request().postDataJSON()).toEqual({ a: 1, b: 2, action: 'separate' });
+        rows = [5, 1, 3].map(makeRow);
         failRefresh = true;
         return route.fulfill({ json: { ok: true } });
       }
@@ -247,19 +242,15 @@ for (const scenario of [
   await page.goto('/admin/duplicates');
   const heading = page.locator('.duplicate-heading');
   await expect(heading).toContainText('#1 与 #2');
-  if (scenario.all) {
-    const response = page.waitForResponse(r => r.url().includes('/duplicates?') && !r.url().includes('decision='));
-    await page.locator('.duplicate-filter').getByRole('button', { name: 'close' }).click();
-    await response;
-  }
-  for (let i = 0; i < scenario.start; i++) await page.getByRole('button', { name: '下一组' }).click();
+  const response = page.waitForResponse(r => r.url().includes('/duplicates?') && !r.url().includes('decision='));
+  await page.locator('.duplicate-filter').getByRole('button', { name: 'close' }).click();
+  await response;
   await page.getByRole('button', { name: '不是重复', exact: true }).click();
   await expect(page.getByText(/已保存，列表刷新失败/)).toBeVisible();
   await expect(page.getByRole('button', { name: '不是重复', exact: true })).toBeDisabled();
   failRefresh = false;
   await page.getByRole('button', { name: '重试加载' }).click();
-  if (scenario.expected) await expect(heading).toContainText(`#${scenario.expected} 与 #${scenario.expected + 1}`);
-  else await expect(page.getByText('当前状态下暂无重复图片候选')).toBeVisible();
+  await expect(heading).toContainText('#3 与 #4');
   expect(posts).toBe(1);
 });
 

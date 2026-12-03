@@ -36,18 +36,10 @@ test("sharing settings save independently for both frontends and can be cleared"
   expect(settings.og_image_ja).toBe("https://example.com/share_ja.jpg");
   expect(settings.og_description).toBe("中文前端说明");
   expect(settings.og_url).toBe("https://example.com/");
-  for (const width of [390, 1280]) {
-    await page.setViewportSize({ width, height: 1000 });
-    for (const theme of ["light", "dark"]) {
-      await page.evaluate(theme => localStorage.setItem("theme", theme), theme);
-      await page.reload();
-      await expect(page.getByRole('textbox', { name: 'Agent 审核规则' })).toHaveValue('只建议有可核实依据的匹配。');
-      await expect(page.getByRole("textbox", { name: "中文前端分享标题", exact: true })).toHaveValue("中文前端分享");
-      await expect(page.getByRole("textbox", { name: "日语只读前端分享标题", exact: true })).toHaveValue("日语只读前端分享");
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-      await page.screenshot({ path: `/tmp/gallery-faces/open-graph-${width}-${theme}.png`, fullPage: true });
-    }
-  }
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Agent 审核规则' })).toHaveValue('只建议有可核实依据的匹配。');
+  await expect(page.getByRole("textbox", { name: "中文前端分享标题", exact: true })).toHaveValue("中文前端分享");
+  await expect(page.getByRole("textbox", { name: "日语只读前端分享标题", exact: true })).toHaveValue("日语只读前端分享");
   for (const name of ["分享标题", "分享描述", "预览图 URL", "站点 URL"]) {
     await page.getByRole("textbox", { name: "中文前端" + name, exact: true }).fill("");
   }

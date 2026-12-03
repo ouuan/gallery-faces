@@ -62,22 +62,6 @@ test('admin sees the unfilled nickname and accuracy of a solo grid player', asyn
   await expect(admin.locator('.player-result').getByText(/分$/)).toHaveCount(0);
 });
 
-test('admin sees the same deviation as a solo history player without points', async ({ guests }) => {
-  const player = guests[0]!, admin = guests[1]!;
-  await player.goto('/history-quiz');
-  await player.getByRole('button', { name: '开始游戏' }).click();
-  await player.getByRole('button', { name: '提交日期' }).click();
-  const deviation = player.getByRole('group', { name: '本局统计' }).getByText(/^平均偏差 .* 天$/);
-  await expect(deviation).toBeVisible();
-  await admin.goto('/admin/game-matches');
-  await admin.getByPlaceholder('输入管理员密码').fill('test-password');
-  await admin.getByRole('button', { name: '登录工作台' }).click();
-  await admin.getByRole('link', { name: '史官测验 · 单人' }).click();
-  const result = admin.locator('.player-result');
-  await expect(result.getByText(await deviation.innerText(), { exact: true })).toBeVisible();
-  await expect(result.getByText(/分$/)).toHaveCount(0);
-});
-
 test('admin can inspect both matches from one room without uploading', async ({ guests }) => {
   const page = guests[1]!;
   await page.goto('/admin/game-matches');

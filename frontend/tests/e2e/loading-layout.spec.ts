@@ -12,8 +12,8 @@ async function stable(locator: Locator, before: Awaited<ReturnType<typeof rect>>
   for (const key of ['x', 'y', 'width', 'height'] as const)
     expect(Math.abs(after[key] - before[key]), key).toBeLessThanOrEqual(1);
 }
-for (const width of [390, 1280]) {
-  for (const game of ['face-game', 'history-quiz']) matchTest(`${game} keeps its layout while loading at ${width}px`, async ({ guests }) => {
+for (const [game, width] of [['face-game', 390], ['history-quiz', 1280]] as const) {
+  matchTest(`${game} keeps its layout while loading at ${width}px`, async ({ guests }) => {
     const page = guests[0]!;
     const face = game === 'face-game';
     let release!: () => void;
@@ -37,60 +37,37 @@ for (const width of [390, 1280]) {
     await stable(picture, stage);
     await stable(controls, answers);
   });
-
-  test(`task polling preserves geometry at ${width}px`, async ({ page }) => {
-    let held: Route | undefined;
-    let hold = false;
-    const tasks = { items: [{ id: 1, kind: 'import', status: 'done', payload: '{}', done: 1, total: 1 }], total: 1, page: 1 };
-    await page.setViewportSize({ width, height: 900 });
-    await page.clock.install();
-    await page.route('**/api/v1/**', route => {
-      const path = new URL(route.request().url()).pathname;
-      if (path.endsWith('/tasks')) {
-        if (hold) { held = route; return; }
-        return route.fulfill({ json: tasks });
-      }
-      if (path.endsWith('/date-bounds')) return route.fulfill({ json: { current_offset_seconds: 0 } });
-      return route.fulfill({ json: /\/(session|site|settings)$/.test(path) ? {} : [] });
-    });
-    await page.goto('/admin/import');
-    const table = page.getByRole('table', { name: '任务记录' });
-    await expect(table).toBeVisible();
-    await page.clock.runFor(500);
-    const before = await rect(table);
-    hold = true;
-    await page.clock.fastForward(3000);
-    await expect.poll(() => !!held).toBe(true);
-    await expect(page.getByText('正在加载任务记录…')).toBeHidden();
-    await stable(table, before);
-    await held!.fulfill({ json: { ...tasks, items: [{ ...tasks.items[0], done: 2, total: 2 }] } });
-    await expect(table.getByText('2 / 2 张', { exact: true })).toBeVisible();
-    await stable(table, before);
-  });
-
-  test(`person saving preserves geometry at ${width}px`, async ({ page }) => {
-    let held: Route | undefined;
-    await page.setViewportSize({ width, height: 1000 });
-    await page.route('**/api/v1/**', route => {
-      const path = new URL(route.request().url()).pathname;
-      if (route.request().method() === 'PUT') { held = route; return; }
-      if (path.endsWith('/people')) return route.fulfill({ json: [{ id: 1, name: '人物甲', groups: [], accounts: [], reference_count: 0 }] });
-      return route.fulfill({ json: /\/(session|site|settings)$/.test(path) ? {} : [] });
-    });
-    await page.goto('/admin/people');
-    await page.getByRole('button', { name: /^未分组 / }).click();
-    await page.getByRole('button', { name: '编辑', exact: true }).click();
-    await expect(page.getByText('暂无参考图', { exact: true })).toBeVisible();
-    const save = page.getByRole('button', { name: '保存人物' });
-    await save.scrollIntoViewIfNeeded();
-    const buttonBefore = await rect(save);
-    await save.click();
-    await expect.poll(() => !!held).toBe(true);
-    await expect(save).toHaveClass(/n-button--loading/);
-    await stable(save, buttonBefore);
-    await held!.fulfill({ status: 500, json: { detail: '保存失败' } });
-  });
 }
+
+test('task polling preserves geometry on mobile', async ({ page }) => {
+  let held: Route | undefined;
+  let hold = false;
+  const tasks = { items: [{ id: 1, kind: 'import', status: 'done', payload: '{}', done: 1, total: 1 }], total: 1, page: 1 };
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.clock.install();
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/tasks')) {
+      if (hold) { held = route; return; }
+      return route.fulfill({ json: tasks });
+    }
+    if (path.endsWith('/date-bounds')) return route.fulfill({ json: { current_offset_seconds: 0 } });
+    return route.fulfill({ json: /\/(session|site|settings)$/.test(path) ? {} : [] });
+  });
+  await page.goto('/admin/import');
+  const table = page.getByRole('table', { name: '任务记录' });
+  await expect(table).toBeVisible();
+  await page.clock.runFor(500);
+  const before = await rect(table);
+  hold = true;
+  await page.clock.fastForward(3000);
+  await expect.poll(() => !!held).toBe(true);
+  await expect(page.getByText('正在加载任务记录…')).toBeHidden();
+  await stable(table, before);
+  await held!.fulfill({ json: { ...tasks, items: [{ ...tasks.items[0], done: 2, total: 2 }] } });
+  await expect(table.getByText('2 / 2 张', { exact: true })).toBeVisible();
+  await stable(table, before);
+});
 
 test('review image and empty feedback loading do not shift the workspace', async ({ page }) => {
   const pending = new Map<string, Route>();

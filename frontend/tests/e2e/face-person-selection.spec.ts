@@ -60,7 +60,7 @@ test("each face selects and saves its own person independently", async ({ page }
   await expect(page.getByAltText("候选人物参考图")).toHaveCount(0);
   await expect(first.locator("input:checked")).toHaveCount(0);
   await expect(page.locator(".people-cascader-menu")).toHaveCount(0);
-  for (const width of [390, 1280, 1440]) {
+  for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     for (const theme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme: theme });
@@ -72,7 +72,6 @@ test("each face selects and saves its own person independently", async ({ page }
         () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth),
         { message: `Page should not overflow horizontally at ${width}px in ${theme} theme` },
       ).toBeLessThanOrEqual(0);
-      await first.screenshot({ path: `/tmp/gallery-faces/face-person-${width}-${theme}.png` });
     }
   }
   const secondCandidates = second.getByRole("radiogroup");

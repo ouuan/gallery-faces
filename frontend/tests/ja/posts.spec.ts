@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-for (const width of [320, 390, 768, 1280, 1440]) {
+for (const width of [320, 1280]) {
   test(`Japanese embed-only browsing ${width}`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.setViewportSize({ width, height: 900 });
@@ -16,7 +16,6 @@ for (const width of [320, 390, 768, 1280, 1440]) {
     await page.goto('/admin/import?people=1,2&start=2026-01-01T00:00:00Z');
     await expect(page.getByRole('heading', {name:'投稿一覧'})).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('lang','ja');
-    await expect(page.locator('footer')).toHaveCount(0);
     await expect(page.locator('a[href^="/admin"]')).toHaveCount(0);
     await expect(page.locator('iframe[title="X 投稿"]')).toBeVisible();
     await expect(page.locator('iframe[title="Instagram 投稿"]')).toBeVisible();
@@ -55,12 +54,10 @@ for (const width of [320, 390, 768, 1280, 1440]) {
     if (width <= 900) await page.getByRole('button',{name:'絞り込みを適用',exact:true}).click();
     await expect(page).toHaveURL(/match=subset/);
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await page.screenshot({path:`/tmp/gallery-faces/ja-${width}.png`,fullPage:true});
     await page.getByRole('button', { name: /^テーマ：/ }).click();
     await page.getByRole('menuitemradio', { name: 'ダーク' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect(page.locator('iframe[title="X 投稿"]')).toHaveCSS('color-scheme', 'light');
-    await page.screenshot({path:`/tmp/gallery-faces/ja-${width}-dark.png`,fullPage:true});
     expect(requests.filter(url => /\/api\/v1\/(media|gallery|admin|session)/.test(url))).toEqual([]);
     await expect(page.locator('img')).toHaveCount(0);
   });

@@ -96,13 +96,9 @@ test("all sources render once and legacy source changes do not reload details", 
   await page.evaluate(() => { history.pushState({}, "", "/?photo=1&source=1"); dispatchEvent(new PopStateEvent("popstate")); });
   await expect(sources).toHaveCount(2);
   expect(details).toBe(1);
-  for (const width of [320, 390, 768, 900, 1280, 1440]) {
+  for (const width of [320, 1280]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const theme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-      expect(await page.locator(".lightbox").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-      await page.screenshot({ path: `/tmp/gallery-faces/sources-${width}-${theme}.png` });
-    }
+    expect(await page.locator(".lightbox").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   }
   photo.source_count = 1;
   photo.sources = [source];

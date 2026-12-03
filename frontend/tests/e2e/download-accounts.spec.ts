@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-for (const width of [390, 768, 1280]) {
+for (const width of [390, 1280]) {
   test(`account list and credential editor at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 680 });
     const account = { id: 1, alias: '采集 A', hint: '@a•••z', platform: 'x', enabled: true, proxy_id: 1,

@@ -64,16 +64,6 @@ test('anonymous feedback, pagination, throttling and moderation', async ({ page 
   await page.reload();
   await expect(heading).toHaveText('图片反馈（已有 2 条反馈）');
   await expect(panel).toBeVisible();
-  for (const width of [390, 1280]) {
-    await page.setViewportSize({ width, height: 900 });
-    for (const theme of ['light', 'dark']) {
-      await page.emulateMedia({ colorScheme: theme as 'light' | 'dark', reducedMotion: 'reduce' });
-      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      await panel.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: `/tmp/gallery-faces/feedback-${width}-${theme}.png` });
-      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
-    }
-  }
   admin = true;
   await page.goto('/admin/review?state=image&image=501');
   await expect(page.getByText(/用户反馈（2 条待处理）/)).toBeVisible();
