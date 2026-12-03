@@ -1,7 +1,6 @@
 from collections import Counter, defaultdict
 from itertools import combinations
 
-import networkx as nx
 from pydantic import BaseModel
 
 from .list_queries import gallery_matches
@@ -11,7 +10,6 @@ class PersonNode(BaseModel):
     id: int
     name: str
     photos: int
-    circle: int
 
 
 class Relationship(BaseModel):
@@ -56,17 +54,12 @@ def graph(db, people, match, source, args, include_no_faces):
             posts = best[pair]
             for post in post_counts:
                 posts[post] = min(size, posts.get(post, size))
-    network = nx.Graph()
-    network.add_nodes_from(sorted(people_counts))
     edges = []
     for pair, posts in sorted(best.items()):
         first, second = pair
         score = sum(count * 2 / (size * (size - 1)) for size, count in Counter(posts.values()).items())
-        network.add_edge(first, second, weight=score)
         edges.append(dict(first=first, second=second, photos=photo_counts[pair], duos=duo_counts[pair],
                           posts=len(posts), score=score))
-    circles = nx.community.louvain_communities(network, seed=42) if edges else [{person} for person in network]
-    memberships = {person: min(circle) for circle in circles for person in circle}
-    nodes = [dict(id=person, name=name, photos=people_counts[person], circle=memberships[person])
+    nodes = [dict(id=person, name=name, photos=people_counts[person])
              for person, name in db.execute('SELECT id,name FROM people ORDER BY id') if person in people_counts]
     return dict(nodes=nodes, edges=edges)

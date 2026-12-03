@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, watchPostEffect } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { NAlert, NButton, NDrawer, NDrawerContent, NSelect, useMessage } from 'naive-ui';
 import { ArrowLeft, House, Minus, Network, Plus, SlidersHorizontal } from '@lucide/vue';
@@ -14,8 +14,9 @@ import { api } from './api';
 import { rangeError } from './date-range';
 import { clearFilters, filterOnlyQuery, fromQuery, hasFilters, relationshipPhotos, type Filter } from './filters';
 import { usePageTitle } from './page-title';
-import { byScore, chart, extendChart, hiddenInViewport, viewportRelations, type Edge, type Graph } from './relationship-layout';
+import { byScore, edgeOpacity, hiddenInViewport, viewportRelations, type Edge, type Graph, type Layer } from './relationship-layout';
 import { DETAIL_SCALES, MAX_GRAPH_ZOOM, useGraphCamera } from './use-graph-camera';
+import { useLayerFade } from './use-layer-fade';
 import { useLibrary } from './store';
 import { useLatestRequest } from './use-latest-request';
 
@@ -29,7 +30,8 @@ const focus = ref<number | null>(null), selected = shallowRef<Edge | null>(null)
 const viewport = ref<HTMLElement>(), detail = ref<HTMLElement>(), width = ref(0);
 const height = ref(0);
 const camera = useGraphCamera(viewport);
-const { zoom, offset, dragging } = camera;
+const { zoom, offset, dragging, moving } = camera;
+const motionCanvas = ref<HTMLCanvasElement>();
 const rankLimit = ref(20);
 const wideScreen = matchMedia('(min-width: 1000px)'), compact = ref(!wideScreen.matches);
 const sheet = shallowRef<ReturnType<typeof viewportRelations> | null>(null), sheetEdge = shallowRef<Edge | null>(null);
@@ -58,21 +60,21 @@ function sharedGroup(first: number, second: number) {
   const other = memberships.value.get(second)?.groups;
   return memberships.value.get(first)?.groups.find(id => other?.includes(id));
 }
-const drawnLinks = computed(() => (isOverview.value ? drawing.value.links : localView.value.links).map(link => ({
-  ...link, group: sharedGroup(link.from.id, link.to.id),
-})));
-type Layer = ReturnType<typeof chart>;
+const highlighted = ref<number | null>(null);
+const edgeGroups = computed(() => new Map(ranked.value.map(edge => [edge, sharedGroup(edge.first, edge.second)])));
 const prepared = shallowRef<Layer[]>([]), complete = shallowRef<Layer>();
-const layers = [computed(() => chart(data.value, width.value, 1, focus.value, height.value))];
-for (const scale of DETAIL_SCALES.slice(1)) {
-  const index = layers.length, previous = layers[index - 1];
-  layers.push(computed(() => prepared.value[index] ?? extendChart(previous.value, chart(data.value, width.value, scale, focus.value, height.value), scale)));
-}
-watch(layers[0], (initial, _, cleanup) => {
-  prepared.value = []; complete.value = undefined;
-  if (!initial.width || !initial.height || !data.value.nodes.length) return;
-  const total = focus.value === null ? data.value.nodes.length : ranked.value.length + 1;
-  if (initial.positions.length === total) { complete.value = initial; return; }
+const labelWidths = computed(() => {
+  const context = document.createElement('canvas').getContext('2d');
+  const widths = new Map<number, number>();
+  if (context && viewport.value) {
+    context.font = `600 13px ${getComputedStyle(viewport.value).fontFamily}`;
+    for (const node of data.value.nodes) widths.set(node.id, context.measureText(node.name).width);
+  }
+  return widths;
+});
+watch([data, width, height, focus, labelWidths], ([graph, width, height, focus, labelWidths], _, cleanup) => {
+  prepared.value = []; complete.value = undefined; highlighted.value = null;
+  if (!width || !height || !graph.nodes.length) return;
   const worker = new Worker(new URL('./relationship-layers.worker.ts', import.meta.url), { type: 'module' });
   worker.onmessage = ({ data: { index, layer, done } }: MessageEvent<{ index: number; layer: Layer; done: boolean }>) => {
     const updated = [...prepared.value];
@@ -80,17 +82,56 @@ watch(layers[0], (initial, _, cleanup) => {
     prepared.value = updated;
     if (done) complete.value = layer;
   };
-  worker.postMessage({ graph: data.value, initial, focus: focus.value, scales: DETAIL_SCALES.slice(1), total });
+  worker.postMessage({ graph, width, height, focus, labelWidths, scales: DETAIL_SCALES });
   cleanup(() => worker.terminate());
 }, { immediate: true });
 const drawing = computed(() => {
   const next = DETAIL_SCALES.findIndex(scale => scale > zoom.value);
-  return layers[next < 0 ? layers.length - 1 : next - 1].value;
+  return prepared.value[Math.min(next < 0 ? DETAIL_SCALES.length - 1 : next - 1, prepared.value.length - 1)] ?? { width: width.value, height: height.value, positions: [] };
 });
 const localView = computed(() => viewportRelations(drawing.value, ranked.value, width.value, height.value, zoom.value, offset.value));
+const { combined, opacity, reducedMotion, active: fading } = useLayerFade(drawing);
+const paintView = computed(() => combined.value && combined.value !== drawing.value
+  ? viewportRelations(combined.value, ranked.value, width.value, height.value, zoom.value, offset.value) : localView.value);
+const useCanvas = computed(() => moving.value || fading.value);
+const settledView = computed<ReturnType<typeof viewportRelations>>(previous => useCanvas.value && previous ? previous : localView.value);
+const drawnLinks = computed(() => settledView.value.links.map(link => ({ ...link, group: edgeGroups.value.get(link.edge) })));
+const canvasColors = computed(() => {
+  const colors = palette.value;
+  const style = getComputedStyle(document.documentElement);
+  return { colors, muted: style.getPropertyValue('--muted').trim(), accent: style.getPropertyValue('--accent').trim() };
+});
+watchPostEffect(() => {
+  const canvas = motionCanvas.value;
+  if (!useCanvas.value || !canvas) return;
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  const pixelWidth = Math.round(width.value * ratio), pixelHeight = Math.round(height.value * ratio);
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, width.value, height.value);
+  const { links, openness } = paintView.value, scale = zoom.value, origin = offset.value;
+  const alpha = opacity.value;
+  const { colors, muted, accent } = canvasColors.value, groups = edgeGroups.value, chosen = selected.value;
+  const dashed = [5, 4], solid: number[] = [];
+  const fadeBoundary = !reducedMotion.value;
+  for (const { from, to, weight, edge, boundaryOpacity } of links) {
+    const group = groups.get(edge), active = edge === chosen;
+    context.strokeStyle = active ? accent : (group != null && colors.get(group)) || muted;
+    const visibility = alpha.size ? Math.min(alpha.get(from.id) ?? 1, alpha.get(to.id) ?? 1) : 1;
+    context.globalAlpha = visibility * (fadeBoundary ? boundaryOpacity : 1) * (active ? 1 : edgeOpacity(weight, openness));
+    context.lineWidth = .55 + 5.45 * weight ** 1.8;
+    context.setLineDash(group == null ? dashed : solid);
+    context.beginPath();
+    context.moveTo(from.x * scale + origin.x, from.y * scale + origin.y);
+    context.lineTo(to.x * scale + origin.x, to.y * scale + origin.y);
+    context.stroke();
+  }
+});
 const drawnIds = computed(() => new Set(drawing.value.positions.map(node => node.id)));
 const hiddenCount = computed(() => complete.value ? hiddenInViewport(complete.value.positions, drawnIds.value, width.value, height.value, zoom.value, offset.value) : null);
-const isOverview = computed(() => zoom.value === 1 && offset.value.x === 0 && offset.value.y === 0);
 function openRanking() { sheet.value = localView.value; rankLimit.value = 20; }
 async function showSheetEdge(edge: Edge) {
   sourceRow = document.activeElement as HTMLElement; sheetEdge.value = edge;
@@ -149,23 +190,22 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
           <div class="map-frame">
             <div ref="viewport" class="map-scroll" :class="{ dragging }" tabindex="0" aria-label="人物关系图画布，可拖动平移，滚轮或双指缩放"
               @pointerdown="camera.down" @pointermove="camera.pan" @pointerup="camera.up" @pointercancel="camera.up" @lostpointercapture="camera.up" @wheel.prevent="camera.wheel" @click.capture="camera.click">
+              <canvas v-show="useCanvas" ref="motionCanvas" class="motion-edges" aria-hidden="true" />
               <svg v-if="width" width="100%" height="100%" role="group" aria-label="同框关系">
-                <g :transform="`translate(${offset.x} ${offset.y}) scale(${zoom})`">
-                <TransitionGroup name="detail-fade" tag="g">
-                <g v-for="link in drawnLinks" :key="link.edge.first + ':' + link.edge.second" class="edge" role="button" tabindex="0" :aria-label="`${name(link.edge.first)}与${name(link.edge.second)}，同框 ${link.edge.photos} 张`" @click="selectEdge(link.edge)" @keydown.enter.prevent="selectEdge(link.edge)" @keydown.space.prevent="selectEdge(link.edge)">
+                <g v-show="!useCanvas" :transform="useCanvas ? undefined : `translate(${offset.x} ${offset.y}) scale(${zoom})`"><g v-memo="[drawnLinks, selected, highlighted, palette, reducedMotion]">
+                <g v-for="link in drawnLinks" :key="link.edge.first + ':' + link.edge.second" class="edge" :opacity="reducedMotion ? undefined : link.boundaryOpacity" role="button" tabindex="0" :aria-label="`${name(link.edge.first)}与${name(link.edge.second)}，同框 ${link.edge.photos} 张`" @click="selectEdge(link.edge)" @keydown.enter.prevent="selectEdge(link.edge)" @keydown.space.prevent="selectEdge(link.edge)">
                   <title>{{ name(link.edge.first) }} × {{ name(link.edge.second) }} · {{ link.edge.photos }} 张</title>
                   <line :x1="link.from.x" :y1="link.from.y" :x2="link.to.x" :y2="link.to.y" stroke="transparent" stroke-width="16" />
-                  <line class="ink" :class="{ chosen: selected?.first === link.edge.first && selected?.second === link.edge.second }" :x1="link.from.x" :y1="link.from.y" :x2="link.to.x" :y2="link.to.y" :stroke="color(link.group)" :stroke-dasharray="link.group == null ? '5 4' : undefined" :opacity="0.22 + link.weight * 0.56" :stroke-width="0.7 + link.weight * 5.3" />
+                  <line class="ink" :class="{ chosen: selected?.first === link.edge.first && selected?.second === link.edge.second }" :x1="link.from.x" :y1="link.from.y" :x2="link.to.x" :y2="link.to.y" :stroke="color(link.group)" :stroke-dasharray="link.group == null ? '5 4' : undefined" :opacity="highlighted === null ? edgeOpacity(link.weight, settledView.openness) : highlighted === link.from.id || highlighted === link.to.id ? .85 : .025" :stroke-width=".55 + 5.45 * link.weight ** 1.8" />
                 </g>
-                </TransitionGroup>
-                <TransitionGroup name="detail-fade" tag="g">
-                <g v-for="node in drawing.positions" :key="node.id" class="node" role="button" tabindex="0" :aria-label="`${node.name}，入镜 ${node.photos} 张`" :transform="`translate(${node.x} ${node.y}) scale(${1 / zoom})`" @click="selectPerson(node.id)" @keydown.enter.prevent="selectPerson(node.id)" @keydown.space.prevent="selectPerson(node.id)">
+                </g></g>
+                <g>
+                <g v-for="node in paintView.visible.values()" :key="node.id" class="node" role="button" :tabindex="localView.visible.has(node.id) ? 0 : -1" :aria-hidden="!localView.visible.has(node.id) || undefined" :style="{ pointerEvents: localView.visible.has(node.id) ? undefined : 'none' }" :opacity="(opacity.get(node.id) ?? 1) * (reducedMotion ? 1 : paintView.boundaryOpacity.get(node.id) ?? 1)" :aria-label="`${node.name}，入镜 ${node.photos} 张`" :transform="`translate(${node.x * zoom + offset.x} ${node.y * zoom + offset.y})`" @pointerenter="!moving && (highlighted = node.id)" @pointerleave="highlighted = null" @focus="highlighted = node.id" @blur="highlighted = null" @click="selectPerson(node.id)" @keydown.enter.prevent="selectPerson(node.id)" @keydown.space.prevent="selectPerson(node.id)">
                   <title>{{ node.name }} · {{ memberships.get(node.id)?.primary?.name ?? '未分组' }} · {{ number(node.photos) }} 张</title><circle r="22" fill="transparent" />
                   <circle v-if="node.id === focus" :r="node.radius + 4" fill="none" :stroke="color(memberships.get(node.id)?.primary?.id)" />
                   <circle :r="node.radius" :fill="color(memberships.get(node.id)?.primary?.id)" stroke="var(--panel)" stroke-width="2" />
                   <text text-anchor="middle" :y="node.radius + 16">{{ node.name }}</text>
                 </g>
-                </TransitionGroup>
                 </g>
               </svg>
             </div>
@@ -182,7 +222,7 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
             <RelationshipDetail :edge="selected" :people="people" :filter="filter" @focus="selectPerson" />
           </section>
           <section class="rank"><div v-if="person || !compact" class="detail-head"><div><h2>{{ person ? '同框伙伴' : '高分同框关系' }}</h2><p v-if="person" class="muted">{{ person.name }}入镜 <router-link class="relationship-count-link" :to="photos([person.id])">{{ number(person.photos) }} 张</router-link> · {{ localView.rows.length }} 位伙伴</p></div></div>
-            <RelationshipRanking :view="localView" :limit="compact ? 3 : rankLimit" :people="people" :filter="filter" :focus="focus" @select="selectEdge" />
+            <RelationshipRanking :view="settledView" :limit="compact ? 3 : rankLimit" :people="people" :filter="filter" :focus="focus" @select="selectEdge" />
             <n-button v-if="compact && localView.rows.length > 3" class="more" block aria-haspopup="dialog" @click="openRanking">查看全部 {{ number(localView.rows.length) }} 对关系</n-button>
             <n-button v-else-if="!compact && rankLimit < localView.rows.length" class="more" @click="rankLimit += 50">显示更多关系</n-button>
           </section>
@@ -227,12 +267,8 @@ h2 { font-size: 18px; margin: 0; }.map-frame { border: 1px solid var(--line); ba
 .sheet-body { --ranking-top: 0px; --ranking-bg: var(--panel); height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px max(16px, env(safe-area-inset-bottom)); background: var(--panel); }
 @media(max-width: 720px) { .heading { margin-bottom: 16px; }.map-scroll { height: 400px; }.map-foot { gap: 6px; padding-left: 8px; } }
 .edge line { vector-effect: non-scaling-stroke; }
-.detail-fade-leave-active { pointer-events: none; }
-@media (prefers-reduced-motion: no-preference) {
-  .detail-fade-enter-active { transition: opacity 200ms ease-out; }
-  .detail-fade-leave-active { transition: opacity 140ms ease-in; }
-  .detail-fade-enter-from, .detail-fade-leave-to { opacity: 0; }
-}
+.map-scroll, .map-scroll svg { position: relative; }
+.motion-edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 @media (min-width: 1000px) {
   .relationships { height: calc(100dvh - var(--site-header-height)); min-height: 420px; display: flex; flex-direction: column; padding: 18px 24px 0; }
   .relationships .heading { max-width: none; margin-bottom: 12px; }

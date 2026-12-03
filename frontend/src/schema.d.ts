@@ -3410,8 +3410,6 @@ export interface components {
             name: string;
             /** Photos */
             photos: number;
-            /** Circle */
-            circle: number;
         };
         /** PhotoDraw */
         PhotoDraw: {

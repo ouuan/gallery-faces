@@ -38,7 +38,7 @@ def test_relationships_and_gallery_intersections(client):
     assert client.get(path, params={'publishers': 'x:bob'}).json()['edges'][0]['photos'] == 1
     assert client.get(path, params={'people': '100'}).json() == {'nodes': [], 'edges': []}
     single = client.get(path, params={'people': '1'}).json()
-    assert [(node['id'], node['photos']) for node in single['nodes']] == [(1, 4)]
+    assert single['nodes'] == [dict(id=1, name='1', photos=4)]
     assert single['edges'] == []
     for mode in ['any', 'all', 'subset', 'exact']:
         filters = {'people': '1,3', 'match': mode}

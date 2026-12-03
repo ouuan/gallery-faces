@@ -1,14 +1,16 @@
-import { chart, extendChart, type Graph } from './relationship-layout';
+import { extendLayer, layoutPlan, type Graph, type LayoutPoint } from './relationship-layout';
 
-type Request = { graph: Graph; initial: ReturnType<typeof chart>; focus: number | null; scales: number[]; total: number };
+type Request = { graph: Graph; width: number; height: number; focus: number | null; labelWidths: Map<number, number>; scales: number[] };
 
 self.onmessage = ({ data }: MessageEvent<Request>) => {
-  const { graph, initial, focus, scales, total } = data;
-  let layer = initial;
+  const { graph, width, height, focus, labelWidths, scales } = data;
+  const plan = layoutPlan(graph, width, height, focus, labelWidths);
+  let positions: LayoutPoint[] = [];
   for (const [index, scale] of scales.entries()) {
-    layer = extendChart(layer, chart(graph, initial.width, scale, focus, initial.height), scale);
-    const done = layer.positions.length === total || index === scales.length - 1;
-    self.postMessage({ index: index + 1, layer, done });
+    const layer = extendLayer(plan, positions, scale, index === scales.length - 1);
+    positions = layer.positions;
+    const done = layer.positions.length === plan.candidates.length || index === scales.length - 1;
+    self.postMessage({ index, layer, done });
     if (done) break;
   }
   self.close();

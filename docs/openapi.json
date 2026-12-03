@@ -10638,18 +10638,13 @@
           "photos": {
             "type": "integer",
             "title": "Photos"
-          },
-          "circle": {
-            "type": "integer",
-            "title": "Circle"
           }
         },
         "type": "object",
         "required": [
           "id",
           "name",
-          "photos",
-          "circle"
+          "photos"
         ],
         "title": "PersonNode"
       },
