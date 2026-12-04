@@ -6907,7 +6907,7 @@ export interface operations {
                 people?: string;
                 match?: "any" | "all" | "exact" | "subset";
                 publishers?: string;
-                sort?: "default" | "newest" | "oldest" | "confidence";
+                sort?: "default" | "newest" | "oldest" | "confidence" | "unknown_faces";
                 /** @description Request a page instead of the legacy list. */
                 page?: number | null;
                 page_size?: number;

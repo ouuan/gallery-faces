@@ -77,7 +77,7 @@ test("changing review order resets the page, keeps filters and survives reload",
   await page.route("**/api/v1/admin/images?**", route => {
     const params = new URL(route.request().url()).searchParams;
     const number = Number(params.get('page'));
-    const id = params.get('sort') === 'confidence' ? 22 : number;
+    const id = params.get('sort') === 'unknown_faces' ? 33 : params.get('sort') === 'confidence' ? 22 : number;
     return route.fulfill({ json: { items: [{ id, faces: [], sources: [] }], page: number, page_size: 1, total: 2 } });
   });
   await page.goto('/admin/review?state=all&people=7&page=2&image=2');
@@ -88,6 +88,12 @@ test("changing review order resets the page, keeps filters and survives reload",
   await page.reload();
   await expect(order).toContainText('识别置信度：最低优先');
   await expect(page.getByRole('heading', { name: /图片 #22/ })).toBeVisible();
+  await order.click();
+  await page.getByText('未知人脸：从多到少', { exact: true }).click();
+  await expect(page).toHaveURL(/state=all&people=7&sort=unknown_faces&image=33$/);
+  await page.reload();
+  await expect(order).toContainText('未知人脸：从多到少');
+  await expect(page.getByRole('heading', { name: /图片 #33/ })).toBeVisible();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.locator('.review-toolbar').screenshot({ path: `/tmp/gallery-faces/review-sort-${width}.png` });

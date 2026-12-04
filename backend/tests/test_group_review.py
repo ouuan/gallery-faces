@@ -53,6 +53,18 @@ def test_review_sort_before_pagination(client):
         assert [item['id'] for page in pages for item in page['items']] == expected
 
 
+def test_unknown_face_sort_counts_only_unresolved_representative_faces(client):
+    member, rep, _, _, _ = seed()
+    with db.connect(True) as conn:
+        first_tie = image(conn)
+        second_tie = image(conn)
+        most = image(conn)
+        conn.executemany("INSERT INTO faces(image_id,box,locked,ignored) VALUES(?,'[0,0,10,10]',?,?)",
+                         [(member, 0, 0), (rep, 1, 0), (rep, 0, 1), (most, 0, 0)])
+    pages = [listing(client, 'all', sort='unknown_faces', page=number, page_size=2) for number in (1, 2)]
+    assert [item['id'] for page in pages for item in page['items']] == [most, first_tie, second_tie, rep]
+
+
 def test_confirm_only_representative_and_resolve_member_links(client):
     small, large, group, alice, bob = seed()
     rows = listing(client)

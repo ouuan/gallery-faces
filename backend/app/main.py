@@ -1829,7 +1829,7 @@ def admin_images(
     state: str = "review", image_id: int | None = None,
     start: str = "", end: str = "", people: str = "",
     match: PeopleMatch = "any", publishers: str = "",
-    sort: Literal['default', 'newest', 'oldest', 'confidence'] = 'default',
+    sort: Literal['default', 'newest', 'oldest', 'confidence', 'unknown_faces'] = 'default',
     page: int | None = Query(None, ge=1, description="Request a page instead of the legacy list."),
     page_size: int = Query(50, ge=1, le=100), _: None = Depends(admin)
 ):
@@ -1848,6 +1848,10 @@ def admin_images(
                 FROM faces f CROSS JOIN json_each(f.candidates) candidate WHERE f.image_id={representative}
                 AND f.ignored=0 AND f.locked=0 AND f.person_id=json_extract(candidate.value,'$.person_id'))'''
             order = 'sort_key ASC NULLS LAST,owner_id'
+        elif sort == 'unknown_faces':
+            key = f'''(SELECT count(*) FROM faces WHERE image_id={representative}
+                AND ignored=0 AND locked=0 AND person_id IS NULL)'''
+            order = 'sort_key DESC,owner_id'
         limit, offset = 500, 0
         if page is not None:
             total = db.execute(f'SELECT count(*) FROM {base}' + where, params).fetchone()[0]

@@ -60,6 +60,7 @@ const sortOptions = [
   { value: 'newest', label: '发布时间：最新优先' },
   { value: 'oldest', label: '发布时间：最早优先' },
   { value: 'confidence', label: '识别置信度：最低优先' },
+  { value: 'unknown_faces', label: '未知人脸：从多到少' },
 ];
 const sort = computed(() => sortOptions.find(option => option.value === route.query.sort)?.value ?? 'default');
 async function changeSort(value: string) {
