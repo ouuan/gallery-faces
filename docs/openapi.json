@@ -4910,6 +4910,22 @@
         }
       }
     },
+    "/api/v1/admin/duplicates/backfill": {
+      "get": {
+        "summary": "Duplicate Backfill Status",
+        "operationId": "duplicate_backfill_status_api_v1_admin_duplicates_backfill_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/duplicates": {
       "get": {
         "summary": "Duplicates",
@@ -5012,8 +5028,7 @@
                     {
                       "type": "array",
                       "items": {
-                        "type": "object",
-                        "additionalProperties": true
+                        "$ref": "#/components/schemas/DuplicateCandidate"
                       }
                     },
                     {
@@ -8188,6 +8203,128 @@
         ],
         "title": "DownloadAccount"
       },
+      "DuplicateCandidate": {
+        "properties": {
+          "a": {
+            "type": "integer",
+            "title": "A"
+          },
+          "b": {
+            "type": "integer",
+            "title": "B"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "auto",
+              "merge",
+              "separate"
+            ],
+            "title": "Decision"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "match_type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "whole",
+                  "padding",
+                  "crop"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Match Type"
+          },
+          "overlap_rects": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "prefixItems": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ],
+                    "type": "array",
+                    "maxItems": 4,
+                    "minItems": 4
+                  },
+                  {
+                    "prefixItems": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ],
+                    "type": "array",
+                    "maxItems": 4,
+                    "minItems": 4
+                  }
+                ],
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overlap Rects",
+            "description": "Left, top, right, bottom (exclusive) in oriented image pixels, ordered by a then b."
+          },
+          "images": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Images"
+          }
+        },
+        "type": "object",
+        "required": [
+          "a",
+          "b",
+          "decision",
+          "score",
+          "match_type",
+          "overlap_rects",
+          "images"
+        ],
+        "title": "DuplicateCandidate"
+      },
       "DuplicateInput": {
         "properties": {
           "a": {
@@ -8222,8 +8359,7 @@
         "properties": {
           "items": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/DuplicateCandidate"
             },
             "type": "array",
             "title": "Items"

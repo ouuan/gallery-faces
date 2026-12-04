@@ -162,7 +162,8 @@ def init():
         (DATA / folder).mkdir(parents=True, exist_ok=True)
     with startup_phase('database schema'), connect() as db:
         db.execute("PRAGMA journal_mode=WAL")
-        db.executescript(SCHEMA)
+        from . import duplicate_index
+        db.executescript(SCHEMA + duplicate_index.SCHEMA)
     with startup_phase('database migrations'), connect(True) as db:
         account_columns = {row[1] for row in db.execute('PRAGMA table_info(download_accounts)')}
         if 'round_pause_minutes' not in account_columns:
@@ -352,6 +353,9 @@ def init():
         db.execute("CREATE INDEX IF NOT EXISTS image_jpeg_thumbnail ON images(id) WHERE thumbnail_format='jpeg'")
         db.execute('CREATE INDEX IF NOT EXISTS image_filename ON images(filename)')
         db.execute('UPDATE schema_version SET version=23 WHERE version<23')
+        if db.execute('SELECT version FROM schema_version').fetchone()[0] < 24:
+            duplicate_index.migrate(db)
+            db.execute('UPDATE schema_version SET version=24')
     from .download_accounts import migrate_cookies
     migrate_cookies()
     with startup_phase('interrupted restore cleanup scan'), connect(True) as db:

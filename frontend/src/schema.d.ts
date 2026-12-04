@@ -1446,6 +1446,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/duplicates/backfill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Duplicate Backfill Status */
+        get: operations["duplicate_backfill_status_api_v1_admin_duplicates_backfill_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/duplicates": {
         parameters: {
             query?: never;
@@ -2494,6 +2511,44 @@ export interface components {
             /** Proxy Id */
             proxy_id: number | null;
         };
+        /** DuplicateCandidate */
+        DuplicateCandidate: {
+            /** A */
+            a: number;
+            /** B */
+            b: number;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "pending" | "auto" | "merge" | "separate";
+            /** Score */
+            score: number | null;
+            /** Match Type */
+            match_type: ("whole" | "padding" | "crop") | null;
+            /**
+             * Overlap Rects
+             * @description Left, top, right, bottom (exclusive) in oriented image pixels, ordered by a then b.
+             */
+            overlap_rects: [
+                [
+                    number,
+                    number,
+                    number,
+                    number
+                ],
+                [
+                    number,
+                    number,
+                    number,
+                    number
+                ]
+            ] | null;
+            /** Images */
+            images: {
+                [key: string]: unknown;
+            }[];
+        };
         /** DuplicateInput */
         DuplicateInput: {
             /** A */
@@ -2509,9 +2564,7 @@ export interface components {
         /** DuplicatePage */
         DuplicatePage: {
             /** Items */
-            items: {
-                [key: string]: unknown;
-            }[];
+            items: components["schemas"]["DuplicateCandidate"][];
             /** Total */
             total: number;
             /** Page */
@@ -7503,6 +7556,26 @@ export interface operations {
             };
         };
     };
+    duplicate_backfill_status_api_v1_admin_duplicates_backfill_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     duplicates_api_v1_admin_duplicates_get: {
         parameters: {
             query?: {
@@ -7526,9 +7599,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    }[] | components["schemas"]["DuplicatePage"];
+                    "application/json": components["schemas"]["DuplicateCandidate"][] | components["schemas"]["DuplicatePage"];
                 };
             };
             /** @description Validation Error */

@@ -50,7 +50,7 @@ test('compares post IDs and previews both images in place', async ({ page }) => 
     if (!path.endsWith('/duplicates')) return route.fulfill({ json: /\/(session|site)$/.test(path) ? {} : [] });
     return route.fulfill({ json: [[12, 11], [13], []].map((posts, index) => {
       const a = index * 2 + 1;
-      return { a, b: a + 1, decision: 'pending', score: .9, images: [[10, 11], posts].map((ids, side) => ({
+      return { a, b: a + 1, decision: 'pending', score: .9, match_type: index ? 'whole' : 'crop', images: [[10, 11], posts].map((ids, side) => ({
         id: a + side, width: 80, height: 60, group_id: a + side, people: [],
         sources: ids.map(id => ({ id, platform: 'x', author: 'same-author' })),
       })) };
@@ -58,6 +58,7 @@ test('compares post IDs and previews both images in place', async ({ page }) => 
   });
   await page.goto('/admin/duplicates');
   await expect(page.getByText('同一帖子', { exact: true })).toBeVisible();
+  await expect(page.locator('.duplicate-summary')).toContainText('重叠区域 SSIM 0.900');
   const compare = page.getByRole('button', { name: /按住对比/ });
   const left = page.getByAltText('重复图片候选 #1', { exact: true }), right = page.getByAltText('重复图片候选 #2');
   await compare.hover();
@@ -74,6 +75,7 @@ test('compares post IDs and previews both images in place', async ({ page }) => 
   await expect(left).toBeHidden();
   await page.keyboard.press('ArrowRight');
   await expect(page.getByText('不同帖子', { exact: true })).toBeVisible();
+  await expect(page.locator('.duplicate-summary')).toContainText('整图 SSIM 0.900');
   await expect(page.locator('.duplicate-image:visible')).toHaveCount(2);
   await page.keyboard.press('ArrowRight');
   await expect(page.getByText('帖子未知', { exact: true })).toBeVisible();

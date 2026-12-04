@@ -1057,7 +1057,7 @@ def test_nickname_schema_upgrade_preserves_existing_posts(client):
     with db.connect() as conn:
         assert conn.execute('SELECT author,author_name FROM posts').fetchone()['author'] == 'alice'
         assert 'coauthors' in {row[1] for row in conn.execute('PRAGMA table_info(posts)')}
-        assert [r[0] for r in conn.execute('SELECT version FROM schema_version')] == [23]
+        assert [r[0] for r in conn.execute('SELECT version FROM schema_version')] == [24]
 
 
 def test_reference_avatars_crop_selected_face_and_recover_legacy_uploads(client, monkeypatch):
@@ -1618,7 +1618,7 @@ def test_duplicate_review_follows_current_groups(client, monkeypatch, separate_f
         assert pending() == [(other, copy)]
     if automatic:
         (db.DATA / 'images' / 'fixture.jpg').touch()
-        monkeypatch.setattr(importer, 'pair_score', lambda *_: 1)
+        monkeypatch.setattr(importer, 'pair_match', lambda *_: importer.duplicate_vision.Match('whole', 1))
         importer.consider_pair(left, copy, config)
     else:
         decide(left, copy, 'merge')
@@ -1720,12 +1720,13 @@ def test_duplicate_review_score_order_and_status_filters(client):
     (.99, '0', 200, 'pending'),
 ])
 def test_duplicate_threshold_classification(client, monkeypatch, score, phash, width, decision):
-    (db.DATA / 'images' / 'fixture.jpg').write_bytes(b'fixture')
+    from PIL import Image
+    Image.new('RGB', (100, 100), 'red').save(db.DATA / 'images' / 'fixture.jpg')
     with db.connect(True) as conn:
         a, b = image(conn), image(conn)
         conn.execute("UPDATE images SET phash='0' WHERE id=?", (a,))
         conn.execute('UPDATE images SET phash=?,width=? WHERE id=?', (phash, width, b))
-    monkeypatch.setattr(importer, 'similarity', lambda *_: score)
+    monkeypatch.setattr(importer, 'pair_match', lambda *_: importer.duplicate_vision.Match('whole', score))
     importer.deduplicate(b)
     with db.connect() as conn:
         assert conn.execute('SELECT decision FROM duplicate_decisions').fetchone()[0] == decision

@@ -283,7 +283,9 @@ def test_cleanup_skips_inaccessible_candidate(client, tmp_path, monkeypatch):
 
 def test_unavailable_duplicate_deferred_without_blocking_import(client, tmp_path, monkeypatch):
     cold, _ = photo(tmp_path)
-    warm, _ = photo(tmp_path, 2, 'blue')
+    with db.connect(True) as conn:
+        conn.execute("UPDATE settings SET value='1' WHERE key='ssim_threshold'")
+    warm, _ = photo(tmp_path, 2, (245, 0, 0))
     with db.connect(True) as conn:
         conn.execute("UPDATE images SET phash='1',image_used=1")
     evict(cold, 'image')
@@ -291,7 +293,7 @@ def test_unavailable_duplicate_deferred_without_blocking_import(client, tmp_path
     original.unlink(missing_ok=True)
     monkeypatch.setattr(worker, 'download_media', lambda *args, **kwargs: (_ for _ in ()).throw(ValueError('gone')))
     monkeypatch.setattr(importer, 'phash', lambda _: '1')
-    new, _ = photo(tmp_path, 3, 'green')
+    new, _ = photo(tmp_path, 3, (232, 0, 0))
     with db.connect() as conn:
         assert conn.execute('SELECT 1 FROM pending_deduplications WHERE image_id=?', (new['id'],)).fetchone()
         assert conn.execute('SELECT 1 FROM duplicate_decisions WHERE a=? AND b=?', (warm['id'], new['id'])).fetchone()

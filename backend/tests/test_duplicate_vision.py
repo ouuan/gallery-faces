@@ -1,0 +1,112 @@
+import cv2
+import numpy as np
+import pytest
+from PIL import Image
+from skimage import data
+
+from app import db, duplicate_backfill, duplicate_index, duplicate_vision, importer
+from test_workflows import client
+
+
+def store(tmp_path, number, pixels):
+    path = tmp_path / f'photo-{number}.png'
+    Image.fromarray(pixels).save(path)
+    return importer.import_file(path, {'category': 'twitter', 'tweet_id': str(number), 'num': 1,
+                                      'user': {'name': 'alice'}})
+
+
+@pytest.mark.parametrize('variant,decision,kind', [('crop', 'pending', 'crop'), ('pattern', 'pending', 'crop'),
+                                                   ('padding', 'auto', 'padding')])
+def test_import_finds_transformed_versions(client, tmp_path, variant, decision, kind):
+    photo = data.astronaut()
+    if variant == 'crop':
+        other = cv2.resize(photo[100:409, 57:381], (216, 206), interpolation=cv2.INTER_AREA)
+    else:
+        other = np.pad(photo, ((34, 12), (20, 76), (0, 0)), constant_values=236)
+        if variant == 'pattern':
+            other[:, -64:] = cv2.blur(np.resize(photo, other[:, -64:].shape), (21, 21))
+    first = store(tmp_path, 1, photo)
+    second = store(tmp_path, 2, other)
+    result, = client.get('/api/v1/admin/duplicates').json()
+    assert (result['a'], result['b'], result['decision'], result['match_type']) == (first, second, decision, kind)
+    assert result['score'] > .94 and len(result['overlap_rects']) == 2
+    if variant == 'crop':
+        with db.connect() as connection:
+            hashes = [int(row[0], 16) for row in connection.execute('SELECT phash FROM images')]
+            assert (hashes[0] ^ hashes[1]).bit_count() > 10
+
+
+def test_local_change_rejected_before_queue_and_on_legacy_review(client, tmp_path):
+    photo = data.astronaut()
+    changed = photo.copy()
+    changed[99:106, 195:207] = photo[109:116, 195:207]
+    first = store(tmp_path, 1, photo)
+    second = store(tmp_path, 2, changed)
+    store(tmp_path, 3, changed[60:420, 70:430])
+    with db.connect(True) as connection:
+        assert connection.execute('SELECT kind FROM duplicate_checks WHERE a=? AND b=?', (first, second)).fetchone()[0] == 'different'
+        assert not connection.execute('SELECT 1 FROM duplicate_decisions WHERE a=?', (first,)).fetchone()
+        connection.execute('DELETE FROM duplicate_checks WHERE a=? AND b=?', (first, second))
+        connection.execute("INSERT INTO duplicate_decisions VALUES(?,?,'pending',.99)", (first, second))
+        connection.execute('INSERT INTO duplicate_backfill(image_id) VALUES(?)', (first,))
+    assert duplicate_backfill.step()
+    db.init()
+    assert duplicate_backfill.step()
+    with db.connect() as connection:
+        assert connection.execute('SELECT outcome FROM duplicate_checks WHERE a=? AND b=?', (first, second)).fetchone()[0] == 'withdrawn'
+        assert not connection.execute('SELECT 1 FROM duplicate_decisions WHERE a=?', (first,)).fetchone()
+    assert client.get('/api/v1/admin/duplicates/backfill').json()['pairs']['withdrawn'] == 1
+
+
+def test_backfill_defers_and_resumes_using_local_original(client, tmp_path, monkeypatch):
+    photo = data.astronaut()
+    first = store(tmp_path, 1, photo)
+    second = store(tmp_path, 2, photo[24:312, 48:384])
+    with db.connect(True) as connection:
+        connection.execute('DELETE FROM duplicate_decisions')
+        connection.execute('DELETE FROM duplicate_checks')
+        connection.execute('DELETE FROM duplicate_features')
+        connection.execute('DELETE FROM duplicate_words')
+        connection.execute('INSERT INTO duplicate_backfill(image_id) SELECT id FROM images')
+        row = connection.execute('SELECT * FROM images WHERE id=?', (second,)).fetchone()
+    monkeypatch.setattr(duplicate_index.media_cache, 'start_recovery', lambda *_: pytest.fail('background network fetch'))
+    (db.DATA / 'images' / row['filename']).unlink()
+    original = db.DATA / 'originals' / row['original_filename']
+    original.rename(tmp_path / 'cold.png')
+    while duplicate_backfill.step():
+        pass
+    with db.connect(True) as connection:
+        assert connection.execute('SELECT count(*) FROM duplicate_backfill WHERE retry_at>0').fetchone()[0] >= 1
+        connection.execute('UPDATE duplicate_backfill SET retry_at=0')
+    (tmp_path / 'cold.png').rename(original)
+    while duplicate_backfill.step():
+        pass
+    result, = client.get('/api/v1/admin/duplicates?decision=pending').json()
+    assert [result['a'], result['b']] == [first, second]
+
+
+def test_manual_judgment_during_verification_wins(client, tmp_path, monkeypatch):
+    first = store(tmp_path, 1, data.astronaut())
+    second = store(tmp_path, 2, data.astronaut()[12:460, 70:430])
+    with db.connect(True) as connection:
+        connection.execute('DELETE FROM duplicate_checks')
+        config = db.settings(connection)
+    def edit(*args):
+        assert client.post('/api/v1/admin/duplicates', json={'a': first, 'b': second, 'action': 'separate'}).is_success
+        return duplicate_vision.Match('different')
+    monkeypatch.setattr(importer, 'pair_match', edit)
+    importer.consider_pair(first, second, config, local=True)
+    result, = client.get('/api/v1/admin/duplicates').json()
+    assert result['decision'] == 'separate'
+
+
+def test_segment_lookup_preserves_radius_and_uses_indexes(client, tmp_path):
+    first = store(tmp_path, 1, np.zeros((30, 30, 3), np.uint8))
+    with db.connect(True) as connection:
+        connection.execute("UPDATE images SET phash='0007000700030003' WHERE id=?", (first,))
+        assert duplicate_index.hash_candidates(connection, ['0']) == {first}
+        plan = connection.execute(f'''EXPLAIN QUERY PLAN SELECT id,phash FROM images WHERE phash IS NOT NULL
+            AND {duplicate_index.segment('phash', 0)} IN ('0000','0001')''').fetchall()
+        assert any('duplicate_phash_0' in row[3] for row in plan)
+        connection.execute("UPDATE images SET phash='0007000700070003' WHERE id=?", (first,))
+        assert not duplicate_index.hash_candidates(connection, ['0'])

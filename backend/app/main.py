@@ -2482,15 +2482,38 @@ def settings_update(body: SettingsInput, _: None = Depends(admin)):
     return {"ok": True}
 
 
+class DuplicateCandidate(BaseModel):
+    a: int
+    b: int
+    decision: Literal['pending', 'auto', 'merge', 'separate']
+    score: float | None
+    match_type: Literal['whole', 'padding', 'crop'] | None
+    overlap_rects: tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None = Field(
+        description='Left, top, right, bottom (exclusive) in oriented image pixels, ordered by a then b.')
+    images: list[dict]
+
+
 class DuplicatePage(BaseModel):
-    items: list[dict]
+    items: list[DuplicateCandidate]
     total: int
     page: int
     page_size: int
     scope_group_id: int | None = Field(default=None, description="Current group of the image used to filter these results.")
 
 
-@app.get("/api/v1/admin/duplicates", response_model=list[dict] | DuplicatePage)
+@app.get('/api/v1/admin/duplicates/backfill')
+def duplicate_backfill_status(_: None = Depends(admin)):
+    from .duplicate_vision import VERSION
+    with connect() as db:
+        db.execute('BEGIN')
+        progress = db.execute('''SELECT count(*) FILTER (WHERE phase=0) AS to_index,
+            count(*) FILTER (WHERE phase=1) AS to_check, count(*) FILTER (WHERE retry_at>unixepoch()) AS deferred
+            FROM duplicate_backfill''').fetchone()
+        outcomes = dict(db.execute('SELECT outcome,count(*) FROM duplicate_checks WHERE version=? GROUP BY outcome', (VERSION,)))
+    return dict(progress, version=VERSION, pairs=outcomes)
+
+
+@app.get("/api/v1/admin/duplicates", response_model=list[DuplicateCandidate] | DuplicatePage)
 def duplicates(
     decision: Literal["pending", "auto", "merge", "separate"] | None = None,
     image_id: int | None = Query(None, ge=1, description="Limit results to the active image's current group."),
@@ -2524,6 +2547,15 @@ def duplicates(
             page = min(page, max(1, (total + page_size - 1) // page_size))
             limit, offset = page_size, (page - 1) * page_size
         result = [dict(row) for row in db.execute(prefix + 'SELECT *' + matching + f' {ordering} LIMIT ? OFFSET ?', [*params, limit, offset])]
+        if result:
+            keys = ','.join('(?,?)' for _ in result)
+            evidence = {(row['a'], row['b']): row for row in db.execute(
+                f'SELECT a,b,kind,rects FROM duplicate_checks WHERE (a,b) IN (VALUES {keys})',
+                [pair[key] for pair in result for key in ('a', 'b')])}
+            for pair in result:
+                record = evidence.get((pair['a'], pair['b']))
+                pair['match_type'] = record['kind'] if record and record['rects'] else None
+                pair['overlap_rects'] = json.loads(record['rects']) if record and record['rects'] else None
         ids = sorted({pair[key] for pair in result for key in ('a', 'b')})
         if ids:
             marks = placeholders(ids)

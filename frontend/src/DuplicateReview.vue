@@ -17,7 +17,7 @@ type CandidateImage = {
   id: number; width: number; height: number; group_id: number;
   people: { name: string }[]; sources: Source[];
 };
-type Candidate = { a: number; b: number; decision: string; score: number | null; images: CandidateImage[] };
+type Candidate = { a: number; b: number; decision: string; score: number | null; match_type?: 'whole' | 'crop' | 'padding' | null; images: CandidateImage[] };
 type Action = components["schemas"]["DuplicateInput"]["action"];
 const store = useLibrary(), message = useMessage(), confirm = useConfirm();
 const route = useRoute(), router = useRouter();
@@ -207,7 +207,7 @@ async function decide(action: Action) {
         <span> 与 </span>
         <router-link :to="{ path: '/admin/review', query: { state: 'image', image: row.b } }">#{{ row.b }}</router-link>
       </h3><strong>{{ postRelation }}</strong>
-        <span class="muted">{{ statusOptions.find(option => option.value === row.decision)?.label || row.decision }} · SSIM {{ row.score?.toFixed(3) ?? '—' }}</span>
+        <span class="muted">{{ statusOptions.find(option => option.value === row.decision)?.label || row.decision }} · {{ row.match_type === 'padding' ? '纯色补边 · 重叠区域' : row.match_type === 'crop' ? '局部匹配 · 重叠区域' : '整图' }} SSIM {{ row.score?.toFixed(3) ?? '—' }}</span>
       </div>
       <n-button class="compare-button" :disabled="blocked || row.images.length !== 2" title="按住看左图，松开看右图 3 秒" aria-label="按住对比：按住看左图，松开看右图 3 秒"
         @pointerdown="holdPreview" @pointerup="releasePreview" @pointercancel="resetPreview" @lostpointercapture="preview === 'left' && resetPreview()" @blur="resetPreview"

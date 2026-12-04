@@ -2,13 +2,15 @@ import shutil
 import os
 import tempfile
 import logging
+import json
 from contextlib import contextmanager
 from pathlib import Path
 from PIL import Image, ImageOps
 from .db import DATA, IMPORT, connect, settings, file_hash
 from . import thumbnails
-from .vision import phash, similarity
-from .media_cache import asset, Unavailable
+from .vision import phash
+from .media_cache import Unavailable
+from . import duplicate_index, duplicate_vision
 from .metadata import metadata, validate_url, source_image, save_source, in_date_range, publisher_blocked
 
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".avif"}
@@ -146,6 +148,8 @@ def finish_deduplication(image_id):
         if not db.execute("SELECT 1 FROM pending_deduplications WHERE image_id=?", (image_id,)).fetchone():
             return
     if deduplicate(image_id) is False:
+        with connect(True) as db:
+            db.execute('INSERT OR IGNORE INTO duplicate_backfill(image_id) SELECT id FROM images WHERE id=? AND hidden=0', (image_id,))
         return
     with connect(True) as db:
         db.execute("DELETE FROM pending_deduplications WHERE image_id=?", (image_id,))
@@ -165,59 +169,77 @@ def recover_deduplications(stop):
             logging.getLogger(__name__).exception("Could not resume deduplication for image %s", image_id)
 
 
-def pair_score(first, second):
-    try:
-        with asset(first, 'image') as left, asset(second, 'image') as right:
-            return similarity(left, right)
-    except FileNotFoundError:
-        return None
+def pair_match(first, second, local, cached):
+    def descriptor(row):
+        return cached[row['id']][1] if row['id'] in cached else duplicate_index.features(row, local=local)
+
+    first_features, second_features = descriptor(first), descriptor(second)
+    near = any((int(left, 16) ^ int(right, 16)).bit_count() <= 10
+               for left in (first['phash'], first_features.trimmed_hash) if left
+               for right in (second['phash'], second_features.trimmed_hash) if right)
+    aligned = None
+    if not near:
+        shapes = [(row['height'], row['width']) for row in (first, second)]
+        aligned = duplicate_vision.geometry(first_features, second_features, shapes)
+        if not aligned:
+            return duplicate_vision.Match('no_geometry')
+    left, right = [cached[row['id']][0] if row['id'] in cached else duplicate_index.pixels(row, local)
+                   for row in (first, second)]
+    return duplicate_vision.verify(left, right, first_features, second_features, aligned)
 
 
-def consider_pair(first, second, config):
+def consider_pair(first, second, config, *, local=False, cached=None):
     pair = tuple(sorted((first, second)))
     query = 'SELECT * FROM images WHERE group_id IN (SELECT group_id FROM images WHERE id IN (?,?)) ORDER BY id'
-    decision = 'SELECT 1 FROM duplicate_decisions WHERE a=? AND b=?'
+    state_query = '''SELECT (SELECT decision FROM duplicate_decisions WHERE a=?1 AND b=?2),
+        (SELECT version FROM duplicate_checks WHERE a=?1 AND b=?2)'''
 
     def membership(rows):
         return [(row['id'], row['group_id'], row['hidden'], row['image_sha256']) for row in rows]
 
-    def similar_shape(left, right):
+    def automatic(match, left, right):
+        if match.score is None or match.score < float(config['ssim_threshold']):
+            return False
+        if match.kind == 'padding':
+            return True
+        if match.kind != 'whole' or not left['phash'] or not right['phash']:
+            return False
         distance = (int(left['phash'], 16) ^ int(right['phash'], 16)).bit_count()
         ratio = abs(left['width'] * right['height'] / (left['height'] * right['width']) - 1)
         return distance <= int(config['phash_distance']) and ratio <= float(config['aspect_tolerance'])
 
     while True:
         with connect() as db:
-            if db.execute(decision, pair).fetchone():
+            state = tuple(db.execute(state_query, pair).fetchone())
+            if state[0] not in (None, 'pending') or state[1] == duplicate_vision.VERSION:
                 return
             rows = db.execute(query, pair).fetchall()
         images = {row['id']: row for row in rows}
         if any(identifier not in images or images[identifier]['hidden'] for identifier in pair):
             return
-        left, right = images[first], images[second]
-        score = pair_score(left, right)
-        if score is None:
-            return
-        threshold = float(config['ssim_threshold'])
-        auto = score >= threshold and similar_shape(left, right) and all(
-            not row['hidden'] and row['phash'] and (row['image_evicted'] or (DATA / 'images' / row['filename']).is_file()) for row in rows
-        )
+        left, right = (images[identifier] for identifier in pair)
+        match = pair_match(left, right, local, cached or {})
+        auto = state[0] is None and automatic(match, left, right) and all(not row['hidden'] for row in rows)
         groups = (left['group_id'], right['group_id'])
         if auto and groups[0] != groups[1]:
             for member in rows:
                 if member['group_id'] != groups[0]:
                     continue
                 for other in rows:
-                    if other['group_id'] != groups[1] or (member['id'], other['id']) == (first, second):
+                    if other['group_id'] != groups[1] or (member['id'], other['id']) == pair:
                         continue
-                    cross_score = pair_score(member, other) if similar_shape(member, other) else None
-                    if cross_score is None or cross_score < threshold:
+                    try:
+                        cross = pair_match(member, other, local, cached or {})
+                    except (FileNotFoundError, Unavailable):
+                        auto = False
+                        break
+                    if not automatic(cross, member, other):
                         auto = False
                         break
                 if not auto:
                     break
         with connect(True) as db:
-            if db.execute(decision, pair).fetchone():
+            if tuple(db.execute(state_query, pair).fetchone()) != state:
                 return
             if membership(rows) != membership(db.execute(query, pair)):
                 continue
@@ -227,30 +249,49 @@ def consider_pair(first, second, config):
                     ((l.group_id=? AND r.group_id=?) OR (l.group_id=? AND r.group_id=?)) LIMIT 1''', (*groups, *reversed(groups))).fetchone()
                 if auto:
                     db.execute('UPDATE images SET group_id=? WHERE group_id=?', tuple(images[identifier]['group_id'] for identifier in pair))
-            db.execute('INSERT INTO duplicate_decisions VALUES(?,?,?,?)', (*pair, 'auto' if auto else 'pending', score))
+            if match.score is not None:
+                outcome = 'auto' if auto and groups[0] != groups[1] else 'pending'
+                db.execute('INSERT INTO duplicate_decisions VALUES(?,?,?,?) ON CONFLICT(a,b) DO UPDATE SET score=excluded.score',
+                           (*pair, outcome, match.score))
+                if state[0]:
+                    outcome = 'updated'
+            elif match.kind == 'different' and state[0] == 'pending':
+                db.execute('DELETE FROM duplicate_decisions WHERE a=? AND b=?', pair)
+                outcome = 'withdrawn'
+            else:
+                outcome = 'retained' if state[0] else 'excluded'
+            db.execute('INSERT OR REPLACE INTO duplicate_checks VALUES(?,?,?,?,?,?)',
+                       (*pair, duplicate_vision.VERSION, match.kind, json.dumps(match.rects) if match.rects else None, outcome))
             return
 
 
-def deduplicate(image_id):
+def deduplicate(image_id, *, local=False):
     with connect() as db:
-        current = dict(
-            db.execute("SELECT * FROM images WHERE id=?", (image_id,)).fetchone()
-        )
-        others = [
-            dict(r) for r in db.execute("SELECT * FROM images WHERE hidden=0 AND phash IS NOT NULL AND id<>?", (image_id,))
-        ]
+        current = db.execute('SELECT * FROM images WHERE id=? AND hidden=0', (image_id,)).fetchone()
+        if not current:
+            return True
         config = settings(db)
-    if current["hidden"] or not current["phash"]:
-        return True
-    complete = True
-    for other in others:
-        distance = (int(current["phash"], 16) ^ int(other["phash"], 16)).bit_count()
-        if distance > 10:
-            continue
+    try:
         try:
-            consider_pair(image_id, other['id'], config)
-        except Unavailable:
-            logging.getLogger(__name__).warning('Deferring unavailable duplicate comparison %s/%s', image_id, other['id'])
+            pixels = duplicate_index.pixels(current, True)
+        except FileNotFoundError:
+            if local:
+                raise
+            pixels = duplicate_index.pixels(current, False)
+        descriptor = duplicate_index.features(current, local=local, image=pixels)
+    except (FileNotFoundError, Unavailable):
+        return False
+    with connect() as db:
+        others = set(duplicate_index.candidates(db, current, descriptor))
+        if local:
+            others.update(other for (other,) in db.execute('''SELECT b FROM duplicate_decisions WHERE a=? AND decision='pending'
+                UNION SELECT a FROM duplicate_decisions WHERE b=? AND decision='pending' ''', (image_id, image_id)))
+    complete = True
+    for other in sorted(others):
+        try:
+            consider_pair(image_id, other, config, local=local, cached={image_id: (pixels, descriptor)})
+        except (FileNotFoundError, Unavailable):
+            logging.getLogger(__name__).info('Deferring unavailable duplicate comparison %s/%s', image_id, other)
             complete = False
     return complete
 

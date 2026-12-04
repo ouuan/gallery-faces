@@ -236,7 +236,6 @@ def test_import_new_copy_and_selective_restore(client, tmp_path, monkeypatch):
     assert listing(client) == []
     monkeypatch.setattr(importer, 'deduplicate', deduplicate)
     monkeypatch.setattr(importer, 'phash', lambda _: '0')
-    monkeypatch.setattr(importer, 'similarity', lambda *_: 1)
     with db.connect(True) as conn:
         conn.execute("UPDATE images SET phash='0' WHERE id=?", (first,))
     path = tmp_path / 'larger.png'

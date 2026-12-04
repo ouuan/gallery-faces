@@ -359,8 +359,7 @@ def test_missing_group_member_prevents_automatic_merge(client, monkeypatch):
         missing = image(conn, group=second)
         conn.execute("UPDATE images SET phash='0'")
         conn.execute("UPDATE images SET hidden=1,filename='missing.jpg' WHERE id=?", (missing,))
-    (db.DATA / "images" / "fixture.jpg").write_bytes(b"fixture")
-    monkeypatch.setattr(importer, "similarity", lambda *args: 1)
+    Image.new('RGB', (100, 100), 'red').save(db.DATA / 'images' / 'fixture.jpg')
     importer.deduplicate(first)
     with db.connect() as conn:
         assert conn.execute("SELECT count(DISTINCT group_id) FROM images").fetchone()[0] == 2

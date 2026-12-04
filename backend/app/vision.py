@@ -10,7 +10,6 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 from PIL import Image
-from skimage.metrics import structural_similarity
 from skimage.transform import SimilarityTransform
 from threadpoolctl import threadpool_limits
 from .db import DATA
@@ -321,18 +320,14 @@ class Vision:
 
 def phash(path):
     with Image.open(path) as im:
-        a = np.asarray(im.convert("L").resize((32, 32)), dtype=np.float32)
+        return image_phash(im)
+
+
+def image_phash(im):
+    a = np.asarray(im.convert("L").resize((32, 32)), dtype=np.float32)
     low = cv2.dct(a)[:8, :8].flatten()
     bits = low > np.median(low[1:])
     return f"{sum(int(bit) << i for i, bit in enumerate(bits)):016x}"
-
-
-def similarity(a, b):
-    with Image.open(a) as im:
-        aa = np.asarray(im.convert("L").resize((256, 256)))
-    with Image.open(b) as im:
-        bb = np.asarray(im.convert("L").resize((256, 256)))
-    return float(structural_similarity(aa, bb, data_range=255))
 
 
 def candidates(embedding, references):
