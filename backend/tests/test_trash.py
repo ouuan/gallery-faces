@@ -246,7 +246,7 @@ def test_migration_only_existing_hidden_members_and_idempotent(client, tmp_path,
         assert conn.execute("SELECT count(*) FROM pending_file_deletions").fetchone()[0] == 0
     assert not (db.DATA / "images" / rows[0]["filename"]).exists()
     assert (db.DATA / 'thumbs' / db.thumbnails.name(rows[0])).exists()
-    assert (db.DATA / "images" / rows[1]["filename"]).exists()
+    assert (db.DATA / "originals" / rows[1]["original_filename"]).exists()
 
 
 def test_download_skip_updates_metadata_and_zero_files_is_success(client, ready_accounts, tmp_path, monkeypatch):
@@ -287,7 +287,7 @@ def test_cleanup_serializes_with_restore_commit(client, tmp_path, monkeypatch):
             raise PermissionError("busy")
         return original_unlink(file, *args, **kwargs)
     monkeypatch.setattr(Path, "unlink", blocked)
-    assert recycle(client, [identifier]).json()["cleanup_pending"] == 2
+    assert recycle(client, [identifier]).json()["cleanup_pending"] == 1
     monkeypatch.setattr(Path, "unlink", original_unlink)
     client.post("/api/v1/admin/images/actions", json={"action": "restore", "ids": [identifier]})
     task = worker.claim(("restore",))
@@ -317,7 +317,7 @@ def test_cleanup_serializes_with_restore_commit(client, tmp_path, monkeypatch):
         row = conn.execute("SELECT * FROM images WHERE id=?", (identifier,)).fetchone()
         assert not row["hidden"]
     assert (db.DATA / "originals" / row["original_filename"]).read_bytes() == path.read_bytes()
-    assert (db.DATA / "images" / row["filename"]).is_file()
+    assert not (db.DATA / "images" / row["filename"]).exists()
 
 
 def test_upgrade_checks_untracked_restores_once(client, tmp_path, monkeypatch):

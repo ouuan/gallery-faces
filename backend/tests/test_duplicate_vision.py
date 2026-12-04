@@ -70,7 +70,7 @@ def test_backfill_defers_and_resumes_using_local_original(client, tmp_path, monk
         connection.execute('INSERT INTO duplicate_backfill(image_id) SELECT id FROM images')
         row = connection.execute('SELECT * FROM images WHERE id=?', (second,)).fetchone()
     monkeypatch.setattr(duplicate_index.media_cache, 'start_recovery', lambda *_: pytest.fail('background network fetch'))
-    (db.DATA / 'images' / row['filename']).unlink()
+    assert not (db.DATA / 'images' / row['filename']).exists()
     original = db.DATA / 'originals' / row['original_filename']
     original.rename(tmp_path / 'cold.png')
     while duplicate_backfill.step():

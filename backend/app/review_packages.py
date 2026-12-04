@@ -14,9 +14,11 @@ from anyio import CancelScope, to_thread
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
+from PIL import Image
 
 from . import db as storage, media_cache, thumbnails, trash
 from .group_index import REVIEW_FLAGS
+from .importer import SUFFIXES
 from .representatives import complete_source_sql
 from .review_format import Identifier, Result
 
@@ -169,10 +171,10 @@ def write_json(archive, name, value):
 
 def snapshot_rows(db, batch):
     after = 0
-    while rows := db.execute('''SELECT s.image_id,s.snapshot,i.id,i.filename,i.image_evicted,i.original_lost,i.cache_retry_at
+    while rows := db.execute('''SELECT s.image_id,s.snapshot,i.*
         FROM review_snapshots s LEFT JOIN images i ON i.id=s.image_id AND i.hidden=0
         WHERE s.batch=? AND s.image_id>? ORDER BY s.image_id LIMIT ?''', (batch, after, media_cache.RECOVERY_WORKERS)).fetchall():
-        recoveries = [media_cache.prefetch(row, 'image') for row in rows]
+        recoveries = [media_cache.prefetch(row, 'image') if row['id'] else None for row in rows]
         for row, recovery in zip(rows, recoveries):
             yield row['image_id'], row['snapshot'], recovery
         after = rows[-1]['image_id']
@@ -215,7 +217,9 @@ def build(batch, instructions, selected_state):
                 item.pop('sha256')
                 with MediaRead(background=True) as reads:
                     path = reads.pin({'id': identifier}, 'image', recovery=recovery)
-                    item['display'] = f'images/{identifier}/display.jpg'
+                    with Image.open(path) as image:
+                        suffix = SUFFIXES[image.format]
+                    item['display'] = f'images/{identifier}/display{suffix}'
                     with path.open('rb') as source, archive.open(item['display'], 'w', force_zip64=True) as target:
                         shutil.copyfileobj(source, target)
                     for face in item['faces']:

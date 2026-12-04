@@ -120,7 +120,7 @@ def test_migration_resume(client, monkeypatch):
 def test_import_stable_and_changed_derivatives(client, tmp_path, monkeypatch):
     monkeypatch.setattr(importer, 'deduplicate', lambda _: None)
     path = tmp_path / 'input.png'
-    Image.new('RGB', (20, 20), 'red').save(path)
+    Image.new('RGB', (20, 20), 'red').save(path, save_all=True, append_images=[Image.new('RGB', (20, 20))])
     raw = dict(platform='x', author='alice', tweet_id='123', date='2026-01-01', url='https://x.com/alice/status/123')
     identifier = importer.import_file(path, raw)
     with db.connect(True) as conn:

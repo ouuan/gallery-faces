@@ -147,7 +147,8 @@ def status() -> CacheStatus:
                 names = None
             counts = Inventory(folder=folder, present=0, evicted=0, lost=0, missing=0, unknown=0)
             column = 'filename' if variant == 'image' else 'original_filename'
-            for name, evicted, lost in db.execute(f'SELECT {column},{variant}_evicted,original_lost FROM images WHERE hidden=0'):
+            owned = " AND display_mode!='original'" if variant == 'image' else ''
+            for name, evicted, lost in db.execute(f'SELECT {column},{variant}_evicted,original_lost FROM images WHERE hidden=0' + owned):
                 bucket = ('lost' if variant == 'original' and lost else 'unknown' if names is None else
                           'present' if name in names else 'evicted' if evicted else 'missing')
                 counts[bucket] += 1

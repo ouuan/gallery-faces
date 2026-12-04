@@ -1057,7 +1057,7 @@ def test_nickname_schema_upgrade_preserves_existing_posts(client):
     with db.connect() as conn:
         assert conn.execute('SELECT author,author_name FROM posts').fetchone()['author'] == 'alice'
         assert 'coauthors' in {row[1] for row in conn.execute('PRAGMA table_info(posts)')}
-        assert [r[0] for r in conn.execute('SELECT version FROM schema_version')] == [24]
+        assert [r[0] for r in conn.execute('SELECT version FROM schema_version')] == [25]
 
 
 def test_reference_avatars_crop_selected_face_and_recover_legacy_uploads(client, monkeypatch):
@@ -1190,7 +1190,7 @@ def test_deleted_file_cleanup_retries_and_protects_reimport(client, tmp_path, mo
         return original_unlink(path, *args, **kwargs)
     monkeypatch.setattr(Path, 'unlink', blocked)
     result = recycle(client, [i])
-    assert result.status_code == 200 and result.json()['cleanup_pending'] == 2
+    assert result.status_code == 200 and result.json()['cleanup_pending'] == 1
     assert source.exists()
     reimported = importer.import_file(source, raw)
     assert reimported == i
@@ -1199,10 +1199,10 @@ def test_deleted_file_cleanup_retries_and_protects_reimport(client, tmp_path, mo
     monkeypatch.setattr(Path, 'unlink', original_unlink)
     assert db.cleanup_deleted_files() == 0
     with db.connect() as conn:
-        filename = conn.execute('SELECT filename FROM images WHERE id=?', (reimported,)).fetchone()[0]
-    assert (db.DATA/'images'/filename).exists()
+        filename = conn.execute('SELECT original_filename FROM images WHERE id=?', (reimported,)).fetchone()[0]
+    assert (db.DATA/'originals'/filename).exists()
     assert recycle(client, [reimported]).status_code == 200
-    assert not (db.DATA/'images'/filename).exists() and source.exists()
+    assert not (db.DATA/'originals'/filename).exists() and source.exists()
 
 
 def test_image_delete_rolls_back_on_reference_update_failure(client, monkeypatch):

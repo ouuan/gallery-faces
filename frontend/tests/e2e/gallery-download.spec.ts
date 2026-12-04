@@ -114,7 +114,7 @@ test("download error keeps selection for retry; filter changes clear it", async 
   const downloaded = page.waitForEvent("download");
   await page.getByRole("button", { name: "下载 ZIP" }).click();
   await downloaded;
-  await expect(page.getByText(/1 张使用展示图/)).toBeVisible();
+  await expect(page.getByText(/1 张未能取得原文件，使用预览图/)).toBeVisible();
   expect(selections).toEqual([[1], [1]]);
   await page.locator('[aria-label="排序"]').click();
   await page.locator(".n-base-select-option").filter({ hasText: /^最早发布$/ }).click();

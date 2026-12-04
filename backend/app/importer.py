@@ -7,13 +7,14 @@ from contextlib import contextmanager
 from pathlib import Path
 from PIL import Image, ImageOps
 from .db import DATA, IMPORT, connect, settings, file_hash
-from . import thumbnails
+from . import db as storage, thumbnails
 from .vision import phash
 from .media_cache import Unavailable
 from . import duplicate_index, duplicate_vision
 from .metadata import metadata, validate_url, source_image, save_source, in_date_range, publisher_blocked
 
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".avif"}
+SUFFIXES = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp', 'AVIF': '.avif'}
 
 
 @contextmanager
@@ -53,28 +54,45 @@ def encode_display(image, target):
     image.convert('RGB').save(target, format='JPEG', quality=97)
 
 
+def original_suffix(image, path):
+    if image.format not in SUFFIXES:
+        raise ValueError('不支持的图片格式')
+    return '.jpeg' if image.format == 'JPEG' and path.suffix.lower() == '.jpeg' else SUFFIXES[image.format]
+
+
+def store_original(path, digest, suffix):
+    original = DATA / 'originals' / (digest + suffix)
+    if not original.exists() or file_hash(original) != digest:
+        with atomic_asset(original) as temporary:
+            shutil.copyfile(path, temporary)
+            if file_hash(temporary) != digest:
+                raise ValueError('导入期间原文件发生变化，请重试')
+    return original
+
+
 def write_assets(path, digest, *, refresh=False):
     """Caller holds the database write transaction, shared with file cleanup."""
-    original = DATA / "originals" / (digest + path.suffix.lower())
     with Image.open(path) as im:
+        suffix = original_suffix(im, path)
+        mode = 'frame' if getattr(im, 'n_frames', 1) > 1 else 'original'
         im.load()
         im = ImageOps.exif_transpose(im)
         width, height = im.size
         filename = digest + ".jpg"
         target = DATA / "images" / filename
-        if refresh or not valid_image(target):
+        if mode == 'frame' and (refresh or not valid_image(target, 'jpeg')):
             with atomic_asset(target) as temporary:
                 encode_display(im, temporary)
         thumbnail = DATA / 'thumbs' / thumbnails.filename(filename, thumbnails.WRITE_FORMAT)
         if refresh or not valid_image(thumbnail, thumbnails.WRITE_FORMAT):
             with atomic_asset(thumbnail) as temporary:
                 thumbnails.encode(im, temporary)
-    if not original.exists() or file_hash(original) != digest:
-        with atomic_asset(original) as temporary:
-            shutil.copyfile(path, temporary)
-            if file_hash(temporary) != digest:
-                raise ValueError("导入期间原文件发生变化，请重试")
-    return filename, width, height, original.name, file_hash(thumbnail)
+    original = store_original(path, digest, suffix)
+    return filename, width, height, original, mode, file_hash(thumbnail)
+
+
+def retire_display(db, row):
+    storage.queue_file_cleanup(db, row, [DATA / 'images' / row['filename']])
 
 
 def record_location(db, image_id, path):
@@ -118,10 +136,14 @@ def import_media(db, path, meta, *, tier='bulk'):
         save_source(db, image['id'], meta)
         record_location(db, image['id'], path)
         return image['id'], 'skipped_trashed'
-    filename, width, height, original_name, thumbnail_digest = write_assets(path, digest)
-    target = DATA / 'images' / filename
+    filename, width, height, original, mode, thumbnail_digest = write_assets(path, digest)
+    target = original if mode == 'original' else DATA / 'images' / filename
     if image:
         image_id = image['id']
+        if mode == 'original' and image['display_mode'] != 'original':
+            retire_display(db, image)
+        if image['original_filename'] and image['original_filename'] != original.name:
+            storage.queue_file_cleanup(db, image, [DATA / 'originals' / image['original_filename']])
     else:
         group = db.execute('INSERT INTO duplicate_groups DEFAULT VALUES').lastrowid
         image_id = db.execute(
@@ -134,8 +156,8 @@ def import_media(db, path, meta, *, tier='bulk'):
         schedule_detection(db, image_id, tier=tier)
         db.execute('INSERT INTO pending_deduplications(image_id) VALUES(?)', (image_id,))
     db.execute(
-        'UPDATE images SET image_evicted=0,original_evicted=0,cache_retry_at=0,original_failures=0,original_lost=0,image_used=unixepoch(),original_used=unixepoch(),image_sha256=?,original_filename=?,file_size=? WHERE id=?',
-        (file_hash(target), original_name, path.stat().st_size, image_id),
+        'UPDATE images SET display_mode=?,image_evicted=0,original_evicted=0,cache_retry_at=0,original_failures=0,original_lost=0,image_used=unixepoch(),original_used=unixepoch(),image_sha256=?,original_filename=?,file_size=? WHERE id=?',
+        (mode, digest if mode == 'original' else file_hash(target), original.name, path.stat().st_size, image_id),
     )
     thumbnails.record(db, image_id, image, thumbnail_digest)
     save_source(db, image_id, meta)

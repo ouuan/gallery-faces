@@ -136,7 +136,7 @@ function clear() {
       :key="image.id"
       ref="photo"
       :src="!failed.has(image.id) && urls.get(image.id) || `/api/v1/admin/media/${image.id}?thumbnail=true`"
-      alt="正在审核的原图"
+      alt="正在审核的图片"
       :draggable="false"
       @error="urls.has(image.id) && failed.add(image.id)"
     />

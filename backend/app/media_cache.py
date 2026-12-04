@@ -26,7 +26,7 @@ from .download_accounts import AccountPaused, recovery_accounts
 from .restore_batches import record_item
 
 FOLDERS = {'image': 'images', 'original': 'originals'}
-PRIVATE_FIELDS = {'image_used', 'original_used', 'image_evicted', 'original_evicted', 'cache_retry_at', 'original_failures', 'original_lost', 'thumbnail_format'}
+PRIVATE_FIELDS = {'image_used', 'original_used', 'image_evicted', 'original_evicted', 'cache_retry_at', 'original_failures', 'original_lost', 'thumbnail_format', 'display_mode'}
 LOST_AFTER = 12
 DAY = 86400
 COPY_COST = 1
@@ -107,7 +107,12 @@ def min_idle_seconds():
     raise ValueError('MEDIA_CACHE_MIN_IDLE_HOURS must be a finite non-negative number')
 
 
+def physical_variant(row, variant):
+    return 'original' if variant == 'image' and row['display_mode'] == 'original' else variant
+
+
 def asset_path(row, variant):
+    variant = physical_variant(row, variant)
     name = row['filename' if variant == 'image' else 'original_filename']
     if not name or '/' in name or name in ('.', '..'):
         return None
@@ -144,7 +149,7 @@ def active(db, identifier):
 
 def check_snapshot(db, row):
     latest = active(db, row['id'])
-    if any(latest[key] != row[key] for key in ('filename', 'original_filename', 'sha256', 'image_sha256',
+    if any(latest[key] != row[key] for key in ('filename', 'original_filename', 'sha256', 'image_sha256', 'display_mode',
                                                'image_evicted', 'original_evicted', 'original_lost', 'original_failures')):
         raise StaleRecovery
 
@@ -312,6 +317,7 @@ def recover(identifier, variant, *, reserve=None, round_task=None):
         fcntl.flock(lock, fcntl.LOCK_EX)
         with storage.connect() as db:
             row = active(db, identifier)
+        variant = physical_variant(row, variant)
         target = asset_path(row, variant)
         if reserve is not None:
             if variant != 'original' or target is None:
@@ -376,6 +382,7 @@ def start_recovery(identifier, variant):
 
 
 def prefetch(row, variant):
+    variant = physical_variant(row, variant)
     if not row[variant + '_evicted'] or row['original_lost']:
         return None
     path = asset_path(row, variant)
@@ -417,6 +424,7 @@ def record_access(row, variant, *, hit, touch=False):
 @contextmanager
 def asset(row, variant, *, timeout=None, descriptor=False, recover_missing=True, recovery=None):
     identifier = row['id']
+    requested = variant
     if variant == 'thumbnail':
         with storage.connect() as db:
             current = active(db, identifier)
@@ -431,6 +439,7 @@ def asset(row, variant, *, timeout=None, descriptor=False, recover_missing=True,
     while True:
         with storage.connect() as db:
             row = active(db, identifier)
+        variant = physical_variant(row, requested)
         path = asset_path(row, variant)
         if not missed and (path is None or row[variant + '_evicted']):
             record_access(row, variant, hit=False)
@@ -514,6 +523,8 @@ def candidates(variants, now, cutoff):
     result = []
     for row in rows:
         for variant in variants:
+            if variant != physical_variant(row, variant):
+                continue
             path = asset_path(row, variant)
             if not path or not re.fullmatch('[a-f0-9]{64}', row['sha256']) or path.stem != row['sha256']:
                 continue
@@ -582,7 +593,7 @@ def evict(identifier, variant, volume, now, cutoff, *, queued=None):
             return
         with storage.connect() as db:
             row = db.execute(EVICTION_ROWS + ' AND i.id=?', (identifier,)).fetchone()
-            if row is None:
+            if row is None or variant != physical_variant(row, variant):
                 return
             path = asset_path(row, variant)
             if not path or not asset_path(row, 'original'):

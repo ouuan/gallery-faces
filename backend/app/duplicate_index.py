@@ -65,7 +65,8 @@ def pixels(row, local):
     if display:
         try:
             with display.open('rb') as handle:
-                if not row['image_evicted'] or hashlib.file_digest(handle, 'sha256').hexdigest() == row['image_sha256']:
+                physical = media_cache.physical_variant(row, 'image')
+                if not row[physical + '_evicted'] or hashlib.file_digest(handle, 'sha256').hexdigest() == row['image_sha256']:
                     handle.seek(0)
                     return decode(handle)
         except OSError:

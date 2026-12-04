@@ -9,7 +9,7 @@ import urllib.request
 import cv2
 import numpy as np
 import onnxruntime as ort
-from PIL import Image
+from PIL import Image, ImageOps
 from skimage.transform import SimilarityTransform
 from threadpoolctl import threadpool_limits
 from .db import DATA
@@ -273,9 +273,7 @@ class Vision:
             raise ValueError("人脸检测阈值必须在 0 到 1 之间")
         if mode not in ("auto", "highres"):
             raise ValueError("无效检测模式")
-        image = cv2.imread(str(path))
-        if image is None:
-            raise ValueError("无法读取图片")
+        image = oriented_bgr(path)
         check_cancel(cancel)
         if mode == "highres":
             highres = self._detect(image, 1280, threshold)
@@ -308,9 +306,7 @@ class Vision:
         return result
 
     def crop_feature(self, path, box):
-        image = cv2.imread(str(path))
-        if image is None:
-            raise ValueError("无法读取图片")
+        image = oriented_bgr(path)
         x, y, w, h = map(int, box)
         crop = image[max(0, y) : max(0, y + h), max(0, x) : max(0, x + w)]
         if not crop.size:
@@ -318,9 +314,14 @@ class Vision:
         return self._feature(cv2.resize(crop, (112, 112)))
 
 
+def oriented_bgr(path):
+    with Image.open(path) as image:
+        return cv2.cvtColor(np.asarray(ImageOps.exif_transpose(image).convert('RGB')), cv2.COLOR_RGB2BGR)
+
+
 def phash(path):
     with Image.open(path) as im:
-        return image_phash(im)
+        return image_phash(ImageOps.exif_transpose(im))
 
 
 def image_phash(im):

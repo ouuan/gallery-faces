@@ -298,7 +298,7 @@ function externalSource(item: Suggestion) {
       <section class="form-dialog confirm-scope" role="dialog" aria-modal="true" aria-labelledby="confirm-scope-heading">
         <h2 id="confirm-scope-heading">确认接受 {{ confirmation.length }} 条建议？</h2>
         <p v-for="item in confirmation" :key="item.id"><strong>建议 #{{ item.id }} · {{ kinds[item.proposal.kind] }}</strong><br />
-          <router-link :to="reviewLink(item.image_id)">图片 #{{ item.image_id }}</router-link><template v-if="item.proposal.kind === 'recycle'"> 的整组 {{ item.member_ids.length }} 张：<template v-for="(id, index) in item.member_ids" :key="id">{{ index ? '、' : '' }}<router-link :to="reviewLink(id)">#{{ id }}</router-link></template>。原图和大图将清理。</template>
+          <router-link :to="reviewLink(item.image_id)">图片 #{{ item.image_id }}</router-link><template v-if="item.proposal.kind === 'recycle'"> 的整组 {{ item.member_ids.length }} 张：<template v-for="(id, index) in item.member_ids" :key="id">{{ index ? '、' : '' }}<router-link :to="reviewLink(id)">#{{ id }}</router-link></template>。将清理本地图片文件，保留缩略图和审核记录。</template>
           <template v-else-if="'face_id' in item.proposal"> · 人脸 #{{ item.proposal.face_id }}</template>
         </p>
         <div class="form-actions"><n-button @click="confirmation = []">取消</n-button><n-button type="error" @click="apply('accept', confirmation)">确认接受</n-button></div>

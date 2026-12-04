@@ -176,7 +176,7 @@ def validate_scope(db, batch, op):
     if face_id and not any(face['id'] == face_id for face in image['faces']):
         fail('人脸不在该图片的导出快照中')
     if isinstance(op, AddFace) and not fits(op.box, image['width'], image['height']):
-        fail('人脸框超出展示图范围')
+        fail('人脸框超出图片范围')
     person = getattr(op, 'person_id', None)
     if (
         isinstance(person, int)

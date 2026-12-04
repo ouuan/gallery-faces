@@ -63,7 +63,7 @@ def test_idle_release_frees_sessions_and_reloads(monkeypatch, allocator):
 @pytest.mark.parametrize("threshold", [0.25, 0.5, 0.8])
 def test_tiered_detection(monkeypatch, initial, sizes, expected_count, final, threshold):
     original = np.zeros((200, 300, 3), dtype=np.uint8)
-    monkeypatch.setattr(vision.cv2, "imread", lambda _: original)
+    monkeypatch.setattr(vision, "oriented_bgr", lambda _: original)
     model = vision.Vision.__new__(vision.Vision)
     calls, features = [], []
 
@@ -85,7 +85,7 @@ def test_tiered_detection(monkeypatch, initial, sizes, expected_count, final, th
 
 def test_multiscale_merge_deduplicates_and_preserves_distinct_faces(monkeypatch):
     original = np.zeros((400, 400, 3), dtype=np.uint8)
-    monkeypatch.setattr(vision.cv2, "imread", lambda _: original)
+    monkeypatch.setattr(vision, "oriented_bgr", lambda _: original)
     model = vision.Vision.__new__(vision.Vision)
     calls = []
 
@@ -117,7 +117,7 @@ def test_multiscale_merge_deduplicates_and_preserves_distinct_faces(monkeypatch)
 
 def test_highres_fallback_to_640_for_large_closeup(monkeypatch):
     original = np.zeros((1600, 1600, 3), dtype=np.uint8)
-    monkeypatch.setattr(vision.cv2, "imread", lambda _: original)
+    monkeypatch.setattr(vision, "oriented_bgr", lambda _: original)
     model = vision.Vision.__new__(vision.Vision)
     calls = []
 
@@ -135,7 +135,7 @@ def test_highres_fallback_to_640_for_large_closeup(monkeypatch):
 
 def test_highres_failure_and_cancellation(monkeypatch):
     monkeypatch.setattr(
-        vision.cv2, "imread", lambda _: np.zeros((200, 300, 3), dtype=np.uint8)
+        vision, "oriented_bgr", lambda _: np.zeros((200, 300, 3), dtype=np.uint8)
     )
     model = vision.Vision.__new__(vision.Vision)
     calls = []
@@ -213,7 +213,7 @@ def test_decode_padding_nms_and_coordinates(size, height, width, rh, rw, ratio):
 def test_recognition_rgb_normalization_and_alignment(monkeypatch):
     model = vision.Vision.__new__(vision.Vision)
     image = np.full((112, 112, 3), [10, 20, 30], dtype=np.uint8)
-    monkeypatch.setattr(vision.cv2, "imread", lambda _: image)
+    monkeypatch.setattr(vision, "oriented_bgr", lambda _: image)
     model._detect = lambda *_: [face()]
 
     def run(_, inputs):

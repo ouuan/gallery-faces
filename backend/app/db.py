@@ -356,6 +356,11 @@ def init():
         if db.execute('SELECT version FROM schema_version').fetchone()[0] < 24:
             duplicate_index.migrate(db)
             db.execute('UPDATE schema_version SET version=24')
+        if db.execute('SELECT version FROM schema_version').fetchone()[0] < 25:
+            if 'display_mode' not in {row[1] for row in db.execute('PRAGMA table_info(images)')}:
+                db.execute("ALTER TABLE images ADD COLUMN display_mode TEXT NOT NULL DEFAULT 'legacy'")
+            db.execute("CREATE INDEX IF NOT EXISTS legacy_display ON images(id) WHERE display_mode='legacy' AND hidden=0")
+            db.execute('UPDATE schema_version SET version=25')
     from .download_accounts import migrate_cookies
     migrate_cookies()
     with startup_phase('interrupted restore cleanup scan'), connect(True) as db:
@@ -433,12 +438,14 @@ def cleanup_deleted_files():
                 owners = db.execute('SELECT filename,thumbnail_format FROM images WHERE sha256=? OR filename=?',
                                     (row['sha256'], row['filename']))
                 owned = any(thumbnails.name(owner) == path.name for owner in owners)
+            elif path.parent == DATA / 'images':
+                owned = db.execute("SELECT 1 FROM images WHERE filename=? AND hidden=0 AND display_mode!='original'", (path.name,)).fetchone()
+            elif path.parent == DATA / 'originals':
+                owned = db.execute('SELECT 1 FROM images WHERE hidden=0 AND sha256=? AND (original_filename=? OR original_filename IS NULL)',
+                                   (path.stem, path.name)).fetchone()
             else:
-                owned = db.execute('SELECT 1 FROM images WHERE (sha256=? OR filename=?) AND hidden=0',
-                                   (row['sha256'], row['filename'])).fetchone()
+                continue
             if not owned:
-                if path.parent not in (DATA / "images", DATA / "thumbs", DATA / "originals"):
-                    continue
                 try:
                     path.unlink(missing_ok=True)
                 except OSError:
@@ -448,7 +455,8 @@ def cleanup_deleted_files():
 
 
 def queue_image_cleanup(db, image, originals=None, *, thumbnail=False):
-    paths = [DATA / "images" / image["filename"]]
+    display = DATA / 'images' / image['filename']
+    paths = [display] if 'display_mode' not in image.keys() or image['display_mode'] != 'original' or display.exists() else []
     if thumbnail:
         paths.extend(DATA / 'thumbs' / thumbnails.filename(image['filename'], encoding) for encoding in thumbnails.FORMATS)
     paths.extend((DATA / "originals").glob(image["sha256"] + ".*") if originals is None else originals)

@@ -103,7 +103,7 @@ onUnmounted(() => { stopped = true; clearTimeout(timer); });
 </script>
 
 <template>
-  <p class="hint">原图和大图已安排清理，缩略图与审核记录长期保留。可以选择单张或多张恢复；原文件无法获取时，恢复可能失败。</p>
+  <p class="hint">本地图片文件已安排清理，缩略图与审核记录长期保留。可以选择单张或多张恢复；原文件无法获取时，恢复可能失败。</p>
   <div class="trash-actions">
     <n-button :disabled="loading || busy || !images.length" @click="selected = selected.length === images.length ? [] : images.map(image => image.id)">{{ selected.length === images.length && images.length ? '取消全选' : '全选本页' }}</n-button>
     <n-button type="primary" :disabled="loading || busy || !canRestore" :loading="busy" @click="restore">{{ selected.length ? `恢复所选 ${selected.length} 张` : '恢复当前图片' }}</n-button>

@@ -604,13 +604,14 @@ def face_crop(face_id: int, reads: MediaReads, _: None = Depends(admin), token: 
 
 
 def cropped_image(path, box):
-    from PIL import Image
+    from PIL import Image, ImageOps
     import io
 
     if not path.is_file():
         fail("图片不存在", 404)
     x, y, w, h = box
-    with Image.open(path) as image:
+    with Image.open(path) as source:
+        image = ImageOps.exif_transpose(source)
         left = max(0, min(image.width - 1, math.floor(x)))
         top = max(0, min(image.height - 1, math.floor(y)))
         right = max(left + 1, min(image.width, math.ceil(x + w)))
@@ -1325,7 +1326,7 @@ PUBLIC_IMAGE = "hidden=0 AND detection='done' AND EXISTS(SELECT 1 FROM sources s
 
 def download_variant(row):
     original = media_cache.asset_path(row, 'original')
-    return 'original' if original and (row['original_evicted'] or original.is_file()) else 'image'
+    return 'original' if row['display_mode'] == 'original' or original and (row['original_evicted'] or original.is_file()) else 'image'
 
 
 HASH_COLUMNS = {'original': 'sha256', 'image': 'image_sha256', 'thumbnail': 'thumbnail_sha256'}
@@ -1334,7 +1335,7 @@ HASH_COLUMNS = {'original': 'sha256', 'image': 'image_sha256', 'thumbnail': 'thu
 def media_name(row, variant):
     if variant == 'thumbnail':
         return thumbnails.name(row)
-    return row['original_filename' if variant == 'original' else 'filename']
+    return row['original_filename' if media_cache.physical_variant(row, variant) == 'original' else 'filename']
 
 
 def media_type(row, variant):
@@ -1355,13 +1356,18 @@ def variant_url(row, variant, download=False):
 def media_urls(row):
     legacy = f"/api/v1/media/{row['id']}"
     def url(variant, column, folder, fallback):
-        if row[column] and ((variant == 'image' and row['image_evicted']) or (DATA / folder / media_name(row, variant)).is_file()):
+        if variant == 'image':
+            physical = media_cache.physical_variant(row, variant)
+            available = row[physical + '_evicted'] or media_cache.asset_path(row, variant).is_file()
+        else:
+            available = (DATA / folder / media_name(row, variant)).is_file()
+        if row[column] and available:
             return f"/api/v1/media/by-hash/{variant}/{row[column]}"
         return fallback
     image_url = url("image", "image_sha256", "images", legacy)
     thumbnail_url = url("thumbnail", "thumbnail_sha256", "thumbs", legacy + "?thumbnail=true")
     if row['original_lost']:
-        if not (DATA / 'images' / row['filename']).is_file():
+        if not media_cache.asset_path(row, 'image').is_file():
             return dict(image_url=thumbnail_url, thumbnail_url=thumbnail_url, download_url=variant_url(row, 'thumbnail', True))
         return dict(image_url=image_url, thumbnail_url=thumbnail_url, download_url=variant_url(row, 'image', True))
     download_url = (
@@ -1386,7 +1392,7 @@ def fallback_asset(reads, row, variant, error):
         fail('图片不存在', 404)
     if variant == 'thumbnail' or not (latest['original_lost'] or (variant == 'original' and error.status_code == 503)):
         raise error
-    candidates = ['image'] if variant == 'original' else []
+    candidates = ['image'] if variant == 'original' and latest['display_mode'] != 'original' else []
     if latest['original_lost']:
         candidates.append('thumbnail')
     for actual in candidates:
@@ -1421,7 +1427,10 @@ def pin_public(reads, row, variant, *, recovery=None):
         path = reads.pin(row, variant, recovery=recovery)
     except HTTPException as error:
         return fallback_asset(reads, row, variant, error)
-    return variant, path, public_row(row['id'])
+    current = public_row(row['id'])
+    if current[HASH_COLUMNS[variant]] != row[HASH_COLUMNS[variant]]:
+        return pin_public(reads, current, variant)
+    return variant, path, current
 
 
 def conditional_file(request, path, *, headers, filename=None, media_type=None):
@@ -1716,17 +1725,21 @@ def feedback_apply(feedback_id: int, _: None = Depends(admin)):
 def admin_media(image_id: int, reads: MediaReads, thumbnail: bool = False, _: None = Depends(admin)):
     with connect() as db:
         row = db.execute(
-            "SELECT id,filename,hidden,thumbnail_format FROM images WHERE id=?", (image_id,)
+            "SELECT * FROM images WHERE id=?", (image_id,)
         ).fetchone()
     if not row:
         fail("图片不存在", 404)
     if thumbnail:
         path, current = reads.thumbnail(row)
         return FileResponse(path, media_type=media_type(current, 'thumbnail'))
-    path = reads.pin(row, 'image')
-    if (row["hidden"] and not thumbnail) or not path.is_file():
-        fail("原图已移入回收站或文件不存在", 404)
-    return FileResponse(path, media_type='image/jpeg')
+    while row and not row['hidden']:
+        path = reads.pin(row, 'image')
+        with connect() as db:
+            current = db.execute('SELECT * FROM images WHERE id=? AND hidden=0', (image_id,)).fetchone()
+        if current and current['image_sha256'] == row['image_sha256']:
+            return FileResponse(path, media_type=media_type(current, 'image'))
+        row = current
+    fail('图片已移入回收站或文件不存在', 404)
 
 
 def placeholders(values):

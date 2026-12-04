@@ -19,7 +19,7 @@ from test_workflows import client, recycle
 
 def photo(tmp_path, number=1, color='red'):
     source = tmp_path / f'input-{number}.png'
-    Image.new('RGB', (32, 32), color).save(source)
+    Image.new('RGB', (32, 32), color).save(source, save_all=True, append_images=[Image.new('RGB', (32, 32), 'white' if color != 'white' else 'black')])
     raw = dict(platform='x', author='alice', tweet_id=str(number), date='2026-01-01',
                url=f'https://x.com/alice/status/{number}')
     identifier = importer.import_file(source, raw)

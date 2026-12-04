@@ -90,7 +90,7 @@ test("photo management link requires a session and opens the displayed image", a
   await expect(page.getByRole("link", { name: "审核重复图片" })).toHaveCount(0);
   await expect(page.locator('.photo-card img')).toHaveAttribute('src', photo.thumbnail_url);
   await expect.poll(() => page.locator('.detail-image img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(800);
-  await expect(page.getByRole('link', { name: '下载原图' })).toHaveAttribute('href', photo.download_url);
+  await expect(page.getByRole('link', { name: '下载图片' })).toHaveAttribute('href', photo.download_url);
   admin = true;
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 900 });

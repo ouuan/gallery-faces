@@ -157,8 +157,8 @@ async function downloadSelected() {
     link.click();
     link.remove();
     const substitutes = [];
-    if (result.display_count) substitutes.push(`${result.display_count} 张使用展示图`);
-    if (result.thumbnail_count) substitutes.push(`${result.thumbnail_count} 张使用缩略图`);
+    if (result.display_count) substitutes.push(`${result.display_count} 张未能取得原文件，使用预览图`);
+    if (result.thumbnail_count) substitutes.push(`${result.thumbnail_count} 张仅有缩略图`);
     downloadNotice.value = substitutes.length ? `已发起下载；准备时有 ${substitutes.join('，')}` : "已发起下载，可在浏览器中查看进度";
   } catch (e) {
     if (!controller.signal.aborted) downloadError.value = (e as Error).message;
@@ -370,7 +370,7 @@ onUnmounted(() => {
       <section v-if="selecting" class="gallery-selection" aria-label="批量下载">
         <div class="selection-summary">
           <strong role="status">已选 {{ downloadSelection.size }} 张</strong>
-          <span class="hint">优先下载原图；每次最多 200 张</span>
+          <span class="hint">每次最多 200 张</span>
         </div>
         <div class="selection-actions">
           <n-button :disabled="loading || preparingDownload || !photos.length" @click="toggleAllLoaded">
@@ -495,7 +495,7 @@ onUnmounted(() => {
             v-if="detail"
             class="icon-link"
             :href="detail.download_url"
-            aria-label="下载原图"
+            aria-label="下载图片"
           ><Download /></a>
         </div>
         <n-button class="close-detail" aria-label="关闭详情" @click="close"><X /></n-button>

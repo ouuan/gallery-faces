@@ -562,7 +562,7 @@ async function deleteImages(ids: number[]) {
   try {
     const preview = await send("/admin/images/recycle-preview", { ids: targets });
     if (!await confirm(
-      `将共 ${preview.total} 张图片移入回收站？包含所选图片的所有重复版本，其中 ${preview.already_trashed} 张已在回收站。所选图片：${targets.map(id => "#" + id).join("、")}。原图和大图将立即清理，缩略图、来源和审核记录保留；恢复需要重新获取原文件。${dirty.value ? "未保存的编辑也会丢弃。" : ""}`,
+      `将共 ${preview.total} 张图片移入回收站？包含所选图片的所有重复版本，其中 ${preview.already_trashed} 张已在回收站。所选图片：${targets.map(id => "#" + id).join("、")}。将清理本地图片文件，保留缩略图、来源和审核记录；恢复时需要重新取得原文件。${dirty.value ? "未保存的编辑也会丢弃。" : ""}`,
     )) return;
     const result = await send("/admin/images/actions", {
       action: "delete", ids: targets, scope_token: preview.scope_token,
@@ -772,7 +772,7 @@ onMounted(load);
         {{ reviewIssues.join("；") }}
       </n-alert>
       <div class="review-columns">
-        <section class="review-preview" aria-label="原图与补框">
+        <section class="review-preview" aria-label="图片与补框">
           <div
             class="review-stage"
             :style="{ '--review-image-ratio': active.width / active.height }"

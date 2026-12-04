@@ -164,7 +164,7 @@ async function decide(action: Action) {
   try {
     if (action === "delete_a" || action === "delete_b" || action === "delete_both") {
       const targets = action === "delete_a" ? `左图 #${a}` : action === "delete_b" ? `右图 #${b}` : `左图 #${a} 和右图 #${b}`;
-      if (!await confirm(`将${targets}移入回收站？不影响其他图片或重复分组。原图和大图将被清理，恢复需要重新获取原文件。`)) return;
+      if (!await confirm(`将${targets}移入回收站？不影响其他图片或重复分组。将清理本地图片文件，保留缩略图和审核记录；恢复时需要重新取得原文件。`)) return;
     }
     await send("/admin/duplicates", { a, b, action });
     successors = rows.value.slice(current.value + 1);

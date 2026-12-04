@@ -25,7 +25,7 @@ def source(tmp_path, name='source.png', compress=6):
     path = tmp_path / name
     image = Image.new('RGB', (64, 64))
     image.putdata([(x * 4, y * 4, (x + y) * 2) for y in range(64) for x in range(64)])
-    image.save(path, compress_level=compress)
+    image.save(path, compress_level=compress, save_all=True, append_images=[Image.new('RGB', image.size)])
     return path
 
 
