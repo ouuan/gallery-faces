@@ -243,7 +243,8 @@ test('retrying a failed refresh advances in the original order without resubmitt
   const heading = page.locator('.duplicate-heading');
   await expect(heading).toContainText('#1 与 #2');
   const response = page.waitForResponse(r => r.url().includes('/duplicates?') && !r.url().includes('decision='));
-  await page.locator('.duplicate-filter').getByRole('button', { name: 'close' }).click();
+  await page.locator('#duplicate-status').click();
+  await page.getByText('全部状态', { exact: true }).click();
   await response;
   await page.getByRole('button', { name: '不是重复', exact: true }).click();
   await expect(page.getByText(/已保存，列表刷新失败/)).toBeVisible();
@@ -312,7 +313,8 @@ test('duplicate status changes ignore stale responses', async ({ page }) => {
   });
   await page.goto('/admin/duplicates');
   await expect.poll(() => !!release).toBe(true);
-  await page.locator('.duplicate-filter').getByRole('button', { name: 'close' }).click();
+  await page.locator('#duplicate-status').click();
+  await page.getByText('全部状态', { exact: true }).click();
   await expect(page.locator('.duplicate-heading')).toContainText('#3 与 #4');
   release!(); await done;
   await expect(page.getByText('正在加载候选…')).toHaveCount(0);

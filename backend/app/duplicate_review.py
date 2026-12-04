@@ -21,5 +21,5 @@ def pending_sql(decisions):
             SELECT DISTINCT {first_group} AS first_id,{second_group} AS second_id
             {members} WHERE decision='separate'
         ) rejected ON rejected.first_id={first_group} AND rejected.second_id={second_group}
-        WHERE decision='pending' AND (score IS NULL OR score>=?) AND rejected.first_id IS NULL
+        WHERE decision='pending' AND rejected.first_id IS NULL
         AND l.hidden=0 AND r.hidden=0 AND l.group_id<>r.group_id) WHERE rank=1'''

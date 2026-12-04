@@ -1656,7 +1656,7 @@ def test_duplicate_review_can_scope_to_an_image_group_and_review_counts_are_grou
         other = image(conn)
         unrelated = image(conn)
         conn.executemany("INSERT INTO duplicate_decisions VALUES(?,?,'pending',?)", [
-            (member, other, .9), (first, other, .8), (other, unrelated, .7),
+            (member, other, 0), (first, other, -.01), (other, unrelated, .7),
         ])
         conn.execute("INSERT INTO duplicate_decisions VALUES(?,?,'auto',.99)", (first, member))
 
@@ -1669,6 +1669,8 @@ def test_duplicate_review_can_scope_to_an_image_group_and_review_counts_are_grou
 
     assert [(row['a'], row['b']) for row in scoped()['items']] == [(member, other), (first, member)]
     assert scoped(decision='pending')['total'] == count() == 1
+    global_pending = client.get(url, params={'decision': 'pending'}).json()
+    assert [(row['a'], row['b']) for row in global_pending] == [(other, unrelated), (member, other)]
     located = scoped(page_size=1, pair=[first, member])
     assert (located['page'], located['total'], located['items'][0]['decision']) == (2, 2, 'auto')
     for action, expected in [('merge', [(other, unrelated)]), ('separate', [])]:
@@ -1681,51 +1683,43 @@ def test_duplicate_review_can_scope_to_an_image_group_and_review_counts_are_grou
     assert client.get(url, params={'image_id': first}).status_code == 409
 
 
-def test_duplicate_thresholds_and_status_filters(client):
+def test_duplicate_review_removes_legacy_threshold(client):
     endpoint = '/api/v1/admin/settings'
-    config = client.get(endpoint).json()
-    assert float(config['review_ssim_threshold']) == 0.5
     with db.connect(True) as conn:
-        ids = [image(conn) for _ in range(7)]
-        for i, (decision, score) in enumerate([('pending', .49), ('pending', .5), ('pending', None), ('auto', .4), ('merge', .3), ('separate', None)]):
+        conn.execute("INSERT INTO settings VALUES('review_ssim_threshold','0.8')")
+    db.init()
+    config = client.get(endpoint).json()
+    assert 'review_ssim_threshold' not in config
+    assert client.put(endpoint, json={**config, 'ssim_threshold': .3}).is_success
+    assert float(client.get(endpoint).json()['ssim_threshold']) == .3
+
+
+def test_duplicate_review_score_order_and_status_filters(client):
+    with db.connect(True) as conn:
+        ids = [image(conn) for _ in range(8)]
+        for i, (decision, score) in enumerate([('pending', None), ('pending', -.1), ('pending', .5), ('pending', .5), ('auto', .4), ('merge', .3), ('separate', None)]):
             conn.execute('INSERT INTO duplicate_decisions VALUES(?,?,?,?)', (ids[0], ids[i+1], decision, score))
     url = '/api/v1/admin/duplicates'
-    pending = client.get(url, params={'decision': 'pending'}).json()
-    assert [r['score'] for r in pending] == [.5, None]
-    assert len(client.get(url).json()) == 5
-    assert len(client.get(url + '?decision=auto&decision=merge').json()) == 2
+    for scope in ({}, {'image_id': ids[0]}):
+        params = {**scope, 'decision': 'pending'}
+        pending = client.get(url, params=params).json()
+        assert [row['b'] for row in pending] == [ids[3], ids[4], ids[2], ids[1]]
+        located = client.get(url, params={**params, 'page': 1, 'page_size': 2, 'pair': [ids[0], ids[2]]}).json()
+        assert located['page'] == 2 and located['items'] == pending[2:]
+    assert len(client.get(url).json()) == 7
+    for decision in ('auto', 'merge', 'separate'):
+        assert [row['decision'] for row in client.get(url, params={'decision': decision}).json()] == [decision]
     assert client.get(url, params={'decision': 'invalid'}).status_code == 422
-    config['review_ssim_threshold'] = .4
-    assert client.put(endpoint, json=config).status_code == 200
-    assert len(client.get(url, params={'decision': 'pending'}).json()) == 3
-    for lower in (-.01, 1.01, None, 'invalid', .99):
-        assert client.put(endpoint, json={**config, 'review_ssim_threshold': lower}).status_code == 422
-    assert float(client.get(endpoint).json()['review_ssim_threshold']) == .4
-    config.pop('review_ssim_threshold')
-    assert client.put(endpoint, json=config).status_code == 200
-    db.init()
-    assert float(client.get(endpoint).json()['review_ssim_threshold']) == .4
-    pair = pending[0]
-    assert client.post(url, json={'a': pair['a'], 'b': pair['b'], 'action': 'merge'}).status_code == 200
-    assert len(client.get(url, params={'decision': 'pending'}).json()) == 2
-    assert len(client.get(url, params={'decision': 'merge'}).json()) == 2
-    with db.connect(True) as conn:
-        conn.execute("DELETE FROM settings WHERE key='review_ssim_threshold'")
-        conn.execute("UPDATE settings SET value='0.3' WHERE key='ssim_threshold'")
-    db.init()
-    assert float(client.get(endpoint).json()['review_ssim_threshold']) == .3
-    config = client.get(endpoint).json()
-    assert client.put(endpoint, json=config).status_code == 200
 
 
-@pytest.mark.parametrize('score,phash,width,decision,visible', [
-    (.49, '0', 100, 'pending', False),
-    (.5, '0', 100, 'pending', True),
-    (.98, '0', 100, 'auto', True),
-    (.99, '1f', 100, 'pending', True),
-    (.99, '0', 200, 'pending', True),
+@pytest.mark.parametrize('score,phash,width,decision', [
+    (.49, '0', 100, 'pending'),
+    (.5, '0', 100, 'pending'),
+    (.98, '0', 100, 'auto'),
+    (.99, '1f', 100, 'pending'),
+    (.99, '0', 200, 'pending'),
 ])
-def test_duplicate_threshold_classification(client, monkeypatch, score, phash, width, decision, visible):
+def test_duplicate_threshold_classification(client, monkeypatch, score, phash, width, decision):
     (db.DATA / 'images' / 'fixture.jpg').write_bytes(b'fixture')
     with db.connect(True) as conn:
         a, b = image(conn), image(conn)
@@ -1735,7 +1729,7 @@ def test_duplicate_threshold_classification(client, monkeypatch, score, phash, w
     importer.deduplicate(b)
     with db.connect() as conn:
         assert conn.execute('SELECT decision FROM duplicate_decisions').fetchone()[0] == decision
-    assert bool(client.get('/api/v1/admin/duplicates').json()) == visible
+    assert [row['decision'] for row in client.get('/api/v1/admin/duplicates').json()] == [decision]
     client.post('/api/v1/admin/duplicates', json={'a': a, 'b': b, 'action': 'separate'})
     importer.deduplicate(b)
     with db.connect() as conn:

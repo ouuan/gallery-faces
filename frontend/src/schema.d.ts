@@ -4317,11 +4317,6 @@ export interface components {
             aspect_tolerance: number;
             /** Ssim Threshold */
             ssim_threshold: number;
-            /**
-             * Review Ssim Threshold
-             * @default 0.5
-             */
-            review_ssim_threshold: number;
         };
         /** TaskResult */
         TaskResult: {
@@ -7511,7 +7506,7 @@ export interface operations {
     duplicates_api_v1_admin_duplicates_get: {
         parameters: {
             query?: {
-                decision?: ("pending" | "auto" | "merge" | "separate")[];
+                decision?: ("pending" | "auto" | "merge" | "separate") | null;
                 /** @description Limit results to the active image's current group. */
                 image_id?: number | null;
                 /** @description When paging, locate this pair if still present; otherwise use the requested page. */

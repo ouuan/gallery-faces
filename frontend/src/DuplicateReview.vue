@@ -24,15 +24,17 @@ const route = useRoute(), router = useRouter();
 const scopedImage = computed(() => route.query.image === undefined ? null : String(route.query.image ?? ''));
 const scopeGroup = ref<number | null>(null);
 const rows = ref<Candidate[]>([]);
-const statuses = computed(() => {
-  const values = route.query.decision;
-  if (values === undefined) return scopedImage.value !== null ? [] : ['pending'];
-  return (Array.isArray(values) ? values : [values]).filter((value): value is string => statusOptions.some(option => option.value === value));
+const status = computed(() => {
+  const query = route.query.decision;
+  if (query === undefined) return scopedImage.value === null ? 'pending' : 'all';
+  const value = Array.isArray(query) ? query[0] : query;
+  return statusOptions.find(option => option.value === value)?.value ?? 'all';
 });
-function setStatuses(values: string[]) {
-  void router.replace({ query: { ...route.query, decision: values.length ? values : 'all' }, state: { duplicateCursor: null } });
+function setStatus(value: string) {
+  void router.replace({ query: { ...route.query, decision: value }, state: { duplicateCursor: null } });
 }
 const statusOptions = [
+  { value: "all", label: "全部状态" },
   { value: "pending", label: "待审核" }, { value: "auto", label: "自动合并" },
   { value: "merge", label: "人工合并" }, { value: "separate", label: "不是重复／已拆分" },
 ];
@@ -97,7 +99,7 @@ async function load() {
   loading.value = true;
   error.value = "";
   const query = new URLSearchParams({ page: String(targetPage), page_size: String(pageSize) });
-  statuses.value.forEach(value => query.append("decision", value));
+  if (status.value !== 'all') query.set('decision', status.value);
   if (scopedImage.value !== null) query.set("image_id", scopedImage.value);
   restorePair?.forEach(value => query.append('pair', String(value)));
   try {
@@ -182,7 +184,7 @@ async function decide(action: Action) {
       <n-button text :disabled="!!saving" @click="router.replace('/admin/duplicates')">清除范围</n-button>
     </div>
     <div class="duplicate-filter"><label for="duplicate-status">审核状态</label>
-    <n-select id="duplicate-status" :value="statuses" @update:value="setStatuses" multiple clearable :disabled="!!saving" :options="statusOptions" placeholder="全部状态" :input-props="{ 'aria-label': '审核状态' }" />
+    <n-select id="duplicate-status" :value="status" @update:value="setStatus" :disabled="!!saving" :options="statusOptions" :input-props="{ 'aria-label': '审核状态' }" />
   </div>
     <nav v-if="row" class="duplicate-navigation" aria-label="候选组切换">
       <n-button :disabled="blocked || position === 0" @click="moveGroup(current - 1)" aria-label="上一组" aria-keyshortcuts="ArrowLeft">上一组<kbd class="shortcut-key" aria-hidden="true">←</kbd></n-button>
@@ -194,8 +196,8 @@ async function decide(action: Action) {
   <div class="duplicate-content loading-region" :aria-busy="loading">
   <LoadingOverlay :show="loading" label="正在加载候选…" />
   <div v-if="!row && !error" :style="{ visibility: loading ? 'hidden' : undefined }" class="duplicates-empty">
-    <Copy :size="40" /><h2>{{ scopedImage === null ? '当前状态下暂无重复图片候选' : statuses.length ? '当前状态下没有与此图相关的判断' : '此图及同组版本暂无重复判断' }}</h2>
-    <n-button v-if="scopedImage !== null && statuses.length" @click="setStatuses([])">查看此图全部状态</n-button>
+    <Copy :size="40" /><h2>{{ scopedImage === null ? '当前状态下暂无重复图片候选' : status !== 'all' ? '当前状态下没有与此图相关的判断' : '此图及同组版本暂无重复判断' }}</h2>
+    <n-button v-if="scopedImage !== null && status !== 'all'" @click="setStatus('all')">查看此图全部状态</n-button>
     <p v-if="scopedImage === null">导入图片后自动检测相同文件和尺寸、压缩变体</p>
   </div>
   <article v-if="row" class="duplicate-review" aria-label="重复图片审核">

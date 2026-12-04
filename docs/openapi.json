@@ -4920,17 +4920,20 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "array",
-              "items": {
-                "enum": [
-                  "pending",
-                  "auto",
-                  "merge",
-                  "separate"
-                ],
-                "type": "string"
-              },
-              "default": [],
+              "anyOf": [
+                {
+                  "enum": [
+                    "pending",
+                    "auto",
+                    "merge",
+                    "separate"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Decision"
             }
           },
@@ -13156,13 +13159,6 @@
             "maximum": 1.0,
             "minimum": 0.0,
             "title": "Ssim Threshold"
-          },
-          "review_ssim_threshold": {
-            "type": "number",
-            "maximum": 1.0,
-            "minimum": 0.0,
-            "title": "Review Ssim Threshold",
-            "default": 0.5
           }
         },
         "type": "object",

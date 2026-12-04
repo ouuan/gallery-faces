@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 test("sharing settings save independently for both frontends and can be cleared", async ({ page }) => {
   let settings: Record<string, any> = {
     site_title: "Gallery Faces", detection_threshold: "0.5", threshold: "0.5", margin: "0.1",
-    phash_distance: "4", aspect_tolerance: "0.01", ssim_threshold: "0.98", review_ssim_threshold: "0.5",
+    phash_distance: "4", aspect_tolerance: "0.01", ssim_threshold: "0.98",
     og_title: "", og_description: "", og_image: "", og_url: "",
     og_title_ja: "", og_description_ja: "", og_image_ja: "", og_url_ja: "",
     cookies: {}, models_ready: true,

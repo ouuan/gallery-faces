@@ -1753,7 +1753,7 @@ def review_images(db, rows, *, grouped=False, game_ineligible=False):
         for item in items.values():
             item.update(member_ids=[], member_count=0, incomplete_image_ids=[], pending_duplicate_count=0)
         for first, second in db.execute(prefix + f'SELECT first_id,second_id FROM ({duplicate_review.pending_sql(decisions)})',
-                                        [*owners, float(settings(db)['review_ssim_threshold'])]):
+                                        owners):
             for group in (first, second):
                 if group in by_owner:
                     by_owner[group]['pending_duplicate_count'] += 1
@@ -2451,7 +2451,6 @@ class SettingsInput(BaseModel):
     phash_distance: int = Field(ge=0, le=64)
     aspect_tolerance: float = Field(ge=0, le=1)
     ssim_threshold: float = Field(ge=0, le=1)
-    review_ssim_threshold: float = Field(default=0.5, ge=0, le=1)
 
     @field_validator("og_title", "og_description", "og_title_ja", "og_description_ja")
     @classmethod
@@ -2478,9 +2477,6 @@ def settings_update(body: SettingsInput, _: None = Depends(admin)):
     if "site_title" in values and not values["site_title"]:
         fail("站点标题不能为空")
     with connect(True) as db:
-        effective = {**settings(db), **values}
-        if float(effective["review_ssim_threshold"]) > float(effective["ssim_threshold"]):
-            fail("待审核下限不能高于自动合并下限", 422)
         for key, value in values.items():
             db.execute("UPDATE settings SET value=? WHERE key=?", (str(value), key))
     return {"ok": True}
@@ -2496,7 +2492,7 @@ class DuplicatePage(BaseModel):
 
 @app.get("/api/v1/admin/duplicates", response_model=list[dict] | DuplicatePage)
 def duplicates(
-    decision: list[Literal["pending", "auto", "merge", "separate"]] = Query(default=[]),
+    decision: Literal["pending", "auto", "merge", "separate"] | None = None,
     image_id: int | None = Query(None, ge=1, description="Limit results to the active image's current group."),
     pair: list[int] = Query(default=[], max_length=2, description="When paging, locate this pair if still present; otherwise use the requested page."),
     page: int | None = Query(None, ge=1), page_size: int = Query(50, ge=1, le=100),
@@ -2508,17 +2504,17 @@ def duplicates(
         params = [group] if group is not None else []
         prefix, decisions = duplicate_review.scope_sql(params)
         queries = []
-        if not decision or 'pending' in decision:
+        if decision in (None, 'pending'):
             queries.append(f'SELECT a,b,decision,score FROM ({duplicate_review.pending_sql(decisions)})')
-            params.append(float(settings(db)['review_ssim_threshold']))
-        history = [state for state in (decision or ['auto', 'merge', 'separate']) if state != 'pending']
-        if history:
+        if decision != 'pending':
+            history_filter = "decision IN ('auto','merge','separate')" if decision is None else 'decision=?'
             queries.append(f'''SELECT d.* {duplicate_review.joined(decisions)} WHERE l.hidden=0 AND r.hidden=0
-                AND decision IN ({placeholders(history)})''')
-            params.extend(history)
+                AND {history_filter}''')
+            if decision is not None:
+                params.append(decision)
         matching = ' FROM (' + ' UNION ALL '.join(queries) + ')'
         limit, offset = 500, 0
-        ordering = "ORDER BY decision='pending' DESC,a,b"
+        ordering = "ORDER BY decision='pending' DESC, CASE WHEN decision='pending' THEN score END DESC, a,b"
         if page is not None:
             total = db.execute(prefix + 'SELECT count(*)' + matching, params).fetchone()[0]
             if len(pair) == 2:

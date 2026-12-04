@@ -19,7 +19,6 @@ import {
   NTreeSelect,
   NAlert,
   NInputNumber,
-  NSlider,
   useMessage,
 } from "naive-ui";
 import NavigationMenu from './NavigationMenu.vue';
@@ -75,17 +74,6 @@ const route = useRoute(),
   end = ref(""),
   settings = ref<any>(null),
   savingSettings = ref(false);
-function updateDuplicateThresholds(values: number[]) {
-  const [lower, upper] = [...values].sort((a, b) => a - b);
-  settings.value.review_ssim_threshold = lower;
-  settings.value.ssim_threshold = upper;
-}
-const vThresholdLabels = {
-  mounted(el: HTMLElement) {
-    el.querySelectorAll('[role="slider"]').forEach((handle, index) =>
-      handle.setAttribute("aria-label", index === 0 ? "待审核 SSIM 下限" : "自动合并 SSIM 下限"));
-  },
-};
 const section = computed(() => String(route.params.section || "import"));
 const taskKinds = ref<string[]>(route.query.kind ? [String(route.query.kind)] : []);
 const taskStatuses = ref<string[]>([]);
@@ -478,17 +466,16 @@ onUnmounted(() => {
               :max="1"
               :step="0.01" /></label
           >
-          <div class="field-label">SSIM 阈值</div>
-          <div class="hint">待审核下限：{{ Number(settings.review_ssim_threshold ?? 0.5).toFixed(2) }} · 自动合并下限：{{ Number(settings.ssim_threshold).toFixed(2) }}</div>
-          <n-slider range :min="0" :max="1" :step="0.01" :disabled="savingSettings"
-            :value="[Number(settings.review_ssim_threshold ?? 0.5), Number(settings.ssim_threshold)]"
-            @update:value="updateDuplicateThresholds" v-threshold-labels />
-          <p class="hint">低于待审核下限的候选不显示，调低后可重新显示。达到自动合并下限还须通过 pHash、长宽比和跨组检查；修改阈值不会撤销已有合并或人工决定。</p>
+          <label class="field-label">自动合并 SSIM 下限<n-input-number
+            :value="settings.ssim_threshold == null ? null : Number(settings.ssim_threshold)"
+            @update:value="settings.ssim_threshold = $event" :input-props="{ 'aria-label': '自动合并 SSIM 下限' }"
+            :min="0" :max="1" :step="0.01" :disabled="savingSettings" /></label>
+          <p class="hint">自动合并还须通过 pHash、长宽比和跨组检查。修改阈值不会撤销已有合并或人工决定。</p>
           <n-button class="stable-loading-button"
             type="primary"
             attr-type="submit"
             :loading="savingSettings"
-            :disabled="savingSettings || !settings.site_title?.trim() || settings.detection_threshold == null || settings.face_game_threshold === null"
+            :disabled="savingSettings || !settings.site_title?.trim() || settings.detection_threshold == null || settings.face_game_threshold === null || settings.ssim_threshold == null"
             >保存设置</n-button
           >
         </form>
