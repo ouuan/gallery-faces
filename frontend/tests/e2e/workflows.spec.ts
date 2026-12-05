@@ -18,11 +18,16 @@ test("person groups are saved with the person and discarded on cancel", async ({
   await page.getByRole("button", { name: "新建分组", exact: true }).click();
   await page.getByPlaceholder("新分组名称").fill("第二组");
   await page.getByPlaceholder("新分组日语名称（可选）").fill("二組");
+  const listReads: string[] = [];
+  page.on('request', request => {
+    if (/\/api\/v1\/(people|groups)$/.test(request.url())) listReads.push(request.url());
+  });
   await page.getByRole("button", { name: "保存人物", exact: true }).click();
   await expect(page.getByText("人物已保存", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: /^测试分组 / }).click();
   await expect(page.getByText("尚不能自动匹配").first()).toBeVisible();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(listReads).toEqual([]);
   const people = await (await page.request.get("/api/v1/people")).json();
   expect(people).toContainEqual(expect.objectContaining({
     name_ja: "テスト人物",
@@ -196,10 +201,13 @@ test("site title saves, persists publicly and fits mobile headers", async ({
     });
     expect(tooLong.status()).toBe(422);
     const title = "照片收藏 · " + "旅行与朋友".repeat(8);
+    const siteReads: string[] = [];
+    page.on('request', request => { if (request.url().endsWith('/api/v1/site')) siteReads.push(request.url()); });
     await input.fill(`  ${title}  `);
     await save.click();
     await expect(page.locator(".brand")).toHaveText(title);
     await expect(page).toHaveTitle(`${title} · 设置`);
+    expect(siteReads).toEqual([]);
     await page.reload();
     await expect(input).toHaveValue(title);
     // Older clients saving other settings must preserve a configured title.

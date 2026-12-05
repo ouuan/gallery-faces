@@ -79,8 +79,9 @@ test("task filters combine multiple values and survive polling, actions, errors 
   expect(queries.at(-1)!.getAll("status")).toEqual(["failed"]);
   await page.locator(".import-form textarea").fill("https://x.com/test/status/1");
   await page.getByRole("button", { name: "创建导入任务" }).click();
-  await expect(currentPage).toHaveText("1");
-  expect(queries.at(-1)!.getAll("status")).toEqual(["failed"]);
+  await expect(page.getByText("已加入队列", { exact: true })).toBeVisible();
+  await expect(currentPage).toHaveText("2");
+  await expect(page.getByRole("group", { name: "任务状态" })).toContainText("失败");
 
   delayNext = true;
   await select("任务类型", "人脸检测");

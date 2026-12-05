@@ -1,15 +1,17 @@
 import shutil
+import fcntl
 import os
 import tempfile
 import logging
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from PIL import Image, ImageOps
 from .db import DATA, IMPORT, connect, settings, file_hash
 from . import db as storage, thumbnails
 from .vision import phash
-from .media_cache import Unavailable
+from .media_cache import Unavailable, stamp
 from . import duplicate_index, duplicate_vision
 from .metadata import metadata, validate_url, source_image, save_source, in_date_range, publisher_blocked
 
@@ -60,35 +62,94 @@ def original_suffix(image, path):
     return '.jpeg' if image.format == 'JPEG' and path.suffix.lower() == '.jpeg' else SUFFIXES[image.format]
 
 
-def store_original(path, digest, suffix):
-    original = DATA / 'originals' / (digest + suffix)
-    if not original.exists() or file_hash(original) != digest:
-        with atomic_asset(original) as temporary:
-            shutil.copyfile(path, temporary)
-            if file_hash(temporary) != digest:
-                raise ValueError('导入期间原文件发生变化，请重试')
-    return original
+@dataclass
+class PreparedMedia:
+    digest: str
+    size: int
+    filename: str
+    width: int
+    height: int
+    original: Path
+    mode: str
+    display_hash: str
+    thumbnail_hash: str | None
+    phash: str | None
+    files: list
+
+    def publish(self):
+        for temporary, target, reusable in self.files:
+            if reusable is not None and stamp(target) == reusable:
+                continue
+            temporary.replace(target)
+            descriptor = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
 
 
-def write_assets(path, digest, *, refresh=False):
-    """Caller holds the database write transaction, shared with file cleanup."""
-    with Image.open(path) as im:
-        suffix = original_suffix(im, path)
-        mode = 'frame' if getattr(im, 'n_frames', 1) > 1 else 'original'
-        im.load()
-        im = ImageOps.exif_transpose(im)
-        width, height = im.size
-        filename = digest + ".jpg"
-        target = DATA / "images" / filename
-        if mode == 'frame' and (refresh or not valid_image(target, 'jpeg')):
-            with atomic_asset(target) as temporary:
-                encode_display(im, temporary)
-        thumbnail = DATA / 'thumbs' / thumbnails.filename(filename, thumbnails.WRITE_FORMAT)
-        if refresh or not valid_image(thumbnail, thumbnails.WRITE_FORMAT):
-            with atomic_asset(thumbnail) as temporary:
-                thumbnails.encode(im, temporary)
-    original = store_original(path, digest, suffix)
-    return filename, width, height, original, mode, file_hash(thumbnail)
+@contextmanager
+def prepare_media(path, digest, *, refresh=False, thumbnail=True, calculate_phash=True, expected_display=None,
+                  display_name=None, original_hint=None):
+    with ExitStack() as stack:
+        guard = stack.enter_context((DATA / 'prepared-media.lock').open('a'))
+        fcntl.flock(guard, fcntl.LOCK_SH)
+        files = []
+
+        def stage(folder):
+            handle = tempfile.NamedTemporaryFile(dir=DATA / folder, prefix='.prepared-', delete=False)
+            handle.close()
+            temporary = Path(handle.name)
+            stack.callback(temporary.unlink, missing_ok=True)
+            return temporary
+
+        def finish(temporary, target, reusable):
+            with temporary.open('rb') as stream:
+                os.fsync(stream.fileno())
+            files.append((temporary, target, reusable))
+
+        raw = stage('originals')
+        shutil.copyfile(path, raw)
+        if file_hash(raw) != digest:
+            raise ValueError('导入期间原文件发生变化，请重试')
+        with Image.open(raw) as image:
+            original = DATA / 'originals' / (digest + original_suffix(image, original_hint or path))
+            before = stamp(original)
+            try:
+                reusable = before if before and file_hash(original) == digest else None
+            except FileNotFoundError:
+                reusable = None
+            finish(raw, original, reusable)
+            mode = 'frame' if getattr(image, 'n_frames', 1) > 1 else 'original'
+            oriented = ImageOps.exif_transpose(image)
+            width, height = oriented.size
+            filename = display_name or digest + '.jpg'
+            display = raw
+
+            def derivative(folder, name, encoding, encode, expected=None):
+                target = DATA / folder / name
+                temporary = stage(folder)
+                before = stamp(target)
+                reusable = None
+                if before and not refresh:
+                    try:
+                        shutil.copyfile(target, temporary)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        if valid_image(temporary, encoding) and (not expected or file_hash(temporary) == expected):
+                            reusable = before
+                if reusable is None:
+                    encode(oriented, temporary)
+                finish(temporary, target, reusable)
+                return temporary
+
+            if mode == 'frame':
+                display = derivative('images', filename, 'jpeg', encode_display, expected_display)
+            thumb = derivative('thumbs', thumbnails.filename(filename, thumbnails.WRITE_FORMAT), thumbnails.WRITE_FORMAT, thumbnails.encode) if thumbnail else None
+        yield PreparedMedia(digest, raw.stat().st_size, filename, width, height, original, mode,
+                            digest if mode == 'original' else file_hash(display), file_hash(thumb) if thumb else None,
+                            phash(display) if calculate_phash else None, files)
 
 
 def retire_display(db, row):
@@ -105,8 +166,12 @@ def import_file(path, raw, start=None, end=None, *, counts=None, task_id=None):
     meta = metadata(raw, path.name)
     if not in_date_range(meta, start, end):
         return None
-    with connect(True) as db:
-        image_id, outcome = import_media(db, path, meta)
+    with import_transaction(path, meta) as (db, prepared):
+        if task_id is not None:
+            from .vision import DetectionCancelled
+            if not db.execute("SELECT 1 FROM tasks WHERE id=? AND status='running' AND cancel_requested=0", (task_id,)).fetchone():
+                raise DetectionCancelled()
+        image_id, outcome = import_media(db, path, meta, prepared)
         if image_id is None:
             return None
         if task_id is not None and db.execute('INSERT OR IGNORE INTO directory_items VALUES(?,?,?)',
@@ -121,14 +186,39 @@ def import_file(path, raw, start=None, end=None, *, counts=None, task_id=None):
     return image_id
 
 
-def import_media(db, path, meta, *, tier='bulk'):
+@contextmanager
+def import_transaction(path, meta):
+    def skip(db):
+        known = source_image(db, meta)
+        return publisher_blocked(db, meta) or (known and known['hidden'])
+
+    with connect() as db:
+        skipped = skip(db)
+    if skipped:
+        with connect(True) as db:
+            if skip(db):
+                yield db, None
+                return
+    digest = file_hash(path)
+    with connect() as db:
+        image = db.execute('SELECT hidden FROM images WHERE sha256=?', (digest,)).fetchone()
+    if image and image['hidden']:
+        with connect(True) as db:
+            if db.execute('SELECT 1 FROM images WHERE sha256=? AND hidden=1', (digest,)).fetchone():
+                yield db, digest
+                return
+    with prepare_media(path, digest) as prepared, connect(True) as db:
+        yield db, prepared
+
+
+def import_media(db, path, meta, prepared, *, tier='bulk'):
     if publisher_blocked(db, meta):
         return None, 'blocked'
     known = source_image(db, meta)
     if known and known['hidden']:
         image = known
     else:
-        digest = file_hash(path)
+        digest = prepared if isinstance(prepared, str) else prepared.digest
         if known and known['sha256'] != digest:
             raise ValueError('该来源的文件已变化，不能覆盖已收录的审核记录')
         image = db.execute('SELECT * FROM images WHERE sha256=?', (digest,)).fetchone()
@@ -136,8 +226,8 @@ def import_media(db, path, meta, *, tier='bulk'):
         save_source(db, image['id'], meta)
         record_location(db, image['id'], path)
         return image['id'], 'skipped_trashed'
-    filename, width, height, original, mode, thumbnail_digest = write_assets(path, digest)
-    target = original if mode == 'original' else DATA / 'images' / filename
+    prepared.publish()
+    filename, original, mode = prepared.filename, prepared.original, prepared.mode
     if image:
         image_id = image['id']
         if mode == 'original' and image['display_mode'] != 'original':
@@ -150,16 +240,16 @@ def import_media(db, path, meta, *, tier='bulk'):
             '''INSERT INTO images(id,sha256,filename,width,height,phash,group_id,file_size)
                VALUES((SELECT max(CAST(value AS INTEGER),coalesce((SELECT max(id) FROM images),0))+1
                        FROM private_config WHERE key='purged_image_id'),?,?,?,?,?,?,?)''',
-            (digest, filename, width, height, phash(target), group, path.stat().st_size),
+            (digest, filename, prepared.width, prepared.height, prepared.phash, group, prepared.size),
         ).lastrowid
         from .db import schedule_detection
         schedule_detection(db, image_id, tier=tier)
         db.execute('INSERT INTO pending_deduplications(image_id) VALUES(?)', (image_id,))
     db.execute(
         'UPDATE images SET display_mode=?,image_evicted=0,original_evicted=0,cache_retry_at=0,original_failures=0,original_lost=0,image_used=unixepoch(),original_used=unixepoch(),image_sha256=?,original_filename=?,file_size=? WHERE id=?',
-        (mode, digest if mode == 'original' else file_hash(target), original.name, path.stat().st_size, image_id),
+        (mode, prepared.display_hash, original.name, prepared.size, image_id),
     )
-    thumbnails.record(db, image_id, image, thumbnail_digest)
+    thumbnails.record(db, image_id, image, prepared.thumbnail_hash)
     save_source(db, image_id, meta)
     record_location(db, image_id, path)
     return image_id, 'skipped_existing' if image else 'imported'

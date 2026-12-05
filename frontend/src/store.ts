@@ -31,6 +31,25 @@ export const useLibrary = defineStore("library", () => {
   let siteRequest: Promise<void> | null = null;
   let libraryRequest: Promise<void> | null = null;
   let candidatesRequest: Promise<void> | null = null;
+  type Group = (typeof groups.value)[number];
+  let libraryVersion = 0;
+  function mergeGroups(changed: Group[] = []) {
+    libraryVersion++;
+    for (const group of changed) {
+      const index = groups.value.findIndex(item => item.id === group.id);
+      if (index < 0) groups.value.push(group);
+      else groups.value[index] = group;
+    }
+    groups.value.sort((left, right) => left.id - right.id);
+  }
+  function applyPerson(result: { person?: Person; groups?: Group[] }) {
+    mergeGroups(result.groups);
+    if (!result.person) return;
+    const person = result.person;
+    const index = people.value.findIndex(item => item.id === person.id);
+    if (index < 0) people.value.push(person);
+    else people.value[index] = person;
+  }
   function loadPublisherCandidates() {
     return candidatesRequest ??= api<PublisherCandidate[]>("/publisher-candidates")
       .then(result => { publisherCandidates.value = result; })
@@ -50,10 +69,12 @@ export const useLibrary = defineStore("library", () => {
   async function load(): Promise<void> {
     if (libraryRequest) return libraryRequest;
     libraryRequest = (async () => {
+      const version = libraryVersion;
       const [persons, collections] = await Promise.all([
         api("/people"),
         api("/groups"),
       ]);
+      if (version !== libraryVersion) return;
       people.value = persons.map((p: Person) => ({ ...p, name: ja ? p.name_ja || p.name : p.name }));
       groups.value = collections.map((g: { name: string; name_ja?: string | null }) => ({ ...g, name: ja ? g.name_ja || g.name : g.name }));
     })();
@@ -78,5 +99,6 @@ export const useLibrary = defineStore("library", () => {
     loadPublisherCandidates,
     setTheme,
     publisherName,
+    applyPerson, mergeGroups,
   };
 });

@@ -70,6 +70,7 @@ def recycle_pair(first, second, action):
         left, right = require_active(db, first), require_active(db, second)
         rows = {"delete_a": [left], "delete_b": [right], "delete_both": [left, right]}[action]
         result = recycle_rows(db, rows)
+        result['affected_groups'] = sorted({row['group_id'] for row in rows})
     return {**result, "cleanup_pending": storage.cleanup_deleted_files()}
 
 
@@ -116,29 +117,34 @@ def enqueue_restore(ids, directory=None):
 
 
 def restore_file(task, path):
-    from .importer import write_assets, record_location
+    from .importer import prepare_media, record_location
     from .vision import DetectionCancelled
-    # Serializes existing-original reuse, writes, and activation with cleanup.
-    with storage.connect(True) as db:
+    with storage.connect() as db:
+        row = db.execute('SELECT * FROM images WHERE id=?', (task['image_id'],)).fetchone()
+    if not row or not row['hidden']:
+        return True
+    if not path.is_file() or storage.file_hash(path) != row['sha256']:
+        return False
+    with prepare_media(path, row['sha256'], refresh=True, calculate_phash=False) as media, storage.connect(True) as db:
         current = db.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone()
         if not current or current["cancel_requested"] or current["status"] != "running":
             raise DetectionCancelled()
         row = db.execute("SELECT * FROM images WHERE id=?", (task["image_id"],)).fetchone()
         if not row or not row["hidden"]:
             return True
-        if not path.is_file() or storage.file_hash(path) != row["sha256"]:
+        if row['sha256'] != media.digest or current['rounds'] != task['rounds']:
             return False
         references_changed = has_references(db, [row["id"]])
-        filename, width, height, original, mode, thumbnail_digest = write_assets(path, row["sha256"], refresh=True)
+        media.publish()
+        filename, original, mode = media.filename, media.original, media.mode
         db.execute(
             "UPDATE images SET hidden=0,trashed_at=NULL,display_mode=?,image_evicted=0,original_evicted=0,cache_retry_at=0,original_failures=0,original_lost=0,image_used=unixepoch(),original_used=unixepoch(),filename=?,width=?,height=?,original_filename=?,image_sha256=?,file_size=? WHERE id=?",
-            (mode, filename, width, height, original.name, row['sha256'] if mode == 'original' else storage.file_hash(storage.DATA / "images" / filename),
-             path.stat().st_size, row["id"]),
+            (mode, filename, media.width, media.height, original.name, media.display_hash, media.size, row["id"]),
         )
         db.execute('DELETE FROM pending_file_deletions WHERE path=?', (str(original.relative_to(storage.DATA)),))
         if mode == 'frame':
             db.execute('DELETE FROM pending_file_deletions WHERE path=?', ('images/' + filename,))
-        thumbnails.record(db, row['id'], row, thumbnail_digest)
+        thumbnails.record(db, row['id'], row, media.thumbnail_hash)
         record_location(db, row["id"], path)
         if row["detection"] != "done":
             storage.schedule_detection(db, row["id"], tier=current['tier'])

@@ -98,12 +98,15 @@ const taskPageCount = computed(() =>
 );
 let taskRequest = 0;
 let taskPending = false;
+let taskMutation = 0;
+const pendingActions = ref(new Set<number>());
 const taskRead = useLatestRequest();
 let requestedTaskPage = 1;
 async function loadTasks(page = taskPage.value, background = false) {
   if (background && taskPending) return;
   const signal = taskRead.start();
   const request = ++taskRequest;
+  const mutation = taskMutation;
   requestedTaskPage = page;
   taskPending = true;
   tasksLoading.value = !background;
@@ -118,7 +121,7 @@ async function loadTasks(page = taskPage.value, background = false) {
       total: number;
       page: number;
     }>(`/admin/tasks?${query}`, { signal });
-    if (request !== taskRequest) return;
+    if (request !== taskRequest || (background && mutation !== taskMutation)) return;
     tasks.value = data.items.map(task => ({ ...task, payload: JSON.parse(task.payload), result: JSON.parse(task.result || "{}") }));
     taskTotal.value = data.total;
     taskPage.value = data.page;
@@ -190,7 +193,6 @@ async function submitImport() {
       scope: effectiveScope.value,
       ...(effectiveScope.value.reposts ? {} : { start: start.value, end: end.value }),
     });
-    await loadTasks(1);
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -198,20 +200,28 @@ async function submitImport() {
   }
 }
 async function taskAction(id: number, action: string) {
+  if (pendingActions.value.has(id)) return;
+  pendingActions.value.add(id);
   try {
-    await send(`/admin/tasks/${id}/${action}`, {});
-    await loadTasks();
+    const result = await send(`/admin/tasks/${id}/${action}`, {});
+    taskMutation++;
+    const row = tasks.value.find(task => task.id === id);
+    if (row && result.task) Object.assign(row, result.task);
+    message.success(action === 'cancel' ? '取消请求已提交' : result.task_id ? `已创建重试任务 #${result.task_id}` : '重试已提交');
   } catch (e) {
     message.error((e as Error).message);
+  } finally {
+    pendingActions.value.delete(id);
   }
 }
 async function saveSettings() {
   if (savingSettings.value) return;
   savingSettings.value = true;
+  const submittedTitle = settings.value.site_title;
   try {
     await send("/admin/settings", settings.value, "PUT");
-    await store.loadSite(true);
-    settings.value.site_title = store.siteTitle;
+    store.siteTitle = submittedTitle.trim();
+    if (settings.value.site_title === submittedTitle) settings.value.site_title = store.siteTitle;
     message.success("设置已保存");
   } catch (e) {
     message.error((e as Error).message);
@@ -372,7 +382,7 @@ onUnmounted(() => {
             <p>创建任务后，可在这里查看进度、取消或重试</p>
           </template>
         </div>
-        <TaskTable v-if="tasks.length" :tasks="tasks" :loading="tasksLoading" @action="taskAction" />
+        <TaskTable v-if="tasks.length" :tasks="tasks" :loading="tasksLoading" :pending-actions="pendingActions" @action="taskAction" />
         <nav
           v-if="taskTotal > 0"
           class="task-pagination"

@@ -22,7 +22,7 @@ import { NButton } from "naive-ui";
 import { dateLabel, platformLabel, restoreSourceLabel } from "./api";
 import { formatHashtags } from "./HashtagField.vue";
 
-const props = defineProps<{ tasks: TaskRecord[]; loading: boolean }>();
+const props = defineProps<{ tasks: TaskRecord[]; loading: boolean; pendingActions?: Set<number> }>();
 defineEmits<{ action: [id: number, action: 'cancel' | 'retry'] }>();
 const expanded = ref<number | null>(null);
 const expandedScope = computed(() => describeScope(props.tasks.find(task => task.id === expanded.value)?.payload.scope));
@@ -95,8 +95,8 @@ function duration(seconds: number) {
           <span v-else-if="task.status === 'running' && task.speed > 0" class="secondary">{{ speed(task) }}</span>
         </td>
         <td class="actions">
-          <n-button v-if="['queued', 'running'].includes(task.status)" :disabled="loading || !!task.cancel_requested" @click="$emit('action', task.id, 'cancel')">取消</n-button>
-          <n-button v-else-if="['failed', 'cancelled'].includes(task.status)" :disabled="loading" @click="$emit('action', task.id, 'retry')">重试</n-button>
+          <n-button v-if="['queued', 'running'].includes(task.status)" :disabled="loading || !!task.cancel_requested || pendingActions?.has(task.id)" @click="$emit('action', task.id, 'cancel')">取消</n-button>
+          <n-button v-else-if="['failed', 'cancelled'].includes(task.status)" :disabled="loading || pendingActions?.has(task.id)" @click="$emit('action', task.id, 'retry')">重试</n-button>
         </td>
       </tr>
       <tr v-if="expanded === task.id" :id="`task-detail-${task.id}`" class="detail-row"><td colspan="5">

@@ -148,7 +148,7 @@ test('duplicate review fits the viewport and advances to the next pair', async (
     { a: 3, b: 4, decision: 'pending', score: 0, images: [image(3, 40, 30), image(4, 800, 600)] },
   ];
   const original = [...rows];
-  let fail = false, empty = false;
+  let fail = false, empty = false, reads = 0;
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.includes('/media/')) {
@@ -160,8 +160,9 @@ test('duplicate review fits the viewport and advances to the next pair', async (
         expect(route.request().postDataJSON()).toEqual({ a: 1, b: 2, action: 'merge' });
         if (fail) return route.fulfill({ status: 503, json: { detail: '测试提交失败' } });
         rows = [original[1], { ...original[0], decision: 'merge' }];
-        return route.fulfill({ json: { ok: true } });
+        return route.fulfill({ json: { ok: true, affected_groups: [1, 2] } });
       }
+      reads++;
       return route.fulfill({ json: empty ? [] : rows.filter(row => { const states = new URL(route.request().url()).searchParams.getAll('decision'); return !states.length || states.includes(row.decision); }) });
     }
     if (path.endsWith('/tasks')) return route.fulfill({ json: { items: [], total: 0, page: 1 } });
@@ -214,6 +215,7 @@ test('duplicate review fits the viewport and advances to the next pair', async (
   await expect(page.locator('.duplicate-navigation')).toContainText('第 1 / 1 组');
   await expect(page.locator('.duplicate-heading')).toContainText('#3 与 #4');
   await page.emulateMedia({ colorScheme: 'dark' });
+  expect(reads).toBe(1);
   await page.screenshot({ path: '/tmp/gallery-faces/duplicates-dark.png' });
   empty = true; await page.reload();
   await expect(page.getByText('当前状态下暂无重复图片候选')).toBeVisible();

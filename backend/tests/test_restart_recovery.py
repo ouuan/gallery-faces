@@ -59,19 +59,19 @@ def copy(src, dst):
 Image.Image.save = save
 if {folder!r} == 'originals':
     importer.shutil.copyfile = copy
-with db.connect(True):
-    importer.write_assets(Path({str(path)!r}), {digest!r}, refresh={refresh!r})
+with importer.prepare_media(Path({str(path)!r}), {digest!r}, refresh={refresh!r}) as prepared, db.connect(True):
+    prepared.publish()
 ''')
     if refresh:
         assert target.read_bytes() == previous
     else:
         assert not target.exists()
-    assert list((tmp_path / folder).glob('.asset-*'))
+    assert list((tmp_path / folder).glob('.prepared-*'))
     db.init()
     worker.cleanup_interrupted_files()
     worker.recover_tasks()
     identifier = importer.import_file(path, RAW)
-    assert not list((tmp_path / folder).glob('.asset-*'))
+    assert not list((tmp_path / folder).glob('.prepared-*'))
     with db.connect() as conn:
         row = conn.execute('SELECT * FROM images WHERE id=?', (identifier,)).fetchone()
     assert db.file_hash(tmp_path / 'originals' / row['original_filename']) == digest
@@ -153,11 +153,11 @@ def concurrent_startup(*args):
     db.init()
     return restore_file(*args)
 trash.restore_file = concurrent_startup
-write = importer.write_assets
+write = importer.PreparedMedia.publish
 def interrupted(*args, **kwargs):
     write(*args, **kwargs)
     os._exit(73)
-importer.write_assets = interrupted
+importer.PreparedMedia.publish = interrupted
 worker.execute(worker.claim(('restore',)))
 ''')
     original = tmp_path / 'originals' / (digest + '.png')

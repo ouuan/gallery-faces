@@ -52,9 +52,10 @@ test('confirm all saves current choices and retries only failed faces', async ({
   await expect(page.getByRole('radio').first()).toBeDisabled();
   release!();
   await expect(page.getByText(/已确认 1 个人脸，1 个失败/)).toBeVisible();
-  await expect(all).toBeEnabled();
+  await expect(page.getByRole('checkbox', { name: /^人脸 #/, checked: true })).toHaveCount(1);
+  await expect(page.getByRole('checkbox', { name: '人脸 #2', exact: true })).toBeChecked();
   await expect(page.locator('.face-review').nth(1).locator('.n-cascader')).toContainText('人物8');
-  await all.click();
+  await page.getByRole('button', { name: '批量确认', exact: true }).click();
   await expect.poll(() => saved.length).toBe(2);
   await expect(page.locator(".review-faces .n-button--loading")).toHaveCount(0);
   await expect(all).toBeDisabled();

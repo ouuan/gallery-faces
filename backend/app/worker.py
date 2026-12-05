@@ -730,10 +730,20 @@ def cleanup_interrupted_files():
 
 
 def cleanup_asset_temporaries():
-    # Asset writers and cleanup share the database write lock.
-    with connect(True):
-        for folder in ("images", "thumbs", "originals"):
-            for path in (DATA / folder).glob(".asset-*"):
+    import fcntl
+    folders = [DATA / name for name in ('images', 'thumbs', 'originals')]
+    old = [path for folder in folders for path in folder.glob('.asset-*')]
+    if old:
+        with connect(True):
+            for path in old:
+                path.unlink(missing_ok=True)
+    with (DATA / 'prepared-media.lock').open('a') as guard:
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        for folder in folders:
+            for path in folder.glob('.prepared-*'):
                 path.unlink(missing_ok=True)
 
 

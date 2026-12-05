@@ -134,13 +134,13 @@ async function save() {
         username: a.username.trim(),
       })),
     };
-    await send(
+    const result = await send(
       "/admin/people" + (id.value ? `/${id.value}` : ""),
       body,
       id.value ? "PUT" : "POST",
     );
     editing.value = false;
-    await store.load();
+    store.applyPerson(result);
     message.success("人物已保存");
   } catch (e) {
     error.value = (e as Error).message;
@@ -176,9 +176,16 @@ function toggleRemoval(refId: number) {
 }
 async function saveGroup() {
   try {
-    await send(`/admin/groups/${groupEdit.value.id}`, groupEdit.value, "PUT");
+    const draft = groupEdit.value;
+    const result = await send(`/admin/groups/${draft.id}`, draft, "PUT");
+    const group = result.group ?? { id: draft.id, name: draft.name.trim(), name_ja: draft.name_ja, color: draft.color };
+    store.mergeGroups([group]);
+    for (const person of store.people) {
+      person.groups = person.groups.filter(item => item.id !== group.id);
+      if (draft.person_ids.includes(person.id)) person.groups.push(group);
+      person.groups.sort((left, right) => left.id - right.id);
+    }
     groupEdit.value = null;
-    await store.load();
   } catch (e) {
     message.error((e as Error).message);
   }
@@ -186,7 +193,9 @@ async function saveGroup() {
 async function removeGroup(group: any) {
   if (!await confirm(`删除分组“${group.name}”？人物将保留。`)) return;
   await api(`/admin/groups/${group.id}`, { method: "DELETE" });
-  await store.load();
+  store.mergeGroups();
+  store.groups = store.groups.filter(item => item.id !== group.id);
+  for (const person of store.people) person.groups = person.groups.filter(item => item.id !== group.id);
 }
 async function removePerson(person: Person) {
   if (deletingPerson.value !== null) return;
@@ -197,16 +206,14 @@ async function removePerson(person: Person) {
   )
     return;
   deletingPerson.value = person.id;
-  let deleted = false;
   try {
-    await api(`/admin/people/${person.id}`, { method: "DELETE" });
-    deleted = true;
+    const result = await api(`/admin/people/${person.id}`, { method: "DELETE" });
+    store.mergeGroups(result.groups);
     store.people = store.people.filter((p) => p.id !== person.id);
     message.success("人物已删除，照片已保留");
-    await store.load();
   } catch (e) {
     message.error(
-      `${deleted ? "人物已删除，但列表刷新失败：" : ""}${(e as Error).message}`,
+      (e as Error).message,
     );
   } finally {
     deletingPerson.value = null;

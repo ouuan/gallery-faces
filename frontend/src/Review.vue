@@ -179,11 +179,13 @@ async function createPerson() {
         add_reference: addReference.value,
       },
     );
-    facePeople.value[newPersonFace.value.id] = created.id;
+    const face = newPersonFace.value;
+    Object.assign(face, { person_id: created.id, locked: true, revision: face.revision + 1 });
+    delete facePeople.value[face.id];
     newPersonFace.value = null;
     message.success("人物已创建，当前人脸已确认");
-    await store.load();
-    await load();
+    store.applyPerson(created);
+    await reconcileFaces();
   } catch (e) {
     if (newPersonFace.value) createError.value = (e as Error).message;
     else message.error(`人物已创建，但列表刷新失败：${(e as Error).message}`);
@@ -307,16 +309,30 @@ async function load() {
   await loadImages(false);
 }
 async function loadCurrent() {
-  await loadImages(sort.value === 'default');
+  await loadImages(true);
 }
-async function loadImages(currentOnly: boolean) {
+async function reconcileFaces() {
+  if (filter.value.people.length || ['game_ineligible', 'repeated_person'].includes(state.value)) return loadCurrent();
+  const image = active.value;
+  if (!image) return;
+  const remains = state.value === 'review' ? reviewIssues.value.length > 0
+    : state.value === 'unknown' ? visibleFaces.value.some(face => !face.locked && face.person_id == null)
+    : state.value === 'no_faces' ? !visibleFaces.value.length : true;
+  if (remains) return;
+  images.value.splice(current.value, 1);
+  total.value = Math.max(0, total.value - 1);
+  current.value = Math.min(current.value, Math.max(0, images.value.length - 1));
+  selected.value = selected.value.filter(id => id !== image.id);
+  if (!images.value.length) await loadImages(false, 1);
+}
+async function loadImages(currentOnly: boolean, requestedPage = page.value) {
   if (suggestionsView.value) return;
   let refreshedImage = currentOnly ? active.value : null;
   const signal = imageRequest.start();
   const version = ++loadVersion;
   const requestedState = state.value;
   const requestedKey = queryKey.value;
-  let actualPage = page.value;
+  let actualPage = requestedPage;
   const filters = new URLSearchParams(filterQuery.value);
   if (sort.value !== 'default') filters.set('sort', sort.value);
   const filtersQuery = filters.size ? `&${filters}` : "";
@@ -341,8 +357,9 @@ async function loadImages(currentOnly: boolean) {
       if (requestedState === "image") {
         actualPage = 1;
         pageCount.value = 1;
-      } else if (!result.length && (pageCount.value > 1 || images.value.length === 1)) {
+      } else if (!result.length && images.value.length === 1) {
         refreshedImage = null;
+        actualPage = 1;
       } else if (!result.length) total.value--;
     }
     if (requestedState !== "image" && !refreshedImage) {
@@ -437,13 +454,8 @@ async function selectFaceMore(key: string | number, face: any) {
   if (key !== "reference" || personId === null || !face.has_embedding) return;
   savingFaces.value = true;
   try {
-    await send(`/admin/people/${personId}/references`, { face_id: face.id });
+    store.applyPerson(await send(`/admin/people/${personId}/references`, { face_id: face.id }));
     message.success("参考图已添加");
-    try {
-      await store.load();
-    } catch (e) {
-      message.error(`参考图已添加，但人物列表刷新失败：${(e as Error).message}`);
-    }
   } catch (e) {
     message.error((e as Error).message);
   } finally {
@@ -478,7 +490,7 @@ async function edit(face: any, remove = false) {
   try {
     await saveFace(face, remove);
     message.success(remove ? "人脸已删除" : "判断已保存");
-    await loadCurrent();
+    await reconcileFaces();
   } catch (e) {
     message.error((e as Error).message);
   } finally {
@@ -510,12 +522,12 @@ async function batchEdit(remove = false) {
     }
     const failures = result.failures.map((failure: { id: number; detail: string }) =>
       `人脸 #${failure.id}：${failure.detail}`);
-    selectedFaceIds.value = selectedFaceIds.value.filter(id => result.failures.some((failure: {id: number}) => failure.id === id));
+    selectedFaceIds.value = result.failures.map((failure: {id: number}) => failure.id);
     if (failures.length)
       message.error(`${verb} ${result.saved.length} 个人脸，${failures.length} 个失败。${failures.join("；")}`, { duration: 8000 });
     else {
       message.success(`${verb} ${result.saved.length} 个人脸`);
-      await loadCurrent();
+      await reconcileFaces();
     }
   } catch (e) {
     message.error((e as Error).message);
@@ -548,7 +560,8 @@ async function action(value: string) {
   acting.value = true;
   try {
     await send("/admin/images/actions", { action: value, ids });
-    await load();
+    selected.value = [];
+    message.success('已提交重新检测');
   } catch (e) {
     message.error((e as Error).message);
   } finally {
@@ -576,12 +589,13 @@ async function deleteImages(ids: number[]) {
     facePeople.value = {};
     const affected = new Set<number>(result.ids);
     selected.value = selected.value.filter(id => !affected.has(id));
-    images.value = images.value.filter(image => !affected.has(image.id));
+    const remaining = images.value.filter(image => !affected.has(image.id));
+    total.value = Math.max(0, total.value - (images.value.length - remaining.length));
+    images.value = remaining;
     current.value = Math.min(current.value, Math.max(0, images.value.length - 1));
     message.success(`已将 ${result.deleted} 张图片移入回收站`);
     if (result.cleanup_pending) message.warning("部分文件暂未清理，后台将自动重试");
-    await load();
-    await store.load();
+    if (!images.value.length && state.value !== 'image') await loadImages(false, 1);
   } catch (e) {
     message.error(`${recycled ? "图片已移入回收站，但列表刷新失败：" : ""}${(e as Error).message}`);
   } finally {
@@ -616,7 +630,7 @@ async function saveSource() {
   try {
     await send(`/admin/posts/${sourceEdit.value.id}`, sourceEdit.value, "PUT");
     sourceEdit.value = null;
-    await load();
+    await loadCurrent();
   } catch (e) {
     message.error((e as Error).message);
   }

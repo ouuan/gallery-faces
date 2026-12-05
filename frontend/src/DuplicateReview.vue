@@ -166,9 +166,26 @@ async function decide(action: Action) {
       const targets = action === "delete_a" ? `左图 #${a}` : action === "delete_b" ? `右图 #${b}` : `左图 #${a} 和右图 #${b}`;
       if (!await confirm(`将${targets}移入回收站？不影响其他图片或重复分组。将清理本地图片文件，保留缩略图和审核记录；恢复时需要重新取得原文件。`)) return;
     }
-    await send("/admin/duplicates", { a, b, action });
+    const path = route.fullPath;
+    const result = await send("/admin/duplicates", { a, b, action });
+    if (route.fullPath !== path) return;
     successors = rows.value.slice(current.value + 1);
     targetIndex = current.value;
+    if (result.affected_groups) {
+      const affected = new Set<number>(result.affected_groups);
+      const safe = rows.value.filter(pair => (pair.a !== a || pair.b !== b) && pair.images.length === 2 &&
+        pair.images.every(image => !affected.has(image.group_id)));
+      if (safe.length) {
+        total.value -= rows.value.length - safe.length;
+        current.value = duplicateIndex(safe, successors, Math.min(targetIndex, safe.length - 1));
+        rows.value = safe;
+        successors = null;
+        rememberPosition();
+        return;
+      }
+      targetPage = 1;
+      targetIndex = 0;
+    }
     await load();
   } catch (e) {
     message.error((e as Error).message);

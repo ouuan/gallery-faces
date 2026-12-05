@@ -1,43 +1,36 @@
 import logging
 
-from PIL import Image, ImageOps
-
 from . import db as storage, importer, media_cache
 
 
 def migrate_one(identifier):
-    with storage.connect(True) as db:
+    with storage.connect() as db:
         row = db.execute("SELECT * FROM images WHERE id=? AND hidden=0 AND display_mode='legacy'", (identifier,)).fetchone()
         if not row:
             return
         original = media_cache.asset_path(row, 'original')
         sources = [original, *(path for _, path in media_cache.locations(db, row))]
-        source = next((path for path in sources if path and media_cache.matches_original(path, row['sha256'])), None)
-        if not source:
+    source = next((path for path in sources if path and media_cache.matches_original(path, row['sha256'])), None)
+    if not source:
+        return
+    with importer.prepare_media(source, row['sha256'], thumbnail=False, calculate_phash=False,
+                                expected_display=row['image_sha256'], display_name=row['filename'], original_hint=original) as media, storage.connect(True) as db:
+        current = db.execute('SELECT * FROM images WHERE id=?', (identifier,)).fetchone()
+        if not current or any(current[key] != row[key] for key in ('hidden', 'display_mode', 'sha256', 'original_filename', 'image_sha256')):
             return
-        with Image.open(source) as image:
-            suffix = importer.original_suffix(image, original or source)
-            frame = getattr(image, 'n_frames', 1) > 1
-            image.load()
-            oriented = ImageOps.exif_transpose(image)
-            if oriented.size != (row['width'], row['height']):
-                raise ValueError('Stored geometry differs from original')
-            installed = importer.store_original(source, row['sha256'], suffix)
-            if frame:
-                display = media_cache.asset_path(row, 'image')
-                if not importer.valid_image(display, 'jpeg') or storage.file_hash(display) != row['image_sha256']:
-                    with importer.atomic_asset(display) as temporary:
-                        importer.encode_display(oriented, temporary)
-                digest = storage.file_hash(display)
-            else:
-                digest = row['sha256']
-                importer.retire_display(db, row)
+        if (media.width, media.height) != (row['width'], row['height']):
+            raise ValueError('Stored geometry differs from original')
+        media.publish()
+        installed = media.original
+        frame = media.mode == 'frame'
+        if not frame:
+            importer.retire_display(db, row)
         if original and original != installed:
             storage.queue_file_cleanup(db, row, [original])
         db.execute('''UPDATE images SET display_mode=?,image_sha256=?,original_filename=?,image_evicted=0,
             original_used=CASE WHEN ? THEN original_used ELSE max(coalesce(original_used,0),coalesce(image_used,0)) END,
             original_evicted=0,original_lost=0,original_failures=0,cache_retry_at=0 WHERE id=?''',
-                   ('frame' if frame else 'original', digest, installed.name, frame, identifier))
+                   (media.mode, media.display_hash, installed.name, frame, identifier))
 
 
 def run(stop):

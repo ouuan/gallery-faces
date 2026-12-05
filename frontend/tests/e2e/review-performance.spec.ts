@@ -16,7 +16,7 @@ test('refreshing review metadata preserves the loaded original', async ({ page }
   });
   await page.goto('/admin/review');
   const photo = page.locator('.face-box-editor img');
-  await expect(photo).toBeVisible();
+  await expect(photo).toHaveAttribute('src', /^blob:/);
   const originalUrl = await photo.getAttribute('src');
   for (let i = 0; i < 3; i++) {
     await page.getByRole('button', { name: '刷新', exact: true }).click();
@@ -28,12 +28,12 @@ test('refreshing review metadata preserves the loaded original', async ({ page }
   await expect(photo).toHaveAttribute('src', originalUrl!);
 });
 
-for (const queueSize of [200, 1]) test(`face confirmations refresh their group and refill an exhausted queue (${queueSize} groups)`, async ({ page }) => {
+for (const queueSize of [200, 1]) test(`face confirmations only read again when the batch is exhausted (${queueSize} groups)`, async ({ page }) => {
   const reads: { image: string | null; rows: number; bytes: number }[] = [];
   const faces = [1, 2, 3].map(id => ({ id, revision: 0, person_id: 7, locked: false, ignored: false,
     box: [id * 100, 100, 80, 80], candidates: [] }));
   const queue = Array.from({ length: queueSize }, (_, index) => ({ id: index + 1, group_id: index + 1,
-    width: 800, height: 600, detection: 'done', faces: index === 0 ? faces : [], sources: [], member_ids: [index + 1] }));
+    width: 800, height: 600, detection: 'done', faces: index === 0 ? faces : [], sources: [], incomplete_image_ids: [], member_ids: [index + 1] }));
   await page.route('**/api/v1/**', async route => {
     const url = new URL(route.request().url());
     if (/\/admin\/faces\/\d+$/.test(url.pathname)) {
@@ -58,7 +58,7 @@ for (const queueSize of [200, 1]) test(`face confirmations refresh their group a
   await page.goto('/admin/review');
   for (let index = 0; index < 3; index++) {
     await page.locator('.face-review').nth(index).getByRole('button', { name: '确认', exact: true }).click();
-    await expect.poll(() => reads.length).toBe(index + 2 + (queueSize === 1 && index === 2 ? 1 : 0));
+    await expect.poll(() => reads.length).toBe(1 + (queueSize === 1 && index === 2 ? 1 : 0));
     await expect(page.getByText('正在加载审核项目…')).toHaveCount(0);
   }
   if (queueSize === 200) {
@@ -71,8 +71,7 @@ for (const queueSize of [200, 1]) test(`face confirmations refresh their group a
     await expect(page.locator('.review-strip button')).toHaveCount(1);
   }
   console.log(`Review response rows: ${reads.map(read => read.rows)}; mutation refresh bytes: ${reads.slice(1).reduce((sum, read) => sum + read.bytes, 0)}`);
-  expect(reads.map(read => read.image)).toEqual(queueSize === 200 ? [null, '1', '1', '1'] : [null, '1', '1', '1', null]);
-  expect(reads.map(read => read.rows)).toEqual(queueSize === 200 ? [200, 1, 1, 0] : [1, 1, 1, 0, 1]);
+  expect(reads.map(read => read.rows)).toEqual(queueSize === 200 ? [200] : [1, 1]);
 });
 
 for (const width of [1440, 390]) test(`thumbnail request budget at ${width}px`, async ({ page }) => {

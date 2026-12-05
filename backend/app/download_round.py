@@ -162,19 +162,33 @@ class DownloadRound:
             db.execute('DELETE FROM download_parts WHERE task_id=?', (self.task_id,))
 
     def import_ready(self):
-        from .importer import import_media, finish_deduplication
+        from contextlib import ExitStack
+        from .importer import import_transaction, import_media, finish_deduplication
         from PIL import Image
-        with storage.connect(True) as db:
-            owner = self.owner(db)
+        with storage.connect() as db:
+            self.owner(db)
             row = db.execute('SELECT * FROM download_ready WHERE task_id=?', (self.task_id,)).fetchone()
             if not row:
                 return
             path = storage.DATA / 'downloads' / row['filename']
             meta = json.loads(row['meta'])
+        errors = (ValueError, OSError, SyntaxError, EOFError, Image.DecompressionBombError)
+        with ExitStack() as stack:
+            preparation_error = None
+            try:
+                db, prepared = stack.enter_context(import_transaction(path, meta))
+            except errors as exc:
+                preparation_error = exc
+                db = stack.enter_context(storage.connect(True))
+            owner = self.owner(db)
+            if not db.execute('SELECT 1 FROM download_ready WHERE task_id=? AND filename=?', (self.task_id, row['filename'])).fetchone():
+                return
             db.execute('SAVEPOINT import_item')
             try:
-                image_id, outcome = import_media(db, path, meta, tier=owner['tier'])
-            except (ValueError, OSError, SyntaxError, EOFError, Image.DecompressionBombError) as exc:
+                if preparation_error:
+                    raise preparation_error
+                image_id, outcome = import_media(db, path, meta, prepared, tier=owner['tier'])
+            except errors as exc:
                 if isinstance(exc, OSError) and exc.errno is not None:
                     raise
                 db.execute('ROLLBACK TO import_item')

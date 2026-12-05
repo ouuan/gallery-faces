@@ -18,6 +18,31 @@ def imported(path):
         return media_cache.active(conn, identifier)
 
 
+def test_import_preparation_does_not_block_admin_write(client, tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    source = tmp_path / 'source.png'
+    Image.new('RGB', (128, 96), 'red').save(source)
+    started, release = threading.Event(), threading.Event()
+    encode = importer.thumbnails.encode
+
+    def pause(*args):
+        started.set()
+        assert release.wait(10)
+        return encode(*args)
+
+    monkeypatch.setattr(importer.thumbnails, 'encode', pause)
+    with ThreadPoolExecutor() as pool:
+        imported = pool.submit(importer.import_file, source, RAW)
+        try:
+            assert started.wait(10)
+            with db.connect(True, wait=False) as conn:
+                conn.execute("UPDATE settings SET value='edited' WHERE key='site_title'")
+        finally:
+            release.set()
+        assert imported.result(timeout=10)
+
+
 @pytest.mark.parametrize('encoding', ['JPEG', 'PNG', 'WEBP', 'AVIF'])
 def test_original_is_inline_and_downloadable(client, tmp_path, encoding):
     source = tmp_path / 'source.jpg'

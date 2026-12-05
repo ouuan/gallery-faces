@@ -292,13 +292,13 @@ def test_cleanup_serializes_with_restore_commit(client, tmp_path, monkeypatch):
     client.post("/api/v1/admin/images/actions", json={"action": "restore", "ids": [identifier]})
     task = worker.claim(("restore",))
     written, release, cleaning = Event(), Event(), Event()
-    original_write = importer.write_assets
+    original_write = importer.PreparedMedia.publish
     def pause_after_write(*args, **kwargs):
         result = original_write(*args, **kwargs)
         written.set()
         assert release.wait(10)
         return result
-    monkeypatch.setattr(importer, "write_assets", pause_after_write)
+    monkeypatch.setattr(importer.PreparedMedia, "publish", pause_after_write)
     def cleanup():
         cleaning.set()
         return db.cleanup_deleted_files()
@@ -329,7 +329,8 @@ def test_upgrade_checks_untracked_restores_once(client, tmp_path, monkeypatch):
         conn.execute('UPDATE schema_version SET version=15')
         row = conn.execute("SELECT * FROM images WHERE id=?", (identifier,)).fetchone()
     # Simulate a process exit after writing files but before committing activation.
-    importer.write_assets(path, row["sha256"])
+    with importer.prepare_media(path, row['sha256']) as prepared, db.connect(True):
+        prepared.publish()
     originals = db.DATA / 'originals'
     (originals / (row['sha256'] + '.other.png')).touch()
     scans = []

@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("task pages preserve selection when polling and retrying, and reset after import", async ({ page }) => {
+test("task pages preserve selection without reloading after retry or import", async ({ page }) => {
   const tasks = Array.from({ length: 45 }, (_, i) => ({
     id: 45 - i, kind: "import", payload: '{"directory":"分页测试目录"}',
     status: "failed", stage: "导入失败", done: 0, total: 1, speed: 0,
@@ -28,7 +28,7 @@ test("task pages preserve selection when polling and retrying, and reset after i
     if (path.endsWith("/retry")) {
       const id = Number(path.split("/").at(-2));
       tasks.find((task) => task.id === id)!.status = "queued";
-      return route.fulfill({ json: { ok: true } });
+      return route.fulfill({ json: { ok: true, task: {id, status: 'queued', stage: '等待重试'} } });
     }
     if (path.endsWith("/import")) {
       tasks.unshift({ ...tasks[0], id: 46, status: "queued" });
@@ -57,9 +57,11 @@ test("task pages preserve selection when polling and retrying, and reset after i
   await page.clock.fastForward(3000);
   await expect.poll(() => requestedPages.length).toBeGreaterThan(beforePoll);
   expect(requestedPages.at(-1)).toBe(2);
+  const beforeRetry = requestedPages.length;
   await rows.first().getByRole("button", { name: "重试" }).click();
   await expect(rows.first().getByRole("button", { name: "取消" })).toBeVisible();
   await expect(currentPage).toHaveText("2");
+  expect(requestedPages.length).toBe(beforeRetry);
 
   failNext = true;
   await next.click();
@@ -79,8 +81,9 @@ test("task pages preserve selection when polling and retrying, and reset after i
   await previous.click();
   await expect(currentPage).toHaveText("2");
   await page.locator(".import-form textarea").fill("https://x.com/test/status/1");
+  const beforeImport = requestedPages.length;
   await page.getByRole("button", { name: "创建导入任务" }).click();
-  await expect(rows.first()).toContainText("#46");
-  await expect(currentPage).toHaveText("1");
-  await expect(pagination).toContainText("共 46 条");
+  await expect(rows.first()).toContainText("#25");
+  await expect(currentPage).toHaveText("2");
+  expect(requestedPages.length).toBe(beforeImport);
 });

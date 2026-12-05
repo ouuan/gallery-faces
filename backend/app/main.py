@@ -329,10 +329,27 @@ def write_person(db, body, person_id=None):
 
 def save_person(body, person_id=None):
     with connect(True) as db:
+        previous = [row[0] for row in db.execute('SELECT group_id FROM person_groups WHERE person_id=?', (person_id,))]
         person_id = write_person(db, body, person_id)
+        result = person_change(db, person_id, previous)
     for uploaded in body.uploaded_references:
         (DATA / "references" / f"{uploaded.token}.json").unlink(missing_ok=True)
-    return {"id": person_id}
+    return result
+
+
+def person_change(db, person_id, previous=()):
+    person = dict(db.execute('SELECT * FROM people WHERE id=?', (person_id,)).fetchone())
+    person['groups'] = [dict(row) for row in db.execute('SELECT g.* FROM person_groups pg JOIN groups g ON g.id=pg.group_id WHERE person_id=? ORDER BY g.id', (person_id,))]
+    person['accounts'] = [dict(row) for row in db.execute('SELECT platform,username FROM accounts WHERE person_id=? ORDER BY id', (person_id,))]
+    person['reference_count'], person['avatar_reference_id'] = db.execute(f'SELECT count(*),min(id) FROM reference_images WHERE person_id=? AND {ACTIVE_REFERENCE}', (person_id,)).fetchone()
+    person['photo_group_count'] = db.execute('SELECT count(*) FROM public_group_people WHERE person_id=?', (person_id,)).fetchone()[0]
+    affected = sorted(set(previous).union(group['id'] for group in person['groups']))
+    return dict(id=person_id, person=person, groups=changed_groups(db, affected))
+
+
+def changed_groups(db, ids):
+    return [dict(row) for row in db.execute(f'''SELECT g.*,(SELECT count(*) FROM person_groups WHERE group_id=g.id) AS members
+        FROM groups g WHERE id IN ({placeholders(ids)}) ORDER BY id''', ids)] if ids else []
 
 
 @app.post("/api/v1/admin/people")
@@ -348,6 +365,7 @@ def update_person(person_id: int, body: PersonInput, _: None = Depends(admin)):
 @app.delete("/api/v1/admin/people/{person_id}")
 def delete_person(person_id: int, _: None = Depends(admin)):
     with connect(True) as db:
+        affected = [row[0] for row in db.execute('SELECT group_id FROM person_groups WHERE person_id=?', (person_id,))]
         if not db.execute("SELECT 1 FROM people WHERE id=?", (person_id,)).fetchone():
             fail("人物不存在", 404)
         # A deleted identity must not survive in candidates or undo snapshots,
@@ -370,7 +388,7 @@ def delete_person(person_id: int, _: None = Depends(admin)):
                 )
         db.execute("DELETE FROM people WHERE id=?", (person_id,))
         schedule_rematch(db)
-    return {"ok": True}
+        return {"ok": True, "groups": changed_groups(db, affected)}
 
 
 @app.get("/api/v1/people")
@@ -464,7 +482,7 @@ def group_update(group_id: int, body: GroupInput, _: None = Depends(admin)):
             "INSERT INTO person_groups VALUES(?,?)",
             [(p, group_id) for p in set(body.person_ids)],
         )
-    return {"ok": True}
+        return {"ok": True, "group": changed_groups(db, [group_id])[0]}
 
 
 @app.delete("/api/v1/admin/groups/{group_id}")
@@ -494,7 +512,7 @@ def reference_add(person_id: int, body: ReferenceInput, _: None = Depends(admin)
             "SELECT 1 FROM reference_images WHERE person_id=? AND face_id=?",
             (person_id, body.face_id),
         ).fetchone():
-            return {"ok": True}
+            return {"ok": True, **person_change(db, person_id)}
         db.execute(
             "INSERT INTO reference_images(person_id,image_id,face_id,embedding,model_version) VALUES(?,?,?,?,?)",
             (
@@ -506,7 +524,7 @@ def reference_add(person_id: int, body: ReferenceInput, _: None = Depends(admin)
             ),
         )
         schedule_rematch(db)
-    return {"ok": True}
+        return {"ok": True, **person_change(db, person_id)}
 
 
 @app.post("/api/v1/admin/reference-upload")
@@ -1966,7 +1984,9 @@ def person_from_face(
                 (person_id, face["image_id"], face_id, face["embedding"], face["model_version"]),
             )
             schedule_rematch(db)
-    return {"id": person_id}
+        from . import group_index
+        group_index.refresh(db)
+        return person_change(db, person_id)
 
 
 def write_face_edit(db, face_id: int, body: FaceEdit):
@@ -2383,7 +2403,8 @@ def task_action(
                 finish_empty(db, batch)
         else:
             fail("只能重试失败或已取消的任务")
-    return {"ok": True}
+        task = dict(db.execute('SELECT id,status,stage,cancel_requested,done,total,error,rounds,started_at,finished_at,runtime_seconds FROM tasks WHERE id=?', (task_id,)).fetchone())
+        return {"ok": True, "task": task}
 
 
 @app.post("/api/v1/admin/cookies/{platform}")
@@ -2628,7 +2649,7 @@ def duplicate_action(body: DuplicateInput, _: None = Depends(admin)):
             "INSERT INTO duplicate_decisions(a,b,decision) VALUES(?,?,?) ON CONFLICT(a,b) DO UPDATE SET decision=excluded.decision",
             (*sorted((body.a, body.b)), body.action),
         )
-    return {"ok": True}
+    return {"ok": True, "affected_groups": sorted({a[0], b[0]})}
 
 
 @app.get("/api/v1/site")
