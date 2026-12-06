@@ -77,7 +77,13 @@ test('board access follows the active rules and empty lists retain their filters
   await expect(page.getByRole('radiogroup', { name: '游戏局数' }).getByRole('radio')).toHaveCount(2);
   await expect(current).toBeDisabled();
   await page.getByRole('button', { name: '开始游戏' }).click();
-  await page.getByRole('button', { name: '结束本局' }).click();
+  const finish = page.getByRole('button', { name: '结束本局' });
+  const confirmation = page.getByRole('dialog').filter({ hasText: '确定结束本局？' });
+  await finish.click();
+  await confirmation.getByRole('button', { name: '取消' }).click();
+  await expect(page.getByRole('button', { name: '提交日期' })).toBeEnabled();
+  await finish.click();
+  await confirmation.getByRole('button', { name: '确认', exact: true }).click();
   await expect(page.getByRole('region', { name: '本局结果' })).toBeVisible();
   await expect(page.getByRole('region', { name: '公开成绩' })).toHaveCount(0);
   await expect(page.getByText('本局不参与公开排名')).toHaveCount(0);

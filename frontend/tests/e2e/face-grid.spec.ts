@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { test } from '../room-fixture';
+import { roomAction, test } from '../room-fixture';
 
 async function expectFaceOnly(page: Page) {
   await expect(page.getByRole('heading', { name: '这是谁？' })).toBeVisible();
@@ -84,7 +84,7 @@ test('grid players can retry privately and see all attempted options after the r
   await host.keyboard.up('Space');
   await expect(host.locator('.grid-mask')).toHaveCount(0);
   await expect(host.getByRole('button', { name: '都不是', exact: true }).locator('.option-tally')).toHaveCount(0);
-  for (const player of [host, guest, late]) await player.getByRole('button', { name: '结束我的游戏' }).click();
+  for (const player of [host, guest, late]) await roomAction(player, '结束我的游戏', '本局将不再接受你的作答');
   await expect(late.getByRole('group', { name: '我的战绩' })).toContainText('第 1 名');
   await expect(late.getByRole('group', { name: '我的战绩' })).not.toContainText('每边');
   await expect(late.getByText(/本局规则 看图认人/)).toContainText('逐格 10×10');

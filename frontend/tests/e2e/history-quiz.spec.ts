@@ -57,7 +57,9 @@ test('keeps the selected filters and score across mobile navigation', async ({ g
   await page.goBack();
   await expect(page.getByText('平均偏差 4.5 天')).toBeVisible();
   const summary = page.getByRole('region', { name: '本局结果' });
+  const confirmFinish = page.getByRole('dialog').getByRole('button', { name: '确认', exact: true });
   await page.getByRole('button', { name: '结束本局' }).click();
+  await confirmFinish.click();
   await expect(summary.getByText('4.5', { exact: true })).toBeVisible();
   const breakdown = summary.getByRole('region', { name: '作答分布' });
   await expect(breakdown.getByRole('term')).toHaveText(['-4', '-3～-2', '-1', '0', '1', '2～3', '4～5']);
@@ -71,6 +73,7 @@ test('keeps the selected filters and score across mobile navigation', async ({ g
   await page.getByRole('button', { name: '开始游戏' }).click();
   await expect(page.getByText('已答 0/25 题')).toBeVisible();
   await page.getByRole('button', { name: '结束本局' }).click();
+  await confirmFinish.click();
   await expect(summary).toContainText('已答 0 题');
   await expect(summary.getByText('—', { exact: true })).toBeVisible();
   await expect(summary).toContainText('本局尚未提交答案');

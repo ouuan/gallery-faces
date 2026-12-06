@@ -5,6 +5,7 @@ import { Copy, RotateCcw } from '@lucide/vue';
 import { NAlert, NButton, NCheckbox, NInput, useMessage, type InputInst } from 'naive-ui';
 import { filterOnlyQuery, fromQuery, type Filter } from './filters';
 import { rangeError } from './date-range';
+import { useConfirm } from './confirm';
 import { useGameRoom, type Settings } from './use-game-room';
 import { useLibrary } from './store';
 import { usePageTitle } from './page-title';
@@ -35,6 +36,7 @@ import { average, closestResult, compareHistory, dayLabel, difference, formatPoi
 const props = defineProps<{ history?: boolean; solo?: boolean }>();
 const gamePath = props.history ? '/history-quiz' : '/face-game';
 const route = useRoute(), router = useRouter(), toast = useMessage(), library = useLibrary();
+const confirm = useConfirm();
 const PostDetail = defineAsyncComponent(() => import('./PostDetail.vue'));
 const postKey = computed(() => (props.solo || props.history) && typeof route.query.post === 'string' ? route.query.post : '');
 const { code, token, room, busy, error, syncError, seconds, gridStarted, enter, act, refresh } = useGameRoom(props.history, props.solo);
@@ -136,6 +138,28 @@ const phaseName = { lobby: '等待开局', preparing: '开局准备中', loading
 const canInvite = computed(() => !props.solo && room.value && !room.value.ending && room.value.phase !== 'finished' && (!room.value.round || (room.value.settings.allow_late_join && !room.value.settings.single_life)));
 const beforeStart = computed(() => room.value?.phase === 'lobby' || room.value?.phase === 'preparing');
 const inRound = computed(() => room.value && !beforeStart.value && room.value.phase !== 'finished');
+async function confirmInMatch(message: string) {
+  const view = room.value, credential = token.value, path = route.path;
+  return !!view && await confirm(message) && route.path === path && token.value === credential && room.value?.match_id === view.match_id;
+}
+async function finishGame() {
+  const message = props.solo ? '确定结束本局？结束后不能继续答题' : '确定结束你的游戏？本局将不再接受你的作答';
+  if (await confirmInMatch(message) && inRound.value && (props.solo || me.value?.settlement === 'active')) await act('finish');
+}
+async function leaveRoom() {
+  if (inRound.value) {
+    let message = '确定离开房间？';
+    if (me.value?.settlement === 'active') message += room.value?.settings.single_life && !me.value.eliminated
+      ? '一命模式中途离开视为弃赛' : '中途离开可能无法上传本局成绩';
+    if (!await confirmInMatch(message)) return;
+  }
+  await act('leave');
+}
+async function kickPlayer(player: Player) {
+  if (!room.value || !await confirmInMatch(`确定将「${playerLabel(player, room.value.players)}」移出房间？`)) return;
+  if (host.value && room.value?.phase === 'lobby' && room.value.players.some(member => member.id === player.id))
+    await act('kick', { target_id: player.id });
+}
 const spectatorStatus = computed(() => me.value?.settlement === 'settled' ? '已结算，正在观战'
   : me.value?.settlement === 'pending' ? '等待本题结算，正在观战' : me.value?.eliminated ? '已淘汰，正在观战' : '你将从下一题起参赛');
 const showGuess = computed(() => room.value?.phase !== 'finished' && !!record.value?.correct_date);
@@ -277,7 +301,7 @@ async function saveSettings() {
       </template>
       <div v-if="!solo" class="room-bar"><strong>房间 <span class="code">{{ room.code }}</span></strong>
         <n-button v-if="canInvite" quaternary @click="copyInvite"><Copy :size="15" />复制邀请链接</n-button>
-        <span class="spacer" /><router-link v-if="inRound" :to="{ path: gamePath, query: rules }">单人游戏</router-link><n-button quaternary :disabled="busy" @click="act('leave')">离开房间</n-button></div>
+        <div class="room-exits"><router-link v-if="inRound" :to="{ path: gamePath, query: rules }">单人游戏</router-link><n-button quaternary :disabled="busy" @click="leaveRoom">离开房间</n-button></div></div>
       <n-input v-if="showLink && canInvite" readonly :value="invite" :input-props="{ 'aria-label': '邀请链接' }" />
       <SoloGameResult v-if="solo && me && room.phase === 'finished'" :filter="activeFilter" :count="myAnswered" :label="record ? '平均偏差' : '正确率'" :value="record ? record.settled ? (deviation(me.id) / record.settled).toFixed(1) : '—' : myAccuracy" :unit="record?.settled ? '天' : undefined"
         :rules="resultRules" :detail="record ? `累计偏差 ${deviation(me.id)} 天 · 未答 ${me.unanswered} 题` : `答对 ${me.correct} 题 · 未答 ${me.unanswered} 题${room.settings.grid ? ` · 答对时平均 ${averageCells(me.correct_cells ?? 0, me.correct)}` : ''}`"
@@ -285,7 +309,10 @@ async function saveSettings() {
         <template v-if="record" #distribution><HistoryDayHistogram :counts="record.day_counts ?? {}" :answered="myAnswered" /></template>
       </SoloGameResult>
       <RoomPersonalResult v-else-if="me?.settlement === 'settled'" :room="room" :player="me" :rank="showRank ? myRank : null" :tied="tied" />
-      <div v-if="solo && inRound" class="actions"><n-button :disabled="busy" @click="act('finish')">结束本局</n-button><router-link :to="otherMode">多人对战</router-link><router-link :to="{ path: '/', query }">返回图库</router-link></div>
+      <footer v-if="solo && inRound" class="actions solo-round-footer">
+        <n-button :disabled="busy" @click="finishGame">结束本局</n-button>
+        <nav aria-label="游戏导航"><router-link :to="otherMode">多人对战</router-link><router-link :to="{ path: '/', query }">返回图库</router-link></nav>
+      </footer>
       <section v-if="!solo" class="standings"><div class="standings-heading"><h2>{{ room.phase === 'finished' ? '最终排名' : beforeStart ? '房间成员' : '排行榜' }}</h2>
         <n-button v-if="host && room.phase === 'finished'" type="primary" :disabled="busy" @click="act('restart')"><RotateCcw :size="16" aria-hidden="true" />再来一局</n-button></div>
         <p v-if="room.phase === 'finished' && eliminationOver"><template v-if="room.settings.grid || room.streak_winner || survivors.length">获胜：<template v-for="(player, index) in ranking.filter(player => rank(player) === 1)" :key="player.id">{{ index ? '、' : '' }}<RoomPlayerName :player="player" :players="room.players" /></template></template><template v-else>无人存活</template></p>
@@ -300,10 +327,10 @@ async function saveSettings() {
               </form>
             </template>
             <small>{{ [player.id === room.me ? '你' : '', player.id === room.host ? '房主' : '', player.settlement === 'settled' ? '已结算' : player.settlement === 'pending' ? '等待结算' : '', player.eliminated ? '已淘汰' : '', !player.online ? '离线' : '', player.playing && player.ready && room.phase === 'reveal' ? '已准备' : ''].filter(Boolean).join(' · ') }}</small>
-            <n-button v-if="host && room.phase === 'lobby' && player.id !== room.me" size="small" quaternary :disabled="busy" :aria-label="`移出${playerLabel(player, room.players)}`" @click="act('kick', { target_id: player.id })">移出</n-button></th>
+            <n-button v-if="host && room.phase === 'lobby' && player.id !== room.me" size="small" quaternary :disabled="busy" :aria-label="`移出${playerLabel(player, room.players)}`" @click="kickPlayer(player)">移出</n-button></th>
             <template v-if="record"><td v-if="showGuess && record.photo && record.correct_date"><template v-if="player.settled_rounds >= room.round"><span>{{ record.guesses?.[player.id] ?? '未答（按居中日期计）' }}</span><small>{{ difference(record.guesses?.[player.id] ?? dayLabel(middleDay(record.photo)), record.correct_date) }}</small></template><span v-else>—</span></td><td>{{ formatPoints(record.scores[player.id]!) }}</td><td>{{ average(deviation(player.id), player.settled_rounds) }}</td><td>{{ player.unanswered }}</td></template>
             <template v-else><td v-if="room.settings.grid && !room.settings.single_life">{{ player.correct - player.wrong }}</td><td>{{ player.correct }}</td><template v-if="!room.settings.single_life"><td>{{ player.wrong }}</td><td>{{ room.settings.grid ? averageCells(player.correct_cells ?? 0, player.correct) : player.unanswered }}</td></template></template></tr></tbody></table></div>
-        <n-button v-if="inRound && me?.settlement === 'active'" :disabled="busy" @click="act('finish')">结束我的游戏</n-button>
+        <n-button v-if="inRound && me?.settlement === 'active'" :disabled="busy" @click="finishGame">结束我的游戏</n-button>
         <GameResultFooter v-if="room.phase === 'finished' || me?.settlement === 'settled'" :summary="resultRules" :share-to="room.phase === 'finished' ? setupRoute : undefined">
           <GameFilterSummary v-if="room.phase === 'finished'" :filter="activeFilter" />
         </GameResultFooter>
@@ -329,9 +356,9 @@ header nav { display: flex; flex-wrap: wrap; gap: 12px; }
 .board-links span { color: var(--muted); cursor: not-allowed; }
 .table-scroll { overflow-x: auto; }
 header a, .room-bar button, .actions button, .entry > button, .standings > button { min-height: 44px; }
-.room-bar { flex-wrap: wrap; border-bottom: 1px solid var(--line); padding: 4px 0; }
+.room-bar { flex-wrap: wrap; gap: 24px 12px; margin-top: 24px; border-bottom: 1px solid var(--line); padding: 4px 0; }
+.room-exits { display: flex; align-items: center; flex-wrap: wrap; gap: 24px; margin-inline-start: auto; }
 .code { font-variant-numeric: tabular-nums; user-select: all; }
-.spacer { flex: 1; }
 .entry, .feedback { display: grid; gap: 16px; max-width: 420px; margin: 20px 0; }
 .setup-entry { max-width: none; gap: 20px; }
 .setup-columns, .setup-fields { display: grid; gap: 20px; align-content: start; min-width: 0; }
@@ -357,6 +384,9 @@ header a, .room-bar button, .actions button, .entry > button, .standings > butto
 .grid-answer-help { display: grid; justify-items: start; gap: 8px; margin-block-start: 12px; }
 .room-bar a { display: inline-flex; align-items: center; min-height: 44px; }
 .actions { flex-wrap: wrap; }
+.solo-round-footer { justify-content: space-between; gap: 24px; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+.solo-round-footer nav { display: flex; flex-wrap: wrap; gap: 16px; }
+.solo-round-footer a { display: inline-flex; align-items: center; min-height: 44px; }
 .feedback p, .entry p, small, .rank { color: var(--muted); }
 .proposal { white-space: pre-wrap; overflow-wrap: anywhere; }
 .standings { padding-top: 20px; max-width: 960px; }

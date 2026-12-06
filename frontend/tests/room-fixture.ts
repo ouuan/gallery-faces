@@ -2,6 +2,11 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { expect, test as base, type BrowserContext, type Page } from '@playwright/test';
 
+export async function roomAction(page: Page, action: string, message: string, decision: '确认' | '取消' = '确认') {
+  await page.getByRole('button', { name: action, exact: true }).click();
+  await page.getByRole('dialog').filter({ hasText: message }).getByRole('button', { name: decision, exact: true }).click();
+}
+
 export const test = base.extend<{ guests: Page[]; dateRange: boolean }>({
   dateRange: [false, { option: true }],
   guests: async ({ browser, dateRange, timezoneId }, use) => {
