@@ -3,7 +3,7 @@ import type { Photo } from './api';
 import PhotoSources from './PhotoSources.vue';
 import FeedbackPanel from './FeedbackPanel.vue';
 
-const props = defineProps<{ detail: Photo; authenticated: boolean; query: Record<string, string>; inlinePost?: boolean; feedbackFirst?: boolean; defaultFace?: number; defaultPerson?: number | null; draftKey?: string; submitted?: (faceId: number | null, feedbackId: number) => void }>();
+const props = defineProps<{ detail: Photo; authenticated: boolean; query: Record<string, string>; inlinePost?: boolean; compareVersion?: (id?: number) => void; feedbackFirst?: boolean; defaultFace?: number; defaultPerson?: number | null; draftKey?: string; submitted?: (faceId: number | null, feedbackId: number) => void }>();
 const emit = defineEmits<{ changed: [] }>();
 </script>
 <template>
@@ -18,7 +18,7 @@ const emit = defineEmits<{ changed: [] }>();
         <router-link class="detail-manage" :to="{ path: '/admin/duplicates', query: { image: detail.image_id } }">审核重复图片</router-link>
       </div>
     </header>
-    <PhotoSources v-else :detail="detail" :query="query" :inline-post="inlinePost" />
+    <PhotoSources v-else :detail="detail" :query="query" :inline-post="inlinePost" :compare-version="compareVersion" />
     </template>
   </aside>
 </template>

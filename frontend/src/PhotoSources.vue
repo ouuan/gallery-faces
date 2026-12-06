@@ -1,12 +1,26 @@
 <script setup lang="ts">
 import { ExternalLink } from '@lucide/vue';
-import { dateLabel, platformLabel, type Photo } from './api';
+import { computed } from 'vue';
+import { NButton } from 'naive-ui';
+import { dateLabel, platformLabel, type DetailSource, type Photo } from './api';
 import { useLibrary } from './store';
 import { t } from './locale';
 import SourceText from './SourceText.vue';
 
-const props = defineProps<{ detail: Photo; query: Record<string, string>; inlinePost?: boolean; newTab?: boolean }>();
+const props = defineProps<{ detail: Photo; query: Record<string, string>; inlinePost?: boolean; newTab?: boolean; compareVersion?: (id?: number) => void }>();
 const store = useLibrary();
+const versions = computed(() => new Map(props.detail.members?.map((member, index) => [member.id, index + 1])));
+function resolutions(source: DetailSource) {
+  const sizes = source.images.map(image => `${image.width} × ${image.height}`);
+  const interactive = props.compareVersion && versions.value.size > 1;
+  return source.images.flatMap((image, index) => {
+    const size = sizes[index], version = versions.value.get(image.image_id);
+    if (!interactive && sizes.indexOf(size) !== index) return [];
+    const repeated = interactive && sizes.indexOf(size) !== sizes.lastIndexOf(size);
+    return [{ id: image.image_id, label: repeated ? `${size}（版本 ${version}）` : size,
+      comparable: interactive && version !== undefined && image.image_id !== props.detail.image_id }];
+  });
+}
 function postLink(key: string) {
   const state = { fromPhoto: true };
   return props.inlinePost ? { query: { ...props.query, post: key }, state }
@@ -20,7 +34,9 @@ function coauthorLabel(coauthor: { username: string; full_name?: string | null }
 </script>
 <template>
     <section class="detail-sources" aria-label="图片来源">
-      <h2 class="detail-sources-heading">来源 · {{ detail.source_count }}</h2>
+      <div class="sources-heading"><h2 class="detail-sources-heading">来源 · {{ detail.source_count }}</h2>
+        <n-button v-if="compareVersion && versions.size > 1" text type="primary" class="compare-entry" aria-haspopup="dialog" @click="compareVersion()">对比来源图片（{{ versions.size }}）</n-button>
+      </div>
       <div v-for="source in detail.sources" :key="source.id" class="source-block">
         <header class="source-header">
           <h3>
@@ -32,7 +48,10 @@ function coauthorLabel(coauthor: { username: string; full_name?: string | null }
             <time :datetime="source.published_at">{{ dateLabel(source.published_at) }}</time>
             <span v-if="source.images?.length" class="source-resolution">
               <span aria-hidden="true">·</span>
-              <span>{{ [...new Set(source.images.map(image => image.width + " × " + image.height))].join("、") }}</span>
+              <span><template v-for="(resolution, index) in resolutions(source)" :key="resolution.id">
+                <template v-if="index">、</template><button v-if="resolution.comparable" type="button" class="resolution-link" aria-haspopup="dialog"
+                  :aria-label="`对比默认版本与 ${resolution.label}`" @click="compareVersion?.(resolution.id)">{{ resolution.label }}</button><template v-else>{{ resolution.label }}</template>
+              </template></span>
             </span>
           </div>
           <div v-if="source.coauthors?.length" class="source-coauthors">
@@ -44,3 +63,8 @@ function coauthorLabel(coauthor: { username: string; full_name?: string | null }
       </div>
     </section>
 </template>
+<style scoped>
+.sources-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.compare-entry { min-height: 44px; }
+.resolution-link { padding: 0; border: none; background: none; color: var(--accent); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+</style>

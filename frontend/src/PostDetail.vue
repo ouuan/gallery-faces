@@ -11,10 +11,12 @@ import { usePageTitle } from './page-title';
 import SocialTime from './SocialTime.vue';
 import LoadingOverlay from './LoadingOverlay.vue';
 
-const props = defineProps<{ postKey: string; returnPath?: string }>();
+const props = defineProps<{ postKey: string; returnPath?: string; onDismiss?: () => void }>();
+const emit = defineEmits<{ openPicture: [] }>();
 const route = useRoute(), router = useRouter();
 const filters = computed(() => toQuery(fromQuery(route.query)));
 function close() {
+  if (props.onDismiss) return props.onDismiss();
   if (window.history.state?.fromPhoto) router.back();
   else router.replace({ path: props.returnPath ?? '/', query: filters.value });
 }
@@ -31,7 +33,7 @@ const textParts = computed(() => {
 });
 const error = ref(''), missing = ref(false), avatar = ref<string | null>(null);
 const latest = useLatestRequest();
-usePageTitle(() => post.value ? `@${post.value.author} 的帖子` : '帖子详情');
+if (!props.onDismiss) usePageTitle(() => post.value ? `@${post.value.author} 的帖子` : '帖子详情');
 async function load() {
   const signal = latest.start();
   unavailableTip.value = null;
@@ -92,7 +94,7 @@ watch(post, (current, _, cleanup) => {
       <p v-if="post.post_text" class="post-copy"><template v-for="(part, index) in textParts" :key="index"><a v-if="part.href" :href="part.href" target="_blank" rel="noopener noreferrer">{{ part.label }}</a><template v-else>{{ part.label }}</template></template></p>
       <div v-if="post.images.length" class="post-pictures" :class="{ single: post.images.length === 1, 'triple-tail': post.images.length >= 3 && post.images.length % 2 === 1 }">
         <template v-for="(picture, index) in post.images" :key="picture.id">
-        <router-link v-if="picture.image_url !== null" class="post-tile" :to="{ path: '/', query: { ...filters, photo: picture.id }, state: { fromPost: true } }">
+        <router-link v-if="picture.image_url !== null" class="post-tile" :to="{ path: '/', query: { ...filters, photo: picture.id }, state: { fromPost: true } }" @click.left.exact="emit('openPicture')">
           <img :src="post.images.length === 1 ? picture.image_url : picture.thumbnail_url" :width="picture.width" :height="picture.height" :loading="index < 4 ? 'eager' : 'lazy'" :alt="`查看照片 ${index + 1}${picture.people.length ? '：' + picture.people.map(person => person.name).join('、') : ''}`" />
         </router-link>
         <n-tooltip v-else trigger="manual" :show="unavailableTip === picture.id" :animated="false" @clickoutside="unavailableTip = null">

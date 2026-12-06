@@ -83,6 +83,7 @@ export function publisherLabel(source: Source, people: Person[]) {
   );
 }
 export type DetailSource = Source & { images: { image_id: number; width: number; height: number }[] };
+export type PhotoMember = { id: number; width: number; height: number; image_url: string; thumbnail_url: string };
 export type Photo = {
   faces?: PublicFace[];
   image_url: string;
@@ -98,7 +99,7 @@ export type Photo = {
   matched_source: Source;
   sources?: DetailSource[];
   earliest_source?: Source;
-  members?: any[];
+  members?: PhotoMember[];
 };
 export const dateLabel = (value: string | null | undefined) =>
   !value ? t("缺少日期") :

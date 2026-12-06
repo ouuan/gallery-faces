@@ -141,7 +141,7 @@ test('duplicate review fits the viewport and advances to the next pair', async (
   const image = (id: number, width: number, height: number) => ({
     id, width, height, group_id: id,
     people: [{ name: '很长的人物名称'.repeat(30) }],
-    sources: Array.from({ length: 30 }, (_, i) => ({ id: i, platform: 'x', author: 'source', author_name: '发布者姓名', published_at: '2026-01-01', url: `https://x.com/source/status/${i}` })),
+    sources: Array.from({ length: 30 }, (_, i) => ({ id: i, key: `x:${i}`, platform: 'x', author: 'source', author_name: '发布者姓名', published_at: '2026-01-01T12:00:00Z', url: `https://x.com/source/status/${i}` })),
   });
   let rows = [
     { a: 1, b: 2, decision: 'pending', score: 0.95, images: [image(1, 600, 3000), image(2, 3000, 600)] },
@@ -151,6 +151,7 @@ test('duplicate review fits the viewport and advances to the next pair', async (
   let fail = false, empty = false, reads = 0;
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname;
+    if (decodeURIComponent(path).endsWith('/posts/x:1')) return route.fulfill({ json: { ...rows[0]!.images[0]!.sources[1], coauthors: [], images: [], post_text: '这是第二篇帖子' } });
     if (path.includes('/media/')) {
       const photo = original.flatMap(r => r.images).find(i => path.endsWith('/' + i.id))!;
       return route.fulfill({ contentType: 'image/svg+xml', body: `<svg xmlns="http://www.w3.org/2000/svg" width="${photo.width}" height="${photo.height}"><rect width="100%" height="100%" fill="#8799aa"/><rect x="1" y="1" width="${photo.width - 2}" height="${photo.height - 2}" fill="none" stroke="#20242b" stroke-width="2"/></svg>` });
@@ -171,7 +172,8 @@ test('duplicate review fits the viewport and advances to the next pair', async (
   });
   await page.goto('/admin/duplicates');
   await expect(page.locator('.duplicate-image img')).toHaveCount(2);
-  await expect(page.locator('.duplicate-publishers').first().getByText('X · 发布者姓名', { exact: true })).toHaveCount(1);
+  const posts = page.locator('.comparison-sources').first().getByRole('button', { name: /X · 发布者姓名 · 2026\/01\/01/ });
+  await expect(posts).toHaveCount(30);
   for (const size of [{ width: 1440, height: 900 }, { width: 1280, height: 720 }, { width: 390, height: 844 }, { width: 844, height: 390 }]) {
     await page.setViewportSize(size);
     await expect(page.locator('.duplicate-image img').first()).toBeVisible();
@@ -196,13 +198,14 @@ test('duplicate review fits the viewport and advances to the next pair', async (
     await page.screenshot({ path: `/tmp/gallery-faces/duplicates-${size.width}.png` });
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  const details = page.getByRole('button', { name: '查看图片 #1 详情' });
-  await details.click();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.getByRole('dialog').getByRole('link')).toHaveCount(30);
+  const source = posts.nth(1);
+  await source.click();
+  await expect(page.getByRole('dialog', { name: '帖子详情' })).toContainText('这是第二篇帖子');
+  await page.keyboard.press('ArrowRight'); await page.keyboard.press('m');
+  await expect(page.locator('.duplicate-heading')).toContainText('#1 与 #2');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(details).toBeFocused();
+  await expect(source).toBeFocused();
   const prev = page.getByRole('button', { name: '上一组' });
   const next = page.getByRole('button', { name: '下一组' });
   await expect(prev).toBeDisabled(); await next.click(); await expect(next).toBeDisabled();

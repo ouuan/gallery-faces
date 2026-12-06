@@ -2603,6 +2603,7 @@ def duplicates(
                 images[person.pop('image_id')]['people'].append(person)
             for row in db.execute(f'SELECT s.image_id,p.* FROM sources s JOIN posts p ON p.id=s.post_id WHERE s.image_id IN ({marks}) ORDER BY s.image_id,s.id', ids):
                 post = dict(row)
+                post['key'] = social.post_key(post)
                 del post['embed_id']
                 images[post.pop('image_id')]['sources'].append(post)
             for pair in result:

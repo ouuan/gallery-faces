@@ -72,9 +72,9 @@ test("review keyboard navigation, confirmation, deletion and input ownership", a
   expect(deleted).toEqual([[2], [1, 3]]);
 });
 
-test("duplicate shortcuts advance pairs and pause for details and requests", async ({ page }) => {
+test("duplicate shortcuts advance pairs and pause for source posts and requests", async ({ page }) => {
   page.on("pageerror", error => { throw error; });
-  const image = (id: number) => ({ id, width: 800, height: 600, group_id: id, people: [], sources: [] });
+  const image = (id: number) => ({ id, width: 800, height: 600, group_id: id, people: [], sources: [{ id, key: `x:${id}`, platform: 'x', author: `source${id}` }] });
   let rows = [1, 3].map(a => ({ a, b: a + 1, decision: "pending", score: 0.9, images: [image(a), image(a + 1)] }));
   const calls: unknown[] = []; let release: (() => void) | undefined;
   await page.route("**/api/v1/**", async route => {
@@ -88,6 +88,7 @@ test("duplicate shortcuts advance pairs and pause for details and requests", asy
       }
       return route.fulfill({ json: rows });
     }
+    if (path.includes('/posts/')) return route.fulfill({ status: 404, json: { detail: '帖子不存在或已不可见' } });
     if (path.endsWith("/session")) return route.fulfill({ json: { admin: true } });
     if (/\/(settings|site)$/.test(path)) return route.fulfill({ json: {} });
     return route.fulfill({ json: [] });
@@ -95,7 +96,8 @@ test("duplicate shortcuts advance pairs and pause for details and requests", asy
   await page.goto("/admin/duplicates"); const heading = page.locator(".duplicate-heading");
   await expect(heading).toContainText("#1 与 #2");
   await page.keyboard.press("ArrowRight"); await page.keyboard.press("ArrowRight"); await expect(heading).toContainText("#3 与 #4");
-  await page.getByRole("button", { name: "查看图片 #3 详情" }).click();
+  await page.getByRole("button", { name: 'X · source3 · 缺少日期' }).click();
+  await expect(page.getByRole('dialog', { name: '帖子详情' })).toContainText('帖子不存在或已不可见');
   for (const key of ["ArrowLeft", "m", "x", "d"]) await page.keyboard.press(key);
   await expect(heading).toContainText("#3 与 #4"); expect(calls).toEqual([]);
   await page.keyboard.press("Escape"); await expect(page.getByRole("dialog")).toHaveCount(0);

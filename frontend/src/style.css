@@ -1204,9 +1204,9 @@ td:first-child {
   object-fit: cover;
 }
 
+.site-layout:has(> .duplicates-shell) { height: 100dvh; }
 .duplicates-shell {
-  flex: none;
-  height: calc(100dvh - 129px);
+  flex: 1;
   min-height: 0;
 }
 .duplicates-shell .admin-content {
@@ -1217,6 +1217,10 @@ td:first-child {
   gap: 12px;
 }
 .duplicates-shell .admin-content > h1 { margin: 0; }
+@media (max-height: 500px) and (orientation: landscape) {
+  .site-layout:has(> .duplicates-shell) { --site-header-height: 48px; }
+  .duplicates-shell + .site-footer { padding-block: 0; }
+}
 @media (min-width: 721px) and (max-height: 600px) {
   .admin-shell { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
 }

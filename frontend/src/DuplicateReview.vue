@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import LoadingOverlay from "./LoadingOverlay.vue";
 import { useReviewShortcuts } from "./review-shortcuts";
-import { computed, ref, watch, onMounted, onUnmounted } from "vue";
+import { computed, ref, watch, onUnmounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { NButton, NDropdown, NModal, NSelect, NAlert, useMessage } from "naive-ui";
-import { Copy, ChevronDown, Layers2 } from "@lucide/vue";
+import { NButton, NDropdown, NSelect, NAlert, useMessage } from "naive-ui";
+import { Copy, ChevronDown } from "@lucide/vue";
 import { useConfirm } from "./confirm";
 import type { components } from "./schema";
-import { api, ApiError, send, platformLabel, dateLabel, type Source } from "./api";
-import { useLibrary } from "./store";
+import { api, ApiError, send, type Source } from "./api";
+import CompareButton from './CompareButton.vue';
+import ComparisonPair from './ComparisonPair.vue';
+import ComparisonSources from './ComparisonSources.vue';
+import PostDetail from './PostDetail.vue';
 import { useReviewImages } from "./use-review-images";
 import { useLatestRequest } from "./use-latest-request";
 import { duplicateIndex } from './duplicate-cursor';
@@ -19,7 +22,7 @@ type CandidateImage = {
 };
 type Candidate = { a: number; b: number; decision: string; score: number | null; match_type?: 'whole' | 'crop' | 'padding' | null; images: CandidateImage[] };
 type Action = components["schemas"]["DuplicateInput"]["action"];
-const store = useLibrary(), message = useMessage(), confirm = useConfirm();
+const message = useMessage(), confirm = useConfirm();
 const route = useRoute(), router = useRouter();
 const scopedImage = computed(() => route.query.image === undefined ? null : String(route.query.image ?? ''));
 const scopeGroup = ref<number | null>(null);
@@ -42,8 +45,9 @@ const current = ref(0), saving = ref<Action | null>(null), loading = ref(false),
 const menuOpen = ref(false);
 const pageSize = 50, page = ref(1), total = ref(0);
 const position = computed(() => (page.value - 1) * pageSize + current.value);
-const details = ref<CandidateImage | null>(null);
+const postKey = ref<string | null>(null);
 const row = computed(() => rows.value[current.value]);
+const images = computed(() => row.value?.images.map(image => ({ ...image, thumbnail_url: `/api/v1/admin/media/${image.id}?thumbnail=true` })) ?? []);
 const blocked = computed(() => !!saving.value || loading.value || !!error.value);
 const { urls: imageUrls, failed: failedImages } = useReviewImages(() => row.value?.images.map(image => image.id) ?? []);
 const postRelation = computed(() => {
@@ -54,34 +58,8 @@ const postRelation = computed(() => {
   return '不同帖子';
 });
 const preview = ref<'left' | 'right' | null>(null);
-let previewTimer: ReturnType<typeof setTimeout> | undefined;
-function resetPreview() {
-  clearTimeout(previewTimer);
-  preview.value = null;
-}
-function holdPreview(event: PointerEvent | KeyboardEvent) {
-  if (event instanceof PointerEvent) {
-    if (!event.isPrimary || event.button !== 0) return;
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-  } else if (event.repeat) return;
-  clearTimeout(previewTimer);
-  preview.value = 'left';
-}
-function releasePreview() {
-  if (preview.value !== 'left') return;
-  preview.value = 'right';
-  previewTimer = setTimeout(resetPreview, 3000);
-}
-watch([row, blocked, details, menuOpen], resetPreview);
-onMounted(() => window.addEventListener('blur', resetPreview));
-onUnmounted(() => { window.removeEventListener('blur', resetPreview); resetPreview(); });
+watch([row, blocked, postKey, menuOpen], () => { preview.value = null; });
 const people = (image: CandidateImage) => image.people.map(p => p.name).join("、") || "未知人物";
-function publishers(image: CandidateImage) {
-  return [...new Map(image.sources.map(source => [
-    `${source.platform}:${source.author?.toLowerCase() || store.publisherName(source)}`,
-    `${platformLabel(source.platform)} · ${store.publisherName(source)}`,
-  ])).values()];
-}
 let request = 0;
 const listRequest = useLatestRequest();
 let successors: Candidate[] | null = null;
@@ -156,7 +134,7 @@ useReviewShortcuts({
   arrowright: { run: () => moveGroup(current.value + 1), enabled: () => position.value < total.value - 1 },
   m: { run: () => decide("merge") },
   x: { run: () => decide("separate") },
-}, () => !!row.value && !blocked.value && !details.value && !menuOpen.value);
+}, () => !!row.value && !blocked.value && !postKey.value && !menuOpen.value);
 async function decide(action: Action) {
   if (blocked.value || !row.value) return;
   saving.value = action;
@@ -226,29 +204,17 @@ async function decide(action: Action) {
       </h3><strong>{{ postRelation }}</strong>
         <span class="muted">{{ statusOptions.find(option => option.value === row.decision)?.label || row.decision }} · {{ row.match_type === 'padding' ? '纯色补边 · 重叠区域' : row.match_type === 'crop' ? '局部匹配 · 重叠区域' : '整图' }} SSIM {{ row.score?.toFixed(3) ?? '—' }}</span>
       </div>
-      <n-button class="compare-button" :disabled="blocked || row.images.length !== 2" title="按住看左图，松开看右图 3 秒" aria-label="按住对比：按住看左图，松开看右图 3 秒"
-        @pointerdown="holdPreview" @pointerup="releasePreview" @pointercancel="resetPreview" @lostpointercapture="preview === 'left' && resetPreview()" @blur="resetPreview"
-        @keydown.space.prevent="holdPreview" @keyup.space.prevent="releasePreview" @keydown.enter.prevent="holdPreview" @keyup.enter.prevent="releasePreview" @contextmenu.prevent>
-        <template #icon><Layers2 aria-hidden="true" /></template>按住对比
-      </n-button>
+      <CompareButton v-model="preview" :disabled="blocked || row.images.length !== 2" />
     </div>
-    <div class="duplicate-pair" :class="{ comparing: preview }">
-      <section v-for="(image, index) in row.images" :key="image.id" class="duplicate-photo" :style="{ '--column': index + 1 }" :aria-label="`图片 #${image.id}`">
-        <div v-show="!preview || (preview === 'left') === (index === 0)" class="duplicate-image loading-region" :aria-busy="!imageUrls.has(image.id) && !failedImages.has(image.id)">
-          <LoadingOverlay :show="!imageUrls.has(image.id) || failedImages.has(image.id)" center :error="failedImages.has(image.id)" :label="failedImages.has(image.id) ? '图片加载失败' : '正在加载图片…'" />
-          <img :key="image.id" :style="{ maxWidth: preview ? undefined : `${image.width}px`, maxHeight: preview ? undefined : `${image.height}px`, objectFit: preview || !imageUrls.has(image.id) || failedImages.has(image.id) ? 'contain' : undefined }" :src="!failedImages.has(image.id) && imageUrls.get(image.id) || `/api/v1/admin/media/${image.id}?thumbnail=true`" :alt="`重复图片候选 #${image.id}`" @error="imageUrls.has(image.id) && failedImages.add(image.id)" />
-          <span v-if="preview" class="preview-side">{{ index === 0 ? '左图' : '右图' }} #{{ image.id }}</span>
-        </div>
-        <div class="duplicate-caption">
-          <p class="photo-facts"><b>{{ index === 0 ? '左图' : '右图' }}</b>
-            <span v-if="scopedImage !== null && (image.group_id === scopeGroup || String(image.id) === scopedImage)" class="scope-label">{{ String(image.id) === scopedImage ? '当前图片' : '同组版本' }}</span>
-            <span>{{ image.width }} × {{ image.height }}</span></p>
-          <p class="duplicate-people">{{ people(image) }}</p>
-          <div class="duplicate-publishers"><p v-for="publisher in publishers(image)" :key="publisher">{{ publisher }}</p><p v-if="!image.sources.length">暂无来源</p></div>
-          <n-button :aria-label="`查看图片 #${image.id} 详情`" @click="details = image">查看详情</n-button>
-        </div>
-      </section>
-    </div>
+    <ComparisonPair v-slot="{ image, index }" :images="images" :urls="imageUrls" :failed="failedImages" :preview="preview" label="重复图片候选" @failed-image="failedImages.add($event)">
+      <div class="duplicate-metadata">
+        <p class="photo-facts"><b>{{ index === 0 ? '左图' : '右图' }}</b>
+          <span v-if="scopedImage !== null && (image.group_id === scopeGroup || String(image.id) === scopedImage)" class="scope-label">{{ String(image.id) === scopedImage ? '当前图片' : '同组版本' }}</span>
+          <span>{{ image.width }} × {{ image.height }}</span></p>
+        <p class="duplicate-people" :title="people(image)">{{ people(image) }}</p>
+      </div>
+      <ComparisonSources :key="image.id" :sources="image.sources" @open="postKey = $event" />
+    </ComparisonPair>
     <div class="duplicate-actions">
       <n-button class="stable-loading-button" type="primary" :disabled="blocked" :loading="saving === 'merge'" aria-label="合并为一组" aria-keyshortcuts="m" @click="decide('merge')">合并为一组<kbd class="shortcut-key" aria-hidden="true">M</kbd></n-button>
       <n-button :disabled="blocked" :aria-label="row.images[0]?.group_id === row.images[1]?.group_id ? '拆分图片' : '不是重复'" aria-keyshortcuts="x" @click="decide('separate')">{{ row.images[0]?.group_id === row.images[1]?.group_id ? '拆分图片' : '不是重复' }}<kbd class="shortcut-key" aria-hidden="true">X</kbd></n-button>
@@ -261,18 +227,7 @@ async function decide(action: Action) {
     </div>
   </article>
   </div>
-  <n-modal :show="!!details" @update:show="!$event && (details = null)" preset="card" role="dialog" aria-modal="true" :title="`图片 #${details?.id} 详情`" class="duplicate-details-dialog" :bordered="false">
-    <template v-if="details">
-      <p>{{ details.width }} × {{ details.height }}</p>
-      <h3>人物</h3><p>{{ people(details) }}</p>
-      <h3>来源</h3>
-      <p v-if="!details.sources.length" class="muted">暂无来源</p>
-      <p v-for="source in details.sources" :key="source.id">
-        <a :href="source.url" target="_blank" rel="noopener noreferrer">{{ platformLabel(source.platform) }} · {{ store.publisherName(source) }} · {{ dateLabel(source.published_at) }}</a>
-      </p>
-      <p class="hint">拆分后的图片不会再次自动合并</p>
-    </template>
-  </n-modal>
+  <PostDetail v-if="postKey" :post-key="postKey" :on-dismiss="() => postKey = null" />
 </template>
 
 <style scoped>
@@ -286,7 +241,6 @@ async function decide(action: Action) {
 .duplicate-filter { flex: 1 1 240px; min-width: 0; max-width: 480px; display: flex; align-items: center; gap: 12px; }
 .duplicate-filter label { flex-shrink: 0; }
 .duplicate-filter .n-select { max-width: 560px; }
-.duplicate-publishers { max-height: 4.8em; overflow-y: auto; overflow-wrap: anywhere; }
 .duplicate-review { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
 .duplicate-navigation, .duplicate-heading, .duplicate-actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .duplicate-navigation { justify-content: space-between; font-variant-numeric: tabular-nums; }
@@ -294,20 +248,10 @@ async function decide(action: Action) {
 .duplicate-actions > :last-child { margin-left: auto; }
 .duplicate-heading { justify-content: space-between; border-top: 1px solid var(--line); padding-top: 8px; font-size: 13px; }
 .duplicate-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; font-variant-numeric: tabular-nums; }
-.compare-button { user-select: none; touch-action: none; }
-.duplicate-pair { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) auto / repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
-.duplicate-photo { display: contents; }
-.duplicate-image { grid-column: var(--column); grid-row: 1; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center; background: var(--panel); }
-.comparing .duplicate-image { grid-column: 1 / -1; }
-.preview-side { position: absolute; top: 8px; left: 8px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 2px 8px; font-size: 13px; }
-.duplicate-image img { display: block; width: 100%; height: 100%; object-fit: scale-down; }
-.duplicate-caption { grid-column: var(--column); grid-row: 2; min-width: 0; font-size: 13px; }
 .duplicate-people { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.duplicate-caption .n-button { margin-top: 4px; }
 .duplicates-empty { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; text-align: center; }
 @media (max-width: 640px), (max-height: 600px) {
   .duplicate-review { gap: 8px; }
-  .duplicate-pair { column-gap: 12px; }
 }
 @media (max-width: 640px) {
   .duplicate-filter, .duplicate-navigation { flex-basis: 100%; max-width: none; }
@@ -318,16 +262,11 @@ async function decide(action: Action) {
   .duplicate-heading { grid-area: 1 / 2; padding: 0; border: none; align-items: flex-start; gap: 4px; }
   .duplicate-summary .muted { flex-basis: 100%; }
   .duplicate-pair { grid-area: 1 / 1 / 3; gap: 4px 8px; }
-  .duplicate-caption { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .duplicate-metadata { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+  .duplicate-people { flex: 1 1 4em; min-width: 0; color: var(--muted); }
   .duplicate-actions { grid-area: 2 / 2; align-content: flex-start; gap: 4px; }
   .duplicate-actions > :last-child { margin: 0; }
   .duplicate-actions .shortcut-key { display: none; }
-  .duplicate-caption .n-button { margin: 0; }
-  .duplicate-caption .duplicate-people, .duplicate-caption .duplicate-publishers { display: none; }
+  .comparison-sources { max-height: 2.4em; }
 }
-</style>
-<style>
-.duplicate-details-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; overflow-wrap: anywhere; }
-.duplicate-details-dialog h3 { margin: 16px 0 8px; }
-.duplicate-details-dialog p + p { margin-top: 8px; }
 </style>

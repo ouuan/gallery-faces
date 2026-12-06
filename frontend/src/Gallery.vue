@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LoadingOverlay from "./LoadingOverlay.vue";
-import { ref, watch, computed, nextTick, onMounted, onUnmounted } from "vue";
+import { ref, watch, computed, nextTick, onMounted, onUnmounted, defineAsyncComponent } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   NButton,
@@ -30,6 +30,7 @@ import Filters from "./Filters.vue";
 import PhotoSidebar from "./PhotoSidebar.vue";
 import { useMasonry } from "./use-masonry";
 import { useImageDownloads } from "./use-review-images";
+const VersionComparison = defineAsyncComponent(() => import('./VersionComparison.vue'));
 const store = useLibrary(),
   route = useRoute(),
   router = useRouter();
@@ -177,7 +178,17 @@ let requestVersion = 0,
   detailVersion = 0;
 const selectedId = computed(() => !postOpen.value && Number(route.query.photo) || null);
 const photoDialogPresent = ref(false);
+const versionIndices = ref<[number, number] | null>(null);
+const members = computed(() => detail.value?.members ?? []);
+const pair = computed(() => versionIndices.value?.map(index => members.value[index]) ?? []);
+function compareVersions(imageId?: number) {
+  if (members.value.length < 2) return;
+  const first = Math.max(0, members.value.findIndex(member => member.id === detail.value?.image_id));
+  const second = imageId === undefined ? (first + 1) % members.value.length : members.value.findIndex(member => member.id === imageId);
+  if (second >= 0 && second !== first) versionIndices.value = [first, second];
+}
 const { urls: detailImageUrls, failed: failedDetailImages } = useImageDownloads(() =>
+  versionIndices.value ? pair.value.map(image => ({ id: image.id, url: image.image_url })) :
   selectedId.value && detail.value?.id === selectedId.value && detail.value.image_url
     ? [{ id: detail.value.image_id, url: detail.value.image_url }] : [],
 );
@@ -271,7 +282,7 @@ function move(delta: number) {
     });
 }
 function keys(event: KeyboardEvent) {
-  if (postOpen.value) return;
+  if (postOpen.value || versionIndices.value) return;
   if (event.key === "Escape" && selecting.value && !drawer.value && !selectedId.value) {
     stopSelecting();
     return;
@@ -290,6 +301,7 @@ watch(
   { immediate: true },
 );
 watch(selectedId, id => {
+  versionIndices.value = null;
   if (id) photoDialogPresent.value = true;
   loadDetail();
 }, {
@@ -523,10 +535,12 @@ onUnmounted(() => {
           />
           <LoadingOverlay :show="failedDetailImages.has(detail.image_id) || !detailImageUrls.has(detail.image_id)" center :error="failedDetailImages.has(detail.image_id)" :label="failedDetailImages.has(detail.image_id) ? '图片加载失败' : '正在加载图片…'" />
         </div>
-        <PhotoSidebar :detail="detail" :authenticated="authenticated" :query="galleryQuery"
+        <PhotoSidebar :detail="detail" :authenticated="authenticated" :query="galleryQuery" :compare-version="compareVersions"
           @changed="detail.pending_feedback_count = (detail.pending_feedback_count || 0) + 1" />
       </div>
       <div v-else class="detail-loading loading-region" aria-busy="true"><LoadingOverlay show center label="正在加载照片详情" /></div></div
   ></n-modal>
+  <VersionComparison v-if="versionIndices && detail" v-model="versionIndices" :images="pair" :count="members.length" :sources="detail.sources ?? []"
+    :urls="detailImageUrls" :failed="failedDetailImages" @failed-image="failedDetailImages.add($event)" @close="versionIndices = null" />
   <router-view />
 </template>

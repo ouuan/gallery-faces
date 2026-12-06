@@ -1595,6 +1595,18 @@ def test_detail_sources_dimensions(client):
     assert detail["sources"][1]["images"] == [{"image_id": second, "width": 200, "height": 100}]
 
 
+def test_duplicate_sources_open_the_corresponding_posts(client):
+    with db.connect(True) as conn:
+        first, second = image(conn), image(conn)
+        conn.execute("UPDATE posts SET url='https://example.com/archived' WHERE id=?", (second,))
+        conn.execute("INSERT INTO duplicate_decisions VALUES(?,?,'pending',.9)", (first, second))
+    pair, = client.get('/api/v1/admin/duplicates').json()
+    sources = [member['sources'][0] for member in pair['images']]
+    assert [source['key'] for source in sources] == [f'x:{first}', f'x:record:{second}']
+    for source in sources:
+        assert client.get('/api/v1/posts/' + source['key']).json()['url'] == source['url']
+
+
 @pytest.mark.parametrize('separate_first', [False, True])
 @pytest.mark.parametrize('automatic', [False, True])
 def test_duplicate_review_follows_current_groups(client, monkeypatch, separate_first, automatic):
