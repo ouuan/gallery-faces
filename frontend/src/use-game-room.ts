@@ -9,6 +9,7 @@ import type { components } from './schema';
 
 type Schema = components['schemas'];
 export type RoomView = Schema['RoomView'];
+export type LiveRoomView = Schema['LiveRoomView'];
 type FilterInput = Partial<Schema['GameFilters']>;
 type RoomAction = Omit<Schema['RoomAction'], 'filters'> & { filters?: FilterInput };
 export type Settings = RoomView['settings'];
@@ -19,7 +20,7 @@ export function useGameRoom(history = false, solo = false) {
   const key = (code: string) => roomCredentialKey(history ? 'history' : 'face', code);
   const route = useRoute(), router = useRouter();
   const code = computed(() => String(route.params.code || '').toUpperCase());
-  const token = ref(''), room = ref<RoomView | null>(null), busy = ref(false), error = ref(''), syncError = ref('');
+  const token = ref(''), room = ref<LiveRoomView | null>(null), busy = ref(false), error = ref(''), syncError = ref('');
   const now = ref(Date.now()), deadline = ref<number | null>(null);
   const gridStarted = ref<number | null>(null);
   const seconds = computed(() => {
@@ -61,7 +62,7 @@ export function useGameRoom(history = false, solo = false) {
     if (!token.value) error.value = reason;
   }
 
-  function apply(view: RoomView) {
+  function apply(view: LiveRoomView) {
     if (view.code !== code.value || (room.value && view.version < room.value.version)) return;
     if (view.grid && room.value?.grid && view.version === room.value.version && view.grid.elapsed < room.value.grid.elapsed) return;
     const started = view.grid && view.phase !== 'loading' ? performance.now() - view.grid.elapsed * 1000 : null;
@@ -82,7 +83,7 @@ export function useGameRoom(history = false, solo = false) {
           readCredential();
           if (token.value !== credential || code.value !== current) return;
           const after = room.value ? `?after=${room.value.version}` : '';
-          const view = await api<RoomView>(`${base}/${current}${after}`, { signal: controller.signal, headers: { 'X-Room-Token': credential } });
+          const view = await api<LiveRoomView>(`${base}/${current}${after}`, { signal: controller.signal, headers: { 'X-Room-Token': credential } });
           if (controller.signal.aborted || !refresh(current, credential)) return;
           error.value = ''; syncError.value = ''; apply(view);
         } catch (cause) {
@@ -127,7 +128,7 @@ export function useGameRoom(history = false, solo = false) {
     if (!credential || token.value !== credential) return;
     if (!background) { busy.value = true; error.value = ''; }
     try {
-      const result = await api<RoomView>(`${base}/${view.code}/actions`, { method: 'POST', headers: { 'X-Room-Token': credential },
+      const result = await api<LiveRoomView>(`${base}/${view.code}/actions`, { method: 'POST', headers: { 'X-Room-Token': credential },
         body: JSON.stringify({ ...fields, action, stage: view.stage, match_id: view.match_id }) });
       if (action === 'leave' && !result.players.some(player => player.id === result.me)) forgetRoomCredential(key(view.code), credential);
       else refresh(view.code, credential);

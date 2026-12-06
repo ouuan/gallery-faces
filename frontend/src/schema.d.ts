@@ -3170,6 +3170,79 @@ export interface components {
             /** My Rank */
             my_rank: number | null;
         };
+        /** LiveRoomView */
+        LiveRoomView: {
+            /** Grid Gap */
+            grid_gap?: number | null;
+            /** Streak Winner */
+            streak_winner?: number | null;
+            /**
+             * Can Push Streak
+             * @default false
+             */
+            can_push_streak: boolean;
+            /** Match Id */
+            match_id: string;
+            /** Solo */
+            solo: boolean;
+            /** Code */
+            code: string;
+            /** Version */
+            version: number;
+            /** Stage */
+            stage: number;
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "lobby" | "preparing" | "loading" | "answer" | "reveal" | "draft" | "vote" | "waiting" | "finished";
+            /** Round */
+            round: number;
+            /** Host */
+            host: number;
+            /** Me */
+            me: number;
+            settings: components["schemas"]["RoomSettings-Output"];
+            filters: components["schemas"]["GameFilters"];
+            /** Remaining */
+            remaining: number | null;
+            /** Players */
+            players: components["schemas"]["PlayerView"][];
+            photo: components["schemas"]["RoomPhoto"] | null;
+            source_photo: components["schemas"]["RevealedPhoto"] | null;
+            /** Revealed Face Id */
+            revealed_face_id?: number | null;
+            /** Tallies */
+            tallies: components["schemas"]["ChoiceTally"][] | null;
+            /** Choice */
+            choice: number | null;
+            /** Answer Name */
+            answer_name: string | null;
+            /** Correct Choice */
+            correct_choice: number | null;
+            /** Void */
+            void: boolean;
+            /** Proposer */
+            proposer: number | null;
+            proposal: components["schemas"]["Proposal"] | null;
+            /** Accepted */
+            accepted: boolean | null;
+            /** Votes For */
+            votes_for: number;
+            /** Votes Against */
+            votes_against: number;
+            /** Voted */
+            voted: boolean;
+            /** Ending */
+            ending: boolean;
+            /** Message */
+            message: string;
+            history?: components["schemas"]["HistoryStatus"] | null;
+            grid?: components["schemas"]["GridView"] | null;
+            result?: components["schemas"]["RoomView"] | null;
+            /** Member Serial */
+            member_serial: number;
+        };
         /** Login */
         Login: {
             /** Password */
@@ -3475,6 +3548,11 @@ export interface components {
         };
         /** PlayerView */
         PlayerView: {
+            /**
+             * Viewing Result
+             * @default false
+             */
+            viewing_result: boolean;
             /** Id */
             id: number;
             /** Name */
@@ -4071,7 +4149,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "settings" | "start" | "start_ready" | "force_start" | "restart" | "image_loaded" | "answer" | "give_up" | "ready" | "push_streak" | "draft" | "cancel" | "submit" | "vote" | "dispute" | "finish" | "leave" | "kick" | "rename";
+            action: "settings" | "start" | "start_ready" | "force_start" | "restart" | "join_match" | "image_loaded" | "answer" | "give_up" | "ready" | "push_streak" | "draft" | "cancel" | "submit" | "vote" | "dispute" | "finish" | "leave" | "kick" | "rename";
             /** Stage */
             stage: number;
             /** Match Id */
@@ -6195,7 +6273,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RoomView"];
+                    "application/json": components["schemas"]["LiveRoomView"];
                 };
             };
             /** @description Validation Error */
@@ -6232,7 +6310,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RoomView"];
+                    "application/json": components["schemas"]["LiveRoomView"];
                 };
             };
             /** @description Validation Error */
@@ -6681,7 +6759,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RoomView"];
+                    "application/json": components["schemas"]["LiveRoomView"];
                 };
             };
             /** @description Validation Error */
@@ -6718,7 +6796,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RoomView"];
+                    "application/json": components["schemas"]["LiveRoomView"];
                 };
             };
             /** @description Validation Error */

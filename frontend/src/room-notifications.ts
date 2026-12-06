@@ -1,6 +1,6 @@
 import { computed, watch, type Ref } from 'vue';
 import { playerLabel } from './room-player';
-import type { RoomView } from './use-game-room';
+import type { LiveRoomView } from './use-game-room';
 
 export function requestRoomNotifications() {
   if (!window.isSecureContext || !('Notification' in window) || Notification.permission !== 'default') return;
@@ -10,7 +10,7 @@ export function requestRoomNotifications() {
   void Notification.requestPermission().catch(() => {});
 }
 
-export function useRoomNotifications(room: Ref<RoomView | null>, gameName: string) {
+export function useRoomNotifications(room: Ref<LiveRoomView | null>, gameName: string) {
   const seat = computed(() => room.value && !room.value.solo ? `game:notify:${room.value.code}:${room.value.me}` : '');
   watch(seat, (key, _, cleanup) => {
     if (!key || !window.isSecureContext || !('Notification' in window)) return;
@@ -78,9 +78,8 @@ export function useRoomNotifications(room: Ref<RoomView | null>, gameName: strin
     const joinKey = `${key}:join`;
     const stopJoins = watch(room, (view, previous) => {
       if (!view || !previous || view.me !== view.host) return;
-      const known = new Set(previous.players.map(player => player.id));
       for (const player of view.players) {
-        if (player.id === view.me || known.has(player.id)) continue;
+        if (player.id === view.me || player.id <= previous.member_serial) continue;
         void notify(`${joinKey}:${player.id}`, `${gameName} · 房间 ${view.code}`, `${playerLabel(player, view.players)} 加入了房间`, () => {
           if (Number(localStorage.getItem(joinKey)) >= player.id) return false;
           localStorage.setItem(joinKey, String(player.id));

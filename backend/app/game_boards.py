@@ -167,8 +167,8 @@ def router(parse, bounds):
     def upload(game: Game, match_id: str, body: Upload, request: Request, x_room_token: Annotated[str, Header()]):
         games.check(request.headers.get('x-gallery-request') == '1', '缺少请求校验', 403)
         with db.connect(True) as conn:
-            row = conn.execute('SELECT * FROM game_matches WHERE id=? AND game=? AND touched>?',
-                               (match_id, game, games.clock() - games.RETENTION)).fetchone()
+            row = conn.execute('SELECT * FROM game_matches WHERE id=:id AND game=:game AND ' + games.RETAINED_MATCH,
+                               {'id': match_id, 'game': game, 'cutoff': games.clock() - games.RETENTION}).fetchone()
             games.check(row, '对局不存在或已失效', 404)
             state = games.MatchState.model_validate_json(row['state'])
             player = next((member for member in state.players.values() if secrets.compare_digest(member.token.encode(), x_room_token.encode())), None)

@@ -2765,7 +2765,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RoomView"
+                  "$ref": "#/components/schemas/LiveRoomView"
                 }
               }
             }
@@ -2823,7 +2823,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RoomView"
+                  "$ref": "#/components/schemas/LiveRoomView"
                 }
               }
             }
@@ -3541,7 +3541,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RoomView"
+                  "$ref": "#/components/schemas/LiveRoomView"
                 }
               }
             }
@@ -3599,7 +3599,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RoomView"
+                  "$ref": "#/components/schemas/LiveRoomView"
                 }
               }
             }
@@ -9958,6 +9958,309 @@
         ],
         "title": "ListedBoard"
       },
+      "LiveRoomView": {
+        "properties": {
+          "grid_gap": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grid Gap"
+          },
+          "streak_winner": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Streak Winner"
+          },
+          "can_push_streak": {
+            "type": "boolean",
+            "title": "Can Push Streak",
+            "default": false
+          },
+          "match_id": {
+            "type": "string",
+            "title": "Match Id"
+          },
+          "solo": {
+            "type": "boolean",
+            "title": "Solo"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "stage": {
+            "type": "integer",
+            "title": "Stage"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "lobby",
+              "preparing",
+              "loading",
+              "answer",
+              "reveal",
+              "draft",
+              "vote",
+              "waiting",
+              "finished"
+            ],
+            "title": "Phase"
+          },
+          "round": {
+            "type": "integer",
+            "title": "Round"
+          },
+          "host": {
+            "type": "integer",
+            "title": "Host"
+          },
+          "me": {
+            "type": "integer",
+            "title": "Me"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/RoomSettings-Output"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/GameFilters"
+          },
+          "remaining": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining"
+          },
+          "players": {
+            "items": {
+              "$ref": "#/components/schemas/PlayerView"
+            },
+            "type": "array",
+            "title": "Players"
+          },
+          "photo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomPhoto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_photo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RevealedPhoto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revealed_face_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revealed Face Id"
+          },
+          "tallies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChoiceTally"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tallies"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice"
+          },
+          "answer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer Name"
+          },
+          "correct_choice": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correct Choice"
+          },
+          "void": {
+            "type": "boolean",
+            "title": "Void"
+          },
+          "proposer": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposer"
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Proposal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "accepted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted"
+          },
+          "votes_for": {
+            "type": "integer",
+            "title": "Votes For"
+          },
+          "votes_against": {
+            "type": "integer",
+            "title": "Votes Against"
+          },
+          "voted": {
+            "type": "boolean",
+            "title": "Voted"
+          },
+          "ending": {
+            "type": "boolean",
+            "title": "Ending"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoryStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grid": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GridView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "member_serial": {
+            "type": "integer",
+            "title": "Member Serial"
+          }
+        },
+        "type": "object",
+        "required": [
+          "match_id",
+          "solo",
+          "code",
+          "version",
+          "stage",
+          "phase",
+          "round",
+          "host",
+          "me",
+          "settings",
+          "filters",
+          "remaining",
+          "players",
+          "photo",
+          "source_photo",
+          "tallies",
+          "choice",
+          "answer_name",
+          "correct_choice",
+          "void",
+          "proposer",
+          "proposal",
+          "accepted",
+          "votes_for",
+          "votes_against",
+          "voted",
+          "ending",
+          "message",
+          "member_serial"
+        ],
+        "title": "LiveRoomView"
+      },
       "Login": {
         "properties": {
           "password": {
@@ -10813,6 +11116,11 @@
       },
       "PlayerView": {
         "properties": {
+          "viewing_result": {
+            "type": "boolean",
+            "title": "Viewing Result",
+            "default": false
+          },
           "id": {
             "type": "integer",
             "title": "Id"
@@ -12531,6 +12839,7 @@
               "start_ready",
               "force_start",
               "restart",
+              "join_match",
               "image_loaded",
               "answer",
               "give_up",

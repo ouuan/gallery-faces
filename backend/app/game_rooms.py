@@ -79,7 +79,7 @@ class Membership(BaseModel):
 
 
 class RoomAction(BaseModel):
-    action: Literal['settings', 'start', 'start_ready', 'force_start', 'restart', 'image_loaded', 'answer', 'give_up', 'ready', 'push_streak', 'draft', 'cancel', 'submit', 'vote', 'dispute', 'finish', 'leave', 'kick', 'rename']
+    action: Literal['settings', 'start', 'start_ready', 'force_start', 'restart', 'join_match', 'image_loaded', 'answer', 'give_up', 'ready', 'push_streak', 'draft', 'cancel', 'submit', 'vote', 'dispute', 'finish', 'leave', 'kick', 'rename']
     stage: int
     match_id: str
     target_id: int | None = None
@@ -109,6 +109,7 @@ class RoomPhoto(BaseModel):
 
 
 class PlayerView(BaseModel):
+    viewing_result: bool = False
     id: int
     name: str
     correct: int
@@ -215,6 +216,11 @@ class RoomView(BaseModel):
     grid: GridView | None = None
 
 
+class LiveRoomView(RoomView):
+    result: RoomView | None = None
+    member_serial: int
+
+
 @dataclass
 class Player:
     id: int
@@ -222,6 +228,8 @@ class Player:
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     seen: float = field(default_factory=lambda: clock())
     online: bool = True
+    left: bool = False
+    result_match_id: str | None = None
     correct: int = 0
     wrong: int = 0
     correct_cells: int = 0
@@ -315,6 +323,8 @@ class Room:
             self.settings.round_limit = 0
         self.validate_filters = validate
         self.players = {}
+        self.reviewers = {}
+        self.result_rooms = {}
         self.kicked_tokens = set()
         self.host = self.serial = self.version = self.stage = 0
         self.phase = 'lobby'
@@ -353,14 +363,25 @@ class Room:
         self.stage += 1
         self.changed()
 
-    def join(self, name):
-        check(not self.solo or not self.players, '单人对局不能加入')
+    @property
+    def members(self):
+        return self.players | self.reviewers
+
+    def check_join(self):
         check(self.phase != 'finished' and not self.ending, '对战已经结束')
         check(not self.settings.single_life or not self.round, '一命模式开局后不能加入')
         check(self.settings.allow_late_join or not self.round, '本房间不允许中途加入')
-        check(len(self.players) < 12, '房间已满')
+
+    def join(self, name):
+        check(not self.solo or not self.players, '单人对局不能加入')
+        self.check_join()
+        check(len(self.members) < 12, '房间已满')
         self.serial += 1
-        player = self.new_player(name)
+        player = self.new_player(self.serial, name)
+        self.admit(player)
+        return Membership(code=self.code, token=player.token)
+
+    def admit(self, player):
         player.eligible = self.round == 0
         self.players[player.id] = player
         if self.phase in ('loading', 'answer'):
@@ -369,13 +390,18 @@ class Room:
             self.host = player.id
         self.touched = clock()
         self.changed()
-        return Membership(code=self.code, token=player.token)
 
-    def new_player(self, name):
-        return Player(self.serial, name)
+    def new_player(self, key, name):
+        return Player(key, name)
+
+    def join_from_result(self, key):
+        seat = self.reviewers.pop(key)
+        player = self.new_player(key, seat.name)
+        player.token = seat.token
+        self.admit(player)
 
     def online(self):
-        return {player.id for player in self.players.values() if player.online}
+        return {player.id for player in self.members.values() if player.online}
 
     def survivors(self):
         return {player.id for player in self.players.values() if not player.finishing and not player.eliminated(self.settings.single_life)}
@@ -403,7 +429,8 @@ class Room:
         now = clock()
         if current:
             current.seen = self.touched = now
-        for player in self.players.values():
+            current.left = False
+        for player in self.members.values():
             online = now - player.seen < 30
             if online != player.online:
                 player.online = online
@@ -411,7 +438,7 @@ class Room:
         online = self.online()
         if online and self.host not in online:
             self.host = min(online)
-            if self.phase == 'preparing':
+            if self.phase == 'preparing' and self.host in self.players:
                 self.ready.add(self.host)
             self.changed()
 
@@ -452,7 +479,7 @@ class Room:
     async def next_question(self):
         self.record_public_round()
         participants = self.survivors()
-        if not self.settings.single_life:
+        if not self.settings.single_life or self.phase == 'preparing':
             participants &= self.online()
         minimum = self.minimum
         if self.round and len(participants) == 1:
@@ -545,7 +572,7 @@ class Room:
         expired = self.deadline is not None and clock() >= self.deadline
         if self.phase == 'preparing':
             online = self.online()
-            if len(online) < 2:
+            if len(online) < 2 or (expired and len(online & self.players.keys()) < 2):
                 self.enter('lobby')
             elif expired or online <= self.ready:
                 await self.next_question()
@@ -617,11 +644,12 @@ class Room:
         action, key = body.action, player.id
         if action == 'rename':
             check(self.phase == 'lobby', '游戏已开始，昵称未修改')
-        if body.match_id != self.match_id:
+        returning_to_lobby = action == 'restart' and self.phase == 'lobby' and body.match_id == player.result_match_id
+        if body.match_id != self.match_id and not returning_to_lobby:
             if action in ('image_loaded', 'ready', 'start_ready', 'force_start'):
                 return
             raise HTTPException(409, '原对局已结束，本次操作未计入')
-        if body.stage != self.stage and action not in ('finish', 'leave'):
+        if body.stage != self.stage and action not in ('finish', 'leave') and not returning_to_lobby:
             if action in ('image_loaded', 'ready', 'start_ready', 'force_start'):
                 return
             if action == 'answer':
@@ -633,7 +661,9 @@ class Room:
             if action == 'vote':
                 raise HTTPException(409, '投票已结束，本次投票未计入')
             raise HTTPException(409, '房间状态已更新，请确认当前题目')
-        if action in ('force_start', 'restart', 'settings', 'kick') or (action == 'start' and self.phase == 'lobby'):
+        if key in self.reviewers:
+            check(action in ('restart', 'join_match', 'start_ready', 'leave'), '请先加入本局', 403)
+        if action in ('force_start', 'settings', 'kick') or (action == 'start' and self.phase == 'lobby'):
             check(key == self.host, '仅房主可操作', 403)
         if action in ('image_loaded', 'answer', 'give_up', 'ready', 'draft', 'cancel', 'submit', 'vote'):
             check(not player.finishing, '你已结束本局，正在观战', 403)
@@ -643,8 +673,9 @@ class Room:
             player.name = body.nickname
         elif action == 'kick':
             check(self.phase == 'lobby', '仅可在开局前移出玩家')
-            check(body.target_id != key and body.target_id in self.players, '请选择其他房间成员', 422)
-            self.kicked_tokens.add(self.players.pop(body.target_id).token)
+            check(body.target_id != key and body.target_id in self.members, '请选择其他房间成员', 422)
+            seats = self.reviewers if body.target_id in self.reviewers else self.players
+            self.kicked_tokens.add(seats.pop(body.target_id).token)
         elif action == 'settings':
             check(self.phase == 'lobby' and (body.settings or body.filters), '仅可在开局前设置')
             if body.filters is not None:
@@ -656,7 +687,8 @@ class Room:
                     self.settings.round_limit = 0
         elif action == 'start':
             minimum = 1 if self.phase == 'waiting' and (self.grid_gap() or self.streak_winner) else self.minimum
-            check(self.phase in ('lobby', 'waiting') and len(self.online() & self.survivors()) >= minimum, '在线人数不足')
+            available = self.online() if self.phase == 'lobby' else self.online() & self.survivors()
+            check(self.phase in ('lobby', 'waiting') and len(available) >= minimum, '在线人数不足')
             if self.phase == 'lobby' and not self.solo:
                 self.ready = {self.host}
                 self.enter('preparing', 30)
@@ -665,26 +697,29 @@ class Room:
         elif action in ('start_ready', 'force_start'):
             check(self.phase == 'preparing', '当前不在开局准备阶段')
             if action == 'force_start':
+                check(len(self.online() & self.players.keys()) >= 2, '至少需要两位玩家参加')
                 await self.next_question()
             else:
+                if key in self.reviewers:
+                    self.join_from_result(key)
                 self.ready.add(key)
         elif action == 'restart':
-            check(self.phase == 'finished', '仅可在对战结束后重新开始')
-            self.players = {key: member for key, member in self.players.items() if member.online}
-            for member in self.players.values():
-                member.correct = member.wrong = member.correct_cells = member.unanswered = member.deviation = 0
-                member.withdrawn = False
-                member.finishing = False
-                member.locked_rounds = member.locked_range_days = None
-                member.eligible = True
-                member.public_correct = 0
-                member.public_stopped = False
-                member.disputed = member.early = member.late = 0
-            self.reset_match()
+            check(self.phase == 'finished' or (self.phase == 'lobby' and key in self.reviewers), '仅可在对战结束后重新开始')
+            if self.phase == 'finished':
+                for member in self.players.values():
+                    if not member.left:
+                        self.reviewers[member.id] = Player(member.id, member.name, token=member.token, seen=member.seen,
+                                                           online=member.online, eligible=False, result_match_id=self.match_id)
+                self.players.clear()
+                self.reset_match()
+                self.enter('lobby')
+            self.join_from_result(key)
             if self.solo:
                 await self.next_question()
-            else:
-                self.enter('lobby')
+        elif action == 'join_match':
+            check(key in self.reviewers and self.phase not in ('lobby', 'preparing'), '当前不能中途加入')
+            self.check_join()
+            self.join_from_result(key)
         elif action == 'image_loaded':
             check(self.phase == 'loading', '当前不在加载照片')
             self.loaded.add(key)
@@ -767,10 +802,11 @@ class Room:
                     self.question = None
                 self.enter('finished')
         elif action == 'leave':
+            player.left = True
             if self.phase != 'finished' and not player.finishing and not self.can_upload(player):
                 player.eligible = False
             player.seen = clock() - RETENTION
-            if self.settings.single_life and self.round and self.phase != 'finished' and not player.finishing:
+            if key in self.players and self.settings.single_life and self.round and self.phase != 'finished' and not player.finishing:
                 player.withdrawn = True
                 survivors = self.survivors()
                 if len(survivors) <= 1 and not self.grid_gap() and (self.streak_winner is None or self.streak_winner == key):
@@ -781,10 +817,12 @@ class Room:
                     elif self.phase == 'reveal' and self.deadline is None:
                         self.reveal()
             self.presence()
-            if self.phase in ('lobby', 'preparing'):
+            if key in self.reviewers:
+                del self.reviewers[key]
+            elif self.phase in ('lobby', 'preparing'):
                 del self.players[key]
-                if not self.players:
-                    self.enter('finished')
+            if not self.members:
+                self.enter('finished')
         self.changed()
         await self.advance()
 
@@ -803,6 +841,7 @@ class Room:
                     answer_name=question['face']['answer_name'] if revealed else None)
 
     def view(self, player):
+        roster = self.members if self.phase in ('lobby', 'preparing') else self.players
         question = self.question
         revealed = question is not None and self.phase not in ('loading', 'answer')
         grid = None
@@ -816,7 +855,8 @@ class Room:
                         match_id=self.match_id, solo=self.solo, code=self.code, version=self.version, stage=self.stage, phase=self.phase,
                         round=self.round, host=self.host, me=player.id, settings=self.settings, filters=self.filters,
                         remaining=None if self.deadline is None else max(0, self.deadline - clock()),
-                        grid=grid, players=[PlayerView(id=item.id, name=item.name, correct=item.correct, correct_cells=item.correct_cells,
+                        grid=grid, players=[PlayerView(id=item.id, name=item.name, viewing_result=item.id in self.reviewers,
+                                            correct=item.correct, correct_cells=item.correct_cells,
                                             wrong=item.wrong + (len(grid.wrong_choices) if grid and not revealed and item == player else 0),
                                             unanswered=item.unanswered, eliminated=item.eliminated(self.settings.single_life, self.streak_winner), online=item.online,
                                             playing=item.id in self.playing and not item.finishing, answered=item.id in self.answers,
@@ -824,7 +864,7 @@ class Room:
                                             settled_rounds=settled_rounds(self, item, self.game),
                                             ready=item.id in self.ready, public_correct=item.public_correct, disputed=item.disputed,
                                             early=item.early, late=item.late,
-                                            eligible=self.can_upload(item)) for item in self.players.values()],
+                                            eligible=self.can_upload(item)) for item in roster.values()],
                         **self.question_view(player, question, revealed),
                         source_photo=RevealedPhoto(**question) if revealed else None,
                         revealed_face_id=question['face']['id'] if revealed and self.solo and self.game == 'face-game' else None,
@@ -835,6 +875,19 @@ class Room:
 
     def can_upload(self, player):
         return upload_eligible(self, player, self.game, self.solo, self.phase)
+
+    def live_view(self, player):
+        key = player.id
+        player = self.members.get(key, player)
+        view = self.view(player)
+        result = None
+        if key in self.reviewers:
+            result_id = player.result_match_id
+            if result_id not in self.result_rooms:
+                self.result_rooms[result_id] = restore(self.code, type(self), self.draw, self.validate_filters, result_id)
+            archive = self.result_rooms[result_id]
+            result = archive.view(archive.players[key])
+        return LiveRoomView(**vars(view), result=result, member_serial=self.serial)
 
 
 class HistoryRoom(Room):
@@ -860,8 +913,8 @@ class HistoryRoom(Room):
         if self.phase == 'loading':
             self.range_days = (self.question['last_date'] - self.question['first_date']).days
 
-    def new_player(self, name):
-        return Player(self.serial, name, unanswered=self.settled, deviation=self.midpoint_total)
+    def new_player(self, key, name):
+        return Player(key, name, unanswered=self.settled, deviation=self.midpoint_total)
 
     def answer(self, body):
         guess = body.guess_date
@@ -918,6 +971,7 @@ polls = 0
 
 
 class MatchState(BaseModel):
+    reviewers: dict[int, Player] = Field(default_factory=dict)
     kicked_tokens: set[str] = Field(default_factory=set)
     range_days: int | None = None
     streak_winner: int | None = None
@@ -957,6 +1011,9 @@ class MatchState(BaseModel):
 
 
 def persist(room):
+    pinned = {seat.result_match_id for seat in room.reviewers.values()}
+    for expired in room.result_rooms.keys() - pinned:
+        del room.result_rooms[expired]
     state = MatchState.model_validate(room, from_attributes=True).model_dump_json()
     with db.connect() as conn:
         conn.execute('INSERT INTO game_matches VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
@@ -964,10 +1021,14 @@ def persist(room):
                      (room.match_id, room.code, room.game, room.solo, room.phase, room.touched, state))
 
 
-def restore(code, room_type, draw, validate):
+def restore(code, room_type, draw, validate, match_id=None):
     with db.connect() as conn:
-        row = conn.execute('SELECT * FROM game_matches WHERE code=? AND game=? AND touched>? ORDER BY rowid DESC LIMIT 1',
-                           (code, room_type.game, clock() - RETENTION)).fetchone()
+        if match_id:
+            row = conn.execute("SELECT * FROM game_matches WHERE code=? AND game=? AND id=? AND phase='finished'",
+                               (code, room_type.game, match_id)).fetchone()
+        else:
+            row = conn.execute('SELECT * FROM game_matches WHERE code=? AND game=? AND touched>? ORDER BY rowid DESC LIMIT 1',
+                               (code, room_type.game, clock() - RETENTION)).fetchone()
     if not row:
         return None
     state = MatchState.model_validate_json(row['state'])
@@ -983,9 +1044,17 @@ def restore(code, room_type, draw, validate):
     return room
 
 
+RETAINED_MATCH = '''(touched > :cutoff OR id IN (
+    SELECT json_extract(seat.value, '$.result_match_id') FROM json_each((
+        SELECT current.state FROM game_matches current WHERE current.code = game_matches.code AND current.touched > :cutoff
+        ORDER BY current.rowid DESC LIMIT 1
+    ), '$.reviewers') seat
+))'''
+
+
 def cleanup():
     with db.connect() as conn:
-        conn.execute('DELETE FROM game_matches WHERE touched<=?', (clock() - RETENTION,))
+        conn.execute('DELETE FROM game_matches WHERE touched<=:cutoff AND NOT ' + RETAINED_MATCH, {'cutoff': clock() - RETENTION})
     for code, room in list(rooms.items()):
         if not room.lock.locked() and clock() - room.touched >= 900:
             del rooms[code]
@@ -1021,7 +1090,7 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
 
     def identify(room, token):
         check(token not in room.kicked_tokens, '你已被房主移出房间', 403)
-        player = next((item for item in room.players.values() if item.token == token), None)
+        player = next((item for item in room.members.values() if item.token == token), None)
         check(player, '请重新加入房间', 403)
         room.presence(player)
         return player
@@ -1064,9 +1133,9 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
     @routes.get('/{code}/preview', response_model=RoomPreview)
     async def preview_room(code: str):
         room = room_for(code)
-        return RoomPreview(phase=room.phase, members=len(room.players), settings=room.settings, filters=room.filters)
+        return RoomPreview(phase=room.phase, members=len(room.members), settings=room.settings, filters=room.filters)
 
-    @routes.get('/{code}', response_model=RoomView)
+    @routes.get('/{code}', response_model=LiveRoomView)
     async def read_room(code: str, x_room_token: Annotated[str, Header()], after: int | None = Query(None, ge=0)):
         global polls
         room = room_for(code)
@@ -1075,7 +1144,7 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
             await room.advance()
             persist(room)
             if after != room.version:
-                return room.view(player)
+                return room.live_view(player)
             check(polls < 32, '同步繁忙，请稍后重试', 503)
             event = room.event
             delay = 10
@@ -1091,13 +1160,13 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
             polls -= 1
         async with room.lock:
             check(x_room_token not in room.kicked_tokens, '你已被房主移出房间', 403)
-            check(player.id in room.players, '请重新加入房间', 403)
+            check(player.id in room.members, '请重新加入房间', 403)
             room.presence()
             await room.advance()
             persist(room)
-            return room.view(player)
+            return room.live_view(player)
 
-    @routes.post('/{code}/actions', response_model=RoomView)
+    @routes.post('/{code}/actions', response_model=LiveRoomView)
     async def room_action(code: str, body: RoomAction, request: Request, x_room_token: Annotated[str, Header()]):
         guard(request)
         room = room_for(code)
@@ -1108,6 +1177,6 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
                 await room.act(player, body, lambda question, proposal: save_feedback(question, proposal, request))
             finally:
                 persist(room)
-            return room.view(player)
+            return room.live_view(player)
 
     return routes

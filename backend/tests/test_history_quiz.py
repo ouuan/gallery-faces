@@ -65,6 +65,23 @@ def test_personal_date_result_survives_later_questions_and_upload(client, monkey
     assert all(player['unanswered'] == 0 for player in view['players'])
     assert upload(guest).json() == result | {'updated': False}
 
+    act(host, 'finish')
+    original = client.get(path, headers={'X-Room-Token': guest['token']}).json()
+    act(host, 'restart'); act(spectator, 'restart'); act(host, 'start'); act(host, 'force_start')
+    game_rooms.rooms.clear()
+    reviewing = client.get(path, headers={'X-Room-Token': guest['token']}).json()
+    assert reviewing['result']['history'] == original['history']
+    assert reviewing['result']['match_id'] == original['match_id'] and set(reviewing['history']['scores']) == {'1', '3'}
+    now = game_rooms.clock()
+    monkeypatch.setattr(game_rooms, 'clock', lambda: now + game_rooms.RETENTION - 10)
+    client.get(path, headers={'X-Room-Token': guest['token']}).raise_for_status()
+    monkeypatch.setattr(game_rooms, 'clock', lambda: now + game_rooms.RETENTION + 10)
+    game_rooms.cleanup(); game_rooms.rooms.clear()
+    restored = client.get(path, headers={'X-Room-Token': guest['token']}).json()
+    assert restored['result']['history'] == original['history']
+    archived_score = f"/api/v1/history-quiz/matches/{original['match_id']}/score"
+    assert client.post(archived_score, headers={'X-Room-Token': guest['token']}, json={}).json() == result | {'updated': False}
+
 
 @pytest.mark.parametrize('finish_at', ['first_loading', 'reveal', 'next_answer', 'failed_draw'])
 def test_early_upload_counts_half_the_date_span_per_unsettled_question(client, monkeypatch, finish_at):

@@ -14,6 +14,7 @@ def test_admin_lists_matches_without_advancing_or_touching(client, match):
     finished = datetime.fromtimestamp(now[0], timezone.utc)
     now[0] += 5
     second = act('restart', stage=ended['stage'])
+    act('restart', 1)
     act('start')
     restarted = datetime.fromtimestamp(now[0], timezone.utc)
     path = '/api/v1/admin/game-matches'

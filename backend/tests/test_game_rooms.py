@@ -163,7 +163,7 @@ def test_settled_guest_can_retry_without_rejoining_round(match, monkeypatch):
 
 
 @pytest.mark.parametrize('single_life', [True, False])
-def test_host_restarts_finished_room(match, single_life):
+def test_members_return_independently_to_same_room(match, single_life):
     _, state, act, _ = match
     act('settings', settings={'single_life': single_life, 'cropped': True, 'continue_seconds': 17})
     first = act('start')
@@ -175,8 +175,11 @@ def test_host_restarts_finished_room(match, single_life):
     else:
         act('finish'); finished = act('finish', 1)
     assert finished['phase'] == 'finished'
-    act('restart', 1, status=403)
-    assert act('restart')['phase'] == 'lobby'
+    lobby = act('restart', 1)
+    assert lobby['phase'] == 'lobby' and lobby['host'] == 1 and lobby['result'] is None
+    assert [member['id'] for member in lobby['players'] if member['viewing_result']] == [1]
+    assert state()['result']['players'] == finished['players']
+    assert act('restart', stage=finished['stage'], match_id=finished['match_id'])['match_id'] == lobby['match_id']
     new = act('start')
     assert new['phase'] == 'answer' and new['round'] == 1 and new['stage'] > finished['stage']
     assert new['settings'] == first['settings'] and new['filters'] == first['filters'] and new['code'] == first['code']
@@ -210,7 +213,7 @@ def test_round_limit_finishes_after_last_reveal(match, automatic):
             act('ready'); after = act('ready', 1)
         assert after['phase'] == ('answer' if number == 1 else 'finished')
         assert after['round'] == 2
-    act('restart'); new = act('start')
+    act('restart'); act('restart', 1); new = act('start')
     assert new['round'] == 1 and new['settings']['round_limit'] == 2
 
 
@@ -237,6 +240,58 @@ def test_restart_alone_reopens_lobby(match):
     assert new['phase'] == 'lobby' and new['round'] == 0 and new['photo'] is None
     assert [player['name'] for player in new['players']] == ['甲']
     join('乙'); assert act('start')['round'] == 1
+
+
+@pytest.mark.parametrize('timeout,single_life,allow_late', [(True, False, True), (False, True, True), (False, False, False)])
+def test_reviewers_skip_start_and_keep_results(match, timeout, single_life, allow_late):
+    join, state, act, now = match
+    join('丙'); act('start'); act('finish'); act('finish', 1); previous = act('finish', 2)
+    with ThreadPoolExecutor(2) as pool:
+        lobbies = list(pool.map(lambda who: act('restart', who, stage=previous['stage'], match_id=previous['match_id']), (0, 1)))
+    assert lobbies[0]['match_id'] == lobbies[1]['match_id'] != previous['match_id']
+    act('settings', settings={'single_life': single_life, 'allow_late_join': allow_late})
+    act('start', skip_preparation=False)
+    if timeout:
+        now[0] += 25
+        for who in range(3):
+            state(who)
+        now[0] += 5
+    else:
+        act('force_start')
+    game_rooms.rooms.clear()
+    spectator = state(2)
+    assert spectator['phase'] == 'answer' and {player['id'] for player in spectator['players']} == {1, 2}
+    assert spectator['result']['match_id'] == previous['match_id'] and spectator['result']['settings'] == previous['settings']
+    assert spectator['result']['players'] == previous['players']
+    act('finish', 2, status=403); act('answer', 2, choice=1, status=403)
+    if allow_late and not single_life:
+        joined = act('join_match', 2)
+        assert joined['result'] is None and joined['players'][-1]['playing']
+    else:
+        act('join_match', 2, status=409)
+        act('finish'); act('finish', 1)
+        assert state(2)['result']['match_id'] == previous['match_id']
+        act('restart', 2)
+        assert state(2)['result'] is None and state()['result']['match_id'] == spectator['match_id']
+
+
+def test_reviewers_receive_next_invitation_after_cancel_and_host_transfer(match):
+    join, state, act, now = match
+    join('丙'); act('start'); act('finish'); act('finish', 1); previous = act('finish', 2)
+    act('restart'); pending = act('start', skip_preparation=False)
+    act('force_start', status=409)
+    now[0] += 25
+    for who in range(3):
+        state(who)
+    now[0] += 5
+    assert state()['phase'] == 'lobby' and state(1)['result']['match_id'] == previous['match_id']
+    act('restart', 2); again = act('start', skip_preparation=False)
+    assert again['stage'] > pending['stage']
+    act('leave'); reviewer = state(1)
+    assert reviewer['host'] == reviewer['me'] and not any(player['ready'] for player in reviewer['players'])
+    act('force_start', 1, status=403)
+    assert act('start_ready', 1)['result'] is None
+    assert act('start_ready', 2)['round'] == 1
 
 
 def test_shared_round_feedback_and_reconnect(match):
