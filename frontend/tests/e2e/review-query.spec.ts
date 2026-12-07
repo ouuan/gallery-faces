@@ -73,6 +73,21 @@ test("pages through filtered groups, scopes selection and restores the last avai
   await expect(page).toHaveURL(/state=unknown&people=7&image=1$/);
 });
 
+test("pagination adapts to width", async ({ page }) => {
+  await page.route("**/api/v1/admin/images?**", route => {
+    const number = Number(new URL(route.request().url()).searchParams.get("page"));
+    return route.fulfill({ json: { items: [{ id: number, faces: [], sources: [] }], total: 1000, page: number, page_size: 50 } });
+  });
+  await page.goto("/admin/review?state=all&page=10");
+  const nav = page.getByRole("navigation", { name: "审核分页" });
+  for (const [width, slots] of [[320, 5], [640, 5], [641, 9], [1280, 9]]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(nav.getByRole("button")).toHaveCount(slots + 2);
+    const next = await nav.getByRole("button", { name: "下一页" }).boundingBox();
+    expect(next!.x + next!.width).toBeLessThanOrEqual(width);
+  }
+});
+
 test("changing review order resets the page, keeps filters and survives reload", async ({ page }) => {
   await page.route("**/api/v1/admin/images?**", route => {
     const params = new URL(route.request().url()).searchParams;

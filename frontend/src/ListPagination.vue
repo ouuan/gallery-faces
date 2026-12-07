@@ -1,14 +1,23 @@
 <script setup lang="ts">
 import { ChevronLeft, ChevronRight } from "@lucide/vue";
 import { NButton, NPagination } from "naive-ui";
+import { onUnmounted, ref } from "vue";
 
 defineProps<{ page: number; pageCount: number; disabled: boolean }>();
 const emit = defineEmits<{ change: [page: number] }>();
+
+const narrowScreen = matchMedia("(max-width: 640px)");
+const compact = ref(narrowScreen.matches);
+function updateLayout() {
+  compact.value = narrowScreen.matches;
+}
+narrowScreen.addEventListener("change", updateLayout);
+onUnmounted(() => narrowScreen.removeEventListener("change", updateLayout));
 </script>
 
 <template>
-  <n-pagination :page="page" :page-count="pageCount" :page-slot="5" :disabled="disabled"
-    :show-quick-jump-dropdown="false" @update:page="$event !== page && emit('change', $event)">
+  <n-pagination :page="page" :page-count="pageCount" :page-slot="compact ? 5 : 9" :disabled="disabled"
+    @update:page="$event !== page && emit('change', $event)">
     <template #prev>
       <n-button quaternary circle size="small" aria-label="上一页" :disabled="disabled || page <= 1">
         <template #icon><ChevronLeft /></template>
