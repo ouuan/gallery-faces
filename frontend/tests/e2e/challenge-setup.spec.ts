@@ -136,6 +136,23 @@ test('expanding desktop filters preserves the height of the rules column', async
   expect((await rules.boundingBox())!.height).toBe(expandedHeight);
 });
 
+test('custom people rules wait for the roster before showing an editor', async ({ guests }) => {
+  const page = guests[0]!;
+  let releaseGroups!: () => void;
+  const groupsReady = new Promise<void>(resolve => { releaseGroups = resolve; });
+  await page.route('**/api/v1/groups', async route => {
+    await groupsReady;
+    await route.continue();
+  });
+  try {
+    await page.goto('/history-quiz?people=1,3');
+    await expect(page.getByText('正在读取人物分组…')).toBeVisible();
+    await expect(page.getByRole('tab', { selected: true })).toHaveCount(0);
+    await expect(page.getByRole('tabpanel')).toHaveCount(0);
+  } finally { releaseGroups(); }
+  await expect(page.getByRole('tab', { name: '完整设置' })).toHaveAttribute('aria-selected', 'true');
+});
+
 test('opening shared rules chooses the editor that can express the settings', async ({ guests }) => {
   const page = guests[0]!;
   for (const [path, view] of [

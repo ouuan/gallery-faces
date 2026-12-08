@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useId } from 'vue';
+import { computed, nextTick, onMounted, ref, useId, watch } from 'vue';
 import { Aperture, CalendarDays, Check, Gauge, Grid2X2, Hash, ScanFace, Users } from '@lucide/vue';
 import { useMessage } from 'naive-ui';
 import GameRoomSettings from './GameRoomSettings.vue';
@@ -18,7 +18,7 @@ const settings = defineModel<Settings>({ required: true });
 const filter = defineModel<Filter>('filter', { required: true });
 const emptySelection = defineModel<boolean>('emptySelection', { required: true });
 const library = useLibrary(), message = useMessage(), confirm = useConfirm(), id = useId();
-const chosenView = ref<boolean>(), rosterReady = ref(false), preferredTeams = ref<number[]>([]);
+const full = ref(false), rosterReady = ref(false), preferredTeams = ref<number[]>([]);
 const teams = computed(() => coloredTeams(library.people, library.groups));
 const hard = computed(() => props.history ? settings.value.cropped : settings.value.grid);
 const difficulties = computed(() => props.history ? [
@@ -100,9 +100,13 @@ const summary = computed(() => [hard.value ? '困难' : '简单', roundLabel(rou
 const customPeople = computed(() => !emptySelection.value && !selectedTeams.value.length && !partialTeam.value);
 const customRules = computed(() => advancedDetails.value.length > 0 || !rounds.value.includes(round.value) ||
   filter.value.match !== 'any' || filter.value.onlySelected || filter.value.include_no_faces || customPeople.value);
-const full = computed(() => chosenView.value ?? (!props.loading && rosterReady.value && customRules.value));
+const ready = computed(() => rosterReady.value && !props.loading);
+watch(ready, () => {
+  memberTeamId.value = partialTeam.value?.id;
+  full.value = customRules.value;
+}, { once: true });
 async function moveTab(value: boolean) {
-  if (value === full.value || !rosterReady.value || props.loading) return;
+  if (value === full.value || !ready.value) return;
   if (!value) {
     if (customRules.value && !await confirm('切换到快捷设置会丢弃无法表示的自定义设置，是否继续？')) {
       document.getElementById(`${id}-tab-true`)?.focus();
@@ -116,7 +120,7 @@ async function moveTab(value: boolean) {
     filter.value = { ...emptyFilter(), people };
     emptySelection.value = !people.length;
   }
-  chosenView.value = value;
+  full.value = value;
   await nextTick();
   document.getElementById(`${id}-tab-${value}`)?.focus();
 }
@@ -124,20 +128,18 @@ onMounted(async () => {
   const loadingDefaults = props.loading;
   try { await library.load(); }
   catch (error) { if (!loadingDefaults) message.error((error as Error).message); }
-  await nextTick();
   rosterReady.value = true;
-  memberTeamId.value ??= partialTeam.value?.id;
-  chosenView.value ??= full.value;
 });
 </script>
 
 <template>
   <section class="challenge-setup" aria-label="玩法设置">
     <div class="setup-title"><h2><Aperture :size="21" aria-hidden="true" />玩法设置</h2>
-      <div role="tablist" aria-label="设置视图" @keydown.left.prevent="moveTab(!full)" @keydown.right.prevent="moveTab(!full)" @keydown.home.prevent="moveTab(false)" @keydown.end.prevent="moveTab(true)">
-        <button v-for="view in [false, true]" :key="String(view)" :id="`${id}-tab-${view}`" role="tab" type="button" :disabled="loading || !rosterReady" :aria-selected="view === full" :tabindex="view === full ? 0 : -1" :aria-controls="`${id}-panel`" @click="moveTab(view)">{{ view ? '完整设置' : '快捷设置' }}</button></div>
+      <div v-if="ready" role="tablist" aria-label="设置视图" @keydown.left.prevent="moveTab(!full)" @keydown.right.prevent="moveTab(!full)" @keydown.home.prevent="moveTab(false)" @keydown.end.prevent="moveTab(true)">
+        <button v-for="view in [false, true]" :key="String(view)" :id="`${id}-tab-${view}`" role="tab" type="button" :aria-selected="view === full" :tabindex="view === full ? 0 : -1" :aria-controls="`${id}-panel`" @click="moveTab(view)">{{ view ? '完整设置' : '快捷设置' }}</button></div>
+      <span v-else role="status">正在读取人物分组…</span>
     </div>
-    <div :id="`${id}-panel`" role="tabpanel" :aria-labelledby="`${id}-tab-${full}`">
+    <div v-if="ready" :id="`${id}-panel`" role="tabpanel" :aria-labelledby="`${id}-tab-${full}`">
     <div v-if="full" class="setup-panes"><GameRoomSettings v-model="settings" :history="history" :solo="solo" />
       <div><GameFilterEditor :model-value="filter" :face="!history || settings.cropped" @update:model-value="updateFilter" />
         <button v-if="emptySelection" type="button" class="text-button" @click="emptySelection = false">使用全部人物</button></div>
@@ -154,24 +156,23 @@ onMounted(async () => {
         </span>
       </div><GameRoundHint :limit="settings.round_limit" :single-life="settings.single_life" /></fieldset></div>
       <fieldset :aria-labelledby="id + '-teams'"><legend class="teams-heading"><Users :size="17" aria-hidden="true" /><span :id="id + '-teams'">{{ memberTeam?.name ?? '题库范围' }}</span>
-        <span v-if="!loading && teams.length" class="scope-actions">
+        <span v-if="teams.length" class="scope-actions">
           <button type="button" class="text-button" @click="toggleAll">{{ (memberTeam ? filter.people.length === memberTeam.members.length : allTeamsSelected) ? '取消全选' : '全选' }}</button>
           <button v-if="memberTeam || selectableTeam" type="button" class="text-button" @click="toggleMemberView">{{ memberTeam ? '选用整组' : '选择人物' }}</button>
         </span></legend>
-        <p v-if="loading" role="status">正在读取人物分组…</p>
-        <div v-else-if="memberTeam" class="team-options" :style="{ '--team-color': memberTeam.color ?? undefined }"><button v-for="person in memberOptions" :key="person.id" type="button" :aria-pressed="filter.people.includes(person.id)" @click="toggleMember(person.id)">
+        <div v-if="memberTeam" class="team-options" :style="{ '--team-color': memberTeam.color ?? undefined }"><button v-for="person in memberOptions" :key="person.id" type="button" :aria-pressed="filter.people.includes(person.id)" @click="toggleMember(person.id)">
           <span>{{ person.name }}</span><Check :size="17" aria-hidden="true" />
         </button></div>
         <div v-else class="team-options"><button v-for="team in teams" :key="team.id" type="button" :aria-pressed="selectedTeams.some(item => item.id === team.id)" :style="{ '--team-color': team.color ?? undefined }" @click="selectTeam(team.id)">
           <i aria-hidden="true" /><span><strong>{{ team.name }}</strong><small>{{ team.members.length }} 人</small></span><Check :size="17" aria-hidden="true" />
         </button></div>
-        <p v-if="history && !loading && memberTeam && emptySelection">请至少选择一位人物</p>
-        <p v-else-if="!loading && !memberTeam && (emptySelection || !teams.length)">{{ teams.length ? '请选择分组，或在完整设置中选择人物' : '暂无已设色的人物分组，可在完整设置中选择人物' }}</p>
+        <p v-if="history && memberTeam && emptySelection">请至少选择一位人物</p>
+        <p v-else-if="!memberTeam && (emptySelection || !teams.length)">{{ teams.length ? '请选择分组，或在完整设置中选择人物' : '暂无已设色的人物分组，可在完整设置中选择人物' }}</p>
       </fieldset>
     </div>
     </div>
   </section>
-  <div class="launch-row"><div><strong aria-label="开局摘要">{{ summary }}</strong><div v-if="rosterReady && !loading && tooFewPeople" role="status">请至少选择两位人物</div></div><slot /></div>
+  <div class="launch-row"><div><strong aria-label="开局摘要">{{ summary }}</strong><div v-if="ready && tooFewPeople" role="status">请至少选择两位人物</div></div><slot /></div>
 </template>
 
 <style scoped>
