@@ -40,10 +40,9 @@ watch([() => route.fullPath, retry], async (_, __, cleanup) => {
 const boardQuery = (board: Board) => ruleQuery(board.settings, fromQuery(board.filters), history.value);
 </script>
 <template>
-  <main class="boards challenge-page" :class="{ 'history-challenge': history }"><header><div><h1><Trophy aria-hidden="true" />{{ history ? '史官测验' : '认脸挑战' }} · 排行榜</h1><p v-if="scope !== 'current' && nickname" class="nickname">当前昵称：{{ nickname }}</p></div><router-link :to="{ path: multiplayer ? path + '/rooms' : path, query: setupQuery }">返回游戏</router-link></header>
+  <main class="boards challenge-page" :class="{ 'history-challenge': history }"><header><h1><Trophy aria-hidden="true" />{{ history ? '史官测验' : '认脸挑战' }} · 排行榜</h1><router-link :to="{ path: multiplayer ? path + '/rooms' : path, query: setupQuery }">返回游戏</router-link></header>
     <nav class="game-nav" aria-label="榜单范围"><template v-for="(label, key) in boardLabels" :key="key">
-      <span v-if="key === 'current' && unavailable" role="link" aria-disabled="true" :title="unavailable">{{ label }}</span>
-      <router-link v-else :to="{ path: `${path}/boards/${key}`, query: route.query }" :aria-current="scope === key ? 'page' : undefined">{{ label }}</router-link>
+      <router-link v-if="key !== 'current' || !unavailable" :to="{ path: `${path}/boards/${key}`, query: route.query }" :aria-current="scope === key ? 'page' : undefined">{{ label }}</router-link>
     </template></nav>
     <GameFilterSummary v-if="scope === 'filters'" class="scope-filter" :filter="filter" />
     <p v-if="error" role="alert">{{ error }} <n-button @click="retry++">重试</n-button></p>
@@ -67,15 +66,13 @@ const boardQuery = (board: Board) => ruleQuery(board.settings, fromQuery(board.f
 header, .board-row, .board-actions { display: flex; align-items: baseline; justify-content: space-between; gap: 0 16px; flex-wrap: wrap; }
 header, article, .scope-filter { border-bottom: 1px solid var(--line); }
 .scope-filter { padding-bottom: 16px; }
-.game-nav [aria-disabled=true] { display: grid; place-items: center; color: var(--muted); }
 article { padding-block: 8px 12px; }
 .board-info { flex: 1 1 24rem; min-width: 0; display: grid; gap: 8px; }
 .current-board { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 16px; }
 .current-board .share-code { margin-top: calc(4px - var(--qr-quiet-zone)); }
 .current-board .board-info > a { justify-self: start; }
 .board-actions { align-items: center; font-variant-numeric: tabular-nums; }
-.board-actions span, .nickname { color: var(--muted); }
-.nickname { margin: 0 0 8px; overflow-wrap: anywhere; }
+.board-actions span { color: var(--muted); }
 h2 { font-size: 1.1rem; }
 a { display: inline-flex; min-height: 44px; align-items: center; }
 @media (max-width: 599px) {

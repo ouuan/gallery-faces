@@ -82,8 +82,8 @@ test('board access follows the active rules and empty lists retain their filters
   await expect(filters).toHaveCSS('border-bottom-width', '0px');
   await expect(current).toHaveCount(0);
   await boards.click();
-  await expect(current).toBeDisabled();
   await expect(page.getByRole('link', { name: '同题库榜单' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByText('本局规则榜', { exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: '返回游戏' }).click();
   await expect(page).toHaveURL(/face-game\/rooms\?/);
   await page.getByRole('link', { name: '单人挑战' }).click();

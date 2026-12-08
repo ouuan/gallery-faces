@@ -8,7 +8,7 @@
 .challenge-page .game-heading { padding-block: 8px; }
 .challenge-page .game-heading h1, .challenge-page.boards h1 { display: flex; align-items: center; gap: 12px; font-size: clamp(1.55rem, 3vw, 2.4rem); letter-spacing: -.025em; }
 .game-heading h1 svg, .challenge-page.boards h1 svg { box-sizing: content-box; width: 1em; height: 1em; flex: none; padding: 9px; background: var(--selection); color: var(--accent); border-radius: 12px; }
-.game-nav { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.game-nav { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 8px; }
 .game-nav a { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; font-weight: 650; }
 .game-nav svg { width: 18px; }
 .game-nav a[aria-current=page] { background: var(--accent); color: var(--on-action); border-color: var(--accent); }

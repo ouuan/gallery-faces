@@ -108,8 +108,8 @@ test('solo review and public one-life score', async ({ guests }) => {
   await expect(page.getByRole('region', { name: '榜单前五' }).getByRole('row', { name: /甲/ })).toContainText('0 题');
   await page.goto('/face-game/boards/all');
   await expect(page.getByRole('link', { name: '榜单链接' })).toHaveCount(0);
-  await expect(page.getByText('当前昵称：甲')).toBeVisible();
   await expect(page.getByRole('article').getByText('我的排名 1 / 1')).toBeVisible();
+  await expect(page.getByText(/当前昵称/)).toHaveCount(0);
   await expect(page.getByRole('article')).not.toContainText('人上榜');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.evaluate(() => localStorage.removeItem('game:nickname'));
