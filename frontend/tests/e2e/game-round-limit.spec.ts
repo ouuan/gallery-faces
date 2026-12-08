@@ -77,6 +77,7 @@ test('board access follows the active rules and empty lists retain their filters
   const boards = page.getByRole('link', { name: '排行榜', exact: true });
   await page.goto('/face-game/rooms?people=1');
   await expect(page.locator('.game-heading')).toHaveCSS('border-bottom-width', '0px');
+  await page.getByRole('tab', { name: '完整设置' }).click();
   const filters = page.getByRole('region', { name: '筛选照片' });
   await expect(filters).toHaveCSS('border-top-width', '0px');
   await expect(filters).toHaveCSS('border-bottom-width', '0px');

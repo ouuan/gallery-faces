@@ -61,6 +61,32 @@ test('quick setup shares rules with the full editor and unions overlapping color
   await expect(seconds).toHaveValue('20');
 });
 
+test('quick setup restores a partial selection on reload and selects the whole group on return', async ({ guests }) => {
+  const page = guests[0]!;
+  await page.goto('/face-game');
+  const choose = page.getByRole('button', { name: '选择人物' });
+  await expect(page.getByRole('button', { name: '取消全选' })).toBeVisible();
+  await expect(choose).toHaveCount(0);
+  await page.getByRole('button', { name: '一组 2 人' }).click();
+  await choose.click();
+  const members = page.getByRole('group', { name: '二组', exact: true });
+  const second = members.getByRole('button', { name: '人2' });
+  const third = members.getByRole('button', { name: '人3' });
+  await expect(second).toHaveAttribute('aria-pressed', 'true');
+  await expect(third).toHaveAttribute('aria-pressed', 'true');
+  await members.getByRole('button', { name: '取消全选' }).click();
+  await expect(page.getByRole('button', { name: '开始挑战' })).toBeDisabled();
+  await members.getByRole('button', { name: '全选', exact: true }).click();
+  await second.click();
+  await expect(page).toHaveURL(/people=3(?:&|$)/);
+  await page.reload();
+  await expect(third).toHaveAttribute('aria-pressed', 'true');
+  await expect(second).toHaveAttribute('aria-pressed', 'false');
+  await members.getByRole('button', { name: '选用整组' }).click();
+  await expect(page.getByRole('button', { name: '二组 2 人' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL(/people=2-3/);
+});
+
 test('round hints follow the selected mode in both setup views', async ({ guests }) => {
   for (const page of guests.slice(0, 2)) {
     await page.goto('/face-game');
@@ -99,14 +125,16 @@ test('opening shared rules chooses the editor that can express the settings', as
   for (const [path, view] of [
     ['/face-game?people=1-3&n=50', '快捷设置'],
     ['/face-game?people=1-3&n=30', '完整设置'],
-    ['/history-quiz?people=1', '完整设置'],
+    ['/history-quiz?people=1', '快捷设置'],
+    ['/history-quiz?people=1,3', '完整设置'],
     ['/history-quiz?n=25', '完整设置'],
     ['/history-quiz?people=1-2&crop=1', '快捷设置'],
     ['/history-quiz/rooms?people=1-2&next=0', '完整设置'],
   ] as const) {
     await page.goto(path);
     await expect(page.getByRole('tab', { name: view })).toHaveAttribute('aria-selected', 'true');
-    if (view === '快捷设置') await expect(page.getByRole('button', { name: '一组 2 人' })).toHaveAttribute('aria-pressed', 'true');
+    if (path === '/history-quiz?people=1') await expect(page.getByRole('button', { name: '人1' })).toHaveAttribute('aria-pressed', 'true');
+    else if (view === '快捷设置') await expect(page.getByRole('button', { name: '一组 2 人' })).toHaveAttribute('aria-pressed', 'true');
   }
 });
 

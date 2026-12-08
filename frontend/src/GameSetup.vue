@@ -41,13 +41,39 @@ const selectedTeams = computed(() => {
   if (teamMembers(preferred).length === members.size) return preferred;
   return teamMembers(matches).length === members.size ? matches : [];
 });
+const memberTeamId = ref<number>();
+const memberTeam = computed(() => teams.value.find(team => team.id === memberTeamId.value));
+const partialTeam = computed(() => {
+  if (selectedTeams.value.length || !filter.value.people.length) return;
+  const matches = teams.value.filter(team => filter.value.people.every(person => team.members.includes(person)));
+  return matches.find(team => preferredTeams.value.includes(team.id)) ?? matches[0];
+});
+const selectableTeam = computed(() => selectedTeams.value.length === 1 ? selectedTeams.value[0] : undefined);
+const memberOptions = computed(() => library.people.filter(person => person.groups.some(group => group.id === memberTeamId.value)));
 const peopleLabel = computed(() => emptySelection.value ? '未选人物' : selectedTeams.value.length ? `${selectedTeams.value.length} 个分组`
   : filter.value.people.length ? `自选 ${filter.value.people.length} 人` : '不限人物');
 const allTeamsSelected = computed(() => teams.value.length > 0 && selectedTeams.value.length === teams.value.length);
+function setPeople(people: number[]) {
+  emptySelection.value = !people.length;
+  filter.value = { ...filter.value, people };
+}
 function setTeams(selection: typeof teams.value) {
   preferredTeams.value = selection.map(team => team.id);
-  emptySelection.value = !selection.length;
-  filter.value = { ...filter.value, people: teamMembers(selection) };
+  setPeople(teamMembers(selection));
+}
+function toggleMember(person: number) {
+  const people = filter.value.people;
+  setPeople(people.includes(person) ? people.filter(id => id !== person) : [...people, person].sort((left, right) => left - right));
+}
+function toggleAll() {
+  if (memberTeam.value) setPeople(filter.value.people.length === memberTeam.value.members.length ? [] : teamMembers([memberTeam.value]));
+  else setTeams(allTeamsSelected.value ? [] : teams.value);
+}
+function toggleMemberView() {
+  if (memberTeam.value) {
+    setTeams([memberTeam.value]);
+    memberTeamId.value = undefined;
+  } else memberTeamId.value = selectableTeam.value?.id;
 }
 function selectTeam(teamId: number) {
   const ids = new Set(selectedTeams.value.map(team => team.id));
@@ -69,8 +95,11 @@ const advancedDetails = computed(() => {
 const summary = computed(() => [hard.value ? '困难' : '简单', roundLabel(round.value), peopleLabel.value, ...advancedDetails.value].join(' · '));
 const full = computed({
   get: () => chosenView.value ?? (!props.loading && (advancedDetails.value.length > 0 || !rounds.value.includes(round.value) ||
-    (!emptySelection.value && !selectedTeams.value.length && (rosterReady.value || !filter.value.people.length)))),
-  set: (value: boolean) => { chosenView.value = value; },
+    (!emptySelection.value && !selectedTeams.value.length && !partialTeam.value && (rosterReady.value || !filter.value.people.length)))),
+  set: (value: boolean) => {
+    if (!value && full.value) memberTeamId.value = partialTeam.value?.id;
+    chosenView.value = value;
+  },
 });
 onMounted(async () => {
   const loadingDefaults = props.loading;
@@ -78,6 +107,7 @@ onMounted(async () => {
   catch (error) { if (!loadingDefaults) message.error((error as Error).message); }
   await nextTick();
   rosterReady.value = true;
+  memberTeamId.value ??= partialTeam.value?.id;
   chosenView.value ??= full.value;
 });
 </script>
@@ -105,14 +135,21 @@ onMounted(async () => {
         </span>
         <span v-if="!rounds.includes(round)" class="custom">自定义 · {{ roundLabel(round) }}</span>
       </div><GameRoundHint :limit="settings.round_limit" :single-life="settings.single_life" /></fieldset></div>
-      <fieldset :aria-labelledby="id + '-teams'"><legend class="teams-heading"><Users :size="17" aria-hidden="true" /><span :id="id + '-teams'">题库范围</span>
-        <button v-if="!loading && teams.length" type="button" class="text-button" @click="setTeams(allTeamsSelected ? [] : teams)">{{ allTeamsSelected ? '取消全选' : '全选' }}</button></legend>
+      <fieldset :aria-labelledby="id + '-teams'"><legend class="teams-heading"><Users :size="17" aria-hidden="true" /><span :id="id + '-teams'">{{ memberTeam?.name ?? '题库范围' }}</span>
+        <span v-if="!loading && teams.length" class="scope-actions">
+          <button type="button" class="text-button" @click="toggleAll">{{ (memberTeam ? filter.people.length === memberTeam.members.length : allTeamsSelected) ? '取消全选' : '全选' }}</button>
+          <button v-if="memberTeam || selectableTeam" type="button" class="text-button" @click="toggleMemberView">{{ memberTeam ? '选用整组' : '选择人物' }}</button>
+        </span></legend>
         <p v-if="loading" role="status">正在读取人物分组…</p>
+        <div v-else-if="memberTeam" class="team-options" :style="{ '--team-color': memberTeam.color ?? undefined }"><button v-for="person in memberOptions" :key="person.id" type="button" :aria-pressed="filter.people.includes(person.id)" @click="toggleMember(person.id)">
+          <span>{{ person.name }}</span><Check :size="17" aria-hidden="true" />
+        </button></div>
         <div v-else class="team-options"><button v-for="team in teams" :key="team.id" type="button" :aria-pressed="selectedTeams.some(item => item.id === team.id)" :style="{ '--team-color': team.color ?? undefined }" @click="selectTeam(team.id)">
           <i aria-hidden="true" /><span><strong>{{ team.name }}</strong><small>{{ team.members.length }} 人</small></span><Check :size="17" aria-hidden="true" />
         </button></div>
-        <p v-if="!loading && (emptySelection || !teams.length)">{{ teams.length ? '请选择分组，或在完整设置中选择人物' : '暂无已设色的人物分组，可在完整设置中选择人物' }}</p>
-        <p v-else-if="!loading && !selectedTeams.length">{{ peopleLabel }}</p>
+        <p v-if="!loading && memberTeam && emptySelection">请至少选择一位人物</p>
+        <p v-else-if="!loading && !memberTeam && (emptySelection || !teams.length)">{{ teams.length ? '请选择分组，或在完整设置中选择人物' : '暂无已设色的人物分组，可在完整设置中选择人物' }}</p>
+        <p v-else-if="!loading && !memberTeam && !selectedTeams.length">{{ peopleLabel }}</p>
       </fieldset>
     </div>
     </div>
@@ -132,8 +169,9 @@ h2, legend { display: flex; align-items: center; gap: 8px; margin: 0; }
 fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
 fieldset + fieldset { margin-top: 22px; }
 legend { margin-bottom: 10px; font-weight: 650; }
-.teams-heading { width: 100%; }
-.teams-heading button { margin-inline-start: auto; min-height: 24px; padding: 0 4px; }
+.teams-heading { width: 100%; flex-wrap: wrap; overflow-wrap: anywhere; }
+.scope-actions { display: flex; gap: 8px; margin-inline-start: auto; }
+.scope-actions button { min-height: 24px; padding: 0 4px; }
 .round-options, .difficulty-options, .team-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .round-counts { display: contents; }
 .round-modes { display: inline-flex; gap: inherit; white-space: nowrap; }
