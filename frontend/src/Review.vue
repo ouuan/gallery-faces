@@ -629,6 +629,7 @@ function undoFacePerson(faceId: number) {
 async function saveSource() {
   try {
     await send(`/admin/posts/${sourceEdit.value.id}`, sourceEdit.value, "PUT");
+    store.invalidatePublisherCandidates();
     sourceEdit.value = null;
     await loadCurrent();
   } catch (e) {

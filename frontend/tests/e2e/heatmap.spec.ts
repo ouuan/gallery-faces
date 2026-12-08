@@ -23,6 +23,11 @@ async function fixture(page: Page) {
 test('inherits gallery filters, includes empty years, and opens the selected local day', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const requests = await fixture(page);
+  const libraryReads: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (['/api/v1/people', '/api/v1/groups'].includes(path)) libraryReads.push(path);
+  });
   await page.goto(`/?${bounds}&publishers=x:alice`);
   await page.getByRole('link', { name: '热力图' }).click();
   await expect(page.locator('.heat-year h2')).toHaveText(['2026 年', '2025 年', '2024 年']);
@@ -58,6 +63,7 @@ test('inherits gallery filters, includes empty years, and opens the selected loc
   const checkbox = page.locator('.desktop-filters').getByRole('checkbox', { name: '包含无人脸图片' });
   await checkbox.check();
   await expect(page).toHaveURL(/include_no_faces=true/);
+  expect(libraryReads.sort()).toEqual(['/api/v1/groups', '/api/v1/people']);
   await page.reload();
   await expect(checkbox).toBeChecked();
   await page.goBack();

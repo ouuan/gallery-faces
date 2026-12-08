@@ -208,6 +208,7 @@ async function removePerson(person: Person) {
   deletingPerson.value = person.id;
   try {
     const result = await api(`/admin/people/${person.id}`, { method: "DELETE" });
+    store.invalidatePublisherCandidates();
     store.mergeGroups(result.groups);
     store.people = store.people.filter((p) => p.id !== person.id);
     message.success("人物已删除，照片已保留");

@@ -147,6 +147,7 @@ async function refresh() {
   } else if (section.value === "settings") {
     settings.value = await api("/admin/settings");
   } else if (!['announcements', 'accounts'].includes(section.value)) {
+    if (section.value === 'people') store.invalidateLibrary();
     await store.load();
   }
 }

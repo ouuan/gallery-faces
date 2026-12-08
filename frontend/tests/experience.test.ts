@@ -20,7 +20,8 @@ describe("gallery experience", () => {
     expect(dateLabel(date)).toBe(expected);
     expect(dateLabel(null)).toBe("缺少日期");
   });
-  it("shares concurrent loads and caches site configuration until forced", async () => {
+  it("shares concurrent reads and reuses empty public lists until expiry", async () => {
+    vi.useFakeTimers();
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {} }));
     const fetch = vi.fn(async (url: string) => ({
       ok: true, json: async () => url.endsWith("/site") ? { timezone: "UTC" } : [],
@@ -34,8 +35,35 @@ describe("gallery experience", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
     await Promise.all([store.loadPublisherCandidates(), store.loadPublisherCandidates()]);
     expect(fetch).toHaveBeenCalledTimes(4);
+    await Promise.all([store.load(), store.loadPublisherCandidates()]);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    vi.advanceTimersByTime(5 * 60_000);
+    await Promise.all([store.load(), store.loadPublisherCandidates(), store.loadSite()]);
+    expect(fetch).toHaveBeenCalledTimes(7);
     await store.loadSite(true);
-    expect(fetch).toHaveBeenCalledTimes(5);
+    expect(fetch).toHaveBeenCalledTimes(8);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  it("retries failed reads and ignores a response invalidated by a group edit", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {} }));
+    const stale = Promise.withResolvers<Response>();
+    const fetch = vi.fn(async (url: string) => Response.json(url.endsWith('/groups') ? [{ id: 1, name: '更新' }] : []))
+      .mockRejectedValueOnce(new Error('offline'));
+    vi.stubGlobal("fetch", fetch);
+    setActivePinia(createPinia());
+    const store = useLibrary();
+    await expect(store.load()).rejects.toThrow('offline');
+    fetch.mockReturnValueOnce(stale.promise);
+    const previous = store.load();
+    store.mergeGroups([{ id: 1, name: '更新' }]);
+    await store.load();
+    stale.resolve(Response.json([{ id: 99, name: '旧数据' }]));
+    await previous;
+    await store.load();
+    expect(store.people).toEqual([]);
+    expect(store.groups).toEqual([{ id: 1, name: '更新' }]);
+    expect(fetch).toHaveBeenCalledTimes(6);
     vi.unstubAllGlobals();
   });
 });

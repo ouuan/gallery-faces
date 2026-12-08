@@ -12,6 +12,26 @@ export type PublisherCandidate = {
   username: string;
   label: string;
 };
+function cachedList<T>(read: () => Promise<T>, apply: (result: T) => void) {
+  let freshUntil = 0;
+  let pending: Promise<void> | undefined;
+  function invalidate() {
+    freshUntil = 0;
+    pending = undefined;
+  }
+  async function load() {
+    if (pending) return pending;
+    if (Date.now() < freshUntil) return;
+    const request = read().then(result => {
+      if (pending !== request) return;
+      apply(result);
+      freshUntil = Date.now() + 5 * 60_000;
+    });
+    pending = request;
+    try { await request; } finally { if (pending === request) pending = undefined; }
+  }
+  return { load, invalidate };
+}
 export const useLibrary = defineStore("library", () => {
   const people = ref<Person[]>([]),
     groups = ref<{ id: number; name: string; name_ja?: string | null; color?: string | null }[]>([]),
@@ -29,12 +49,20 @@ export const useLibrary = defineStore("library", () => {
   );
   let siteLoaded = false;
   let siteRequest: Promise<void> | null = null;
-  let libraryRequest: Promise<void> | null = null;
-  let candidatesRequest: Promise<void> | null = null;
   type Group = (typeof groups.value)[number];
-  let libraryVersion = 0;
+  const library = cachedList(
+    () => Promise.all([api<Person[]>("/people"), api<Group[]>("/groups")]),
+    ([persons, collections]) => {
+      people.value = persons.map(p => ({ ...p, name: ja ? p.name_ja || p.name : p.name }));
+      groups.value = collections.map(g => ({ ...g, name: ja ? g.name_ja || g.name : g.name }));
+    },
+  );
+  const candidates = cachedList(
+    () => api<PublisherCandidate[]>("/publisher-candidates"),
+    result => { publisherCandidates.value = result; },
+  );
   function mergeGroups(changed: Group[] = []) {
-    libraryVersion++;
+    library.invalidate();
     for (const group of changed) {
       const index = groups.value.findIndex(item => item.id === group.id);
       if (index < 0) groups.value.push(group);
@@ -45,15 +73,11 @@ export const useLibrary = defineStore("library", () => {
   function applyPerson(result: { person?: Person; groups?: Group[] }) {
     mergeGroups(result.groups);
     if (!result.person) return;
+    candidates.invalidate();
     const person = result.person;
     const index = people.value.findIndex(item => item.id === person.id);
     if (index < 0) people.value.push(person);
     else people.value[index] = person;
-  }
-  function loadPublisherCandidates() {
-    return candidatesRequest ??= api<PublisherCandidate[]>("/publisher-candidates")
-      .then(result => { publisherCandidates.value = result; })
-      .finally(() => { candidatesRequest = null; });
   }
   async function loadSite(force = false): Promise<void> {
     if (force && siteRequest) await siteRequest;
@@ -65,20 +89,6 @@ export const useLibrary = defineStore("library", () => {
       siteLoaded = true;
     })();
     try { await siteRequest; } finally { siteRequest = null; }
-  }
-  async function load(): Promise<void> {
-    if (libraryRequest) return libraryRequest;
-    libraryRequest = (async () => {
-      const version = libraryVersion;
-      const [persons, collections] = await Promise.all([
-        api("/people"),
-        api("/groups"),
-      ]);
-      if (version !== libraryVersion) return;
-      people.value = persons.map((p: Person) => ({ ...p, name: ja ? p.name_ja || p.name : p.name }));
-      groups.value = collections.map((g: { name: string; name_ja?: string | null }) => ({ ...g, name: ja ? g.name_ja || g.name : g.name }));
-    })();
-    try { await libraryRequest; } finally { libraryRequest = null; }
   }
   function setTheme(value: string) {
     theme.value = value;
@@ -94,9 +104,11 @@ export const useLibrary = defineStore("library", () => {
     siteTitle,
     theme,
     dark,
-    load,
+    load: library.load,
+    invalidateLibrary: library.invalidate,
     loadSite,
-    loadPublisherCandidates,
+    loadPublisherCandidates: candidates.load,
+    invalidatePublisherCandidates: candidates.invalidate,
     setTheme,
     publisherName,
     applyPerson, mergeGroups,

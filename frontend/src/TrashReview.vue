@@ -52,7 +52,10 @@ async function load(quiet = false) {
     selected.value = selected.value.filter(id => images.value.some(image => image.id === id));
     const index = images.value.findIndex(image => image.id === activeId);
     current.value = index >= 0 ? index : Math.min(current.value, Math.max(0, images.value.length - 1));
-    if (hadRestoring) await store.load();
+    if (hadRestoring) {
+      store.invalidateLibrary();
+      await store.load();
+    }
   } catch (e) {
     if (!signal.aborted) error.value = (e as Error).message;
   } finally {

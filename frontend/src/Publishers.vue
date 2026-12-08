@@ -7,6 +7,7 @@ import { scopeLabels } from './feed-scope';
 import { accountUrl } from './publisher-selection';
 import type { components } from './schema';
 import { useLatestRequest } from './use-latest-request';
+import { useLibrary } from './store';
 import ListPagination from './ListPagination.vue';
 import PublisherActions from './PublisherActions.vue';
 import ListSelectionBar from './ListSelectionBar.vue';
@@ -29,6 +30,7 @@ const moved = ref(false);
 const reads = useLatestRequest();
 const previewReads = useLatestRequest();
 const message = useMessage();
+const library = useLibrary();
 const selected = ref<string[]>([]);
 const selectedItems = computed(() => listing.value?.items.filter(item => selected.value.includes(item.username)) ?? []);
 const dialog = ref<{ mode: 'rule' | 'purge'; items: Publisher[] } | null>(null);
@@ -110,6 +112,8 @@ async function submit() {
   try {
     if (mode === 'purge') {
       await send(actionPath(items, 'purge'), { ...targets(items), blocked: keepRules.value ? null : blocked.value, scope_token: preview.value!.scope_token });
+      library.invalidatePublisherCandidates();
+      library.invalidateLibrary();
       moved.value = keepRules.value ? items.some(item => item.blocked.length) : !!blocked.value.length;
       message.success(moved.value ? '帖子已删除，屏蔽规则已保留' : '帖子已彻底删除');
     } else {
