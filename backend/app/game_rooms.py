@@ -1,6 +1,7 @@
 import asyncio
 import random
 import secrets
+import sqlite3
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -329,6 +330,7 @@ class Room:
         self.kicked_tokens = set()
         self.host = self.serial = self.version = self.stage = 0
         self.saved_version, self.saved_seen = -1, {}
+        self.retry_checkpoint_at = 0
         self.phase = 'lobby'
         self.lock, self.event = asyncio.Lock(), asyncio.Event()
         self.reset_match()
@@ -1015,12 +1017,14 @@ class MatchState(BaseModel):
     closest: list[int] = Field(default_factory=list)
 
 
-def persist(room):
+def persist(room, *, heartbeat=False):
+    if not heartbeat:
+        room.saved_version = -1
     pinned = {seat.result_match_id for seat in room.reviewers.values()}
     for expired in room.result_rooms.keys() - pinned:
         del room.result_rooms[expired]
     state = MatchState.model_validate(room, from_attributes=True).model_dump_json()
-    with db.connect() as conn:
+    with db.connect(wait=not heartbeat) as conn:
         conn.execute('INSERT INTO game_matches VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
                      'phase=excluded.phase,touched=excluded.touched,state=excluded.state',
                      (room.match_id, room.code, room.game, room.solo, room.phase, room.touched, state))
@@ -1028,13 +1032,21 @@ def persist(room):
 
 
 def mark_checkpoint(room):
+    room.retry_checkpoint_at = 0
     room.saved_version = room.version
     room.saved_seen = {key: player.seen for key, player in room.members.items()}
 
 
 def checkpoint_poll(room, player):
-    if room.version != room.saved_version or player.seen - room.saved_seen.get(player.id, 0) >= PRESENCE_CHECKPOINT_SECONDS:
+    if room.version != room.saved_version:
         persist(room)
+    elif player.seen - room.saved_seen.get(player.id, 0) >= PRESENCE_CHECKPOINT_SECONDS and clock() >= room.retry_checkpoint_at:
+        try:
+            persist(room, heartbeat=True)
+        except sqlite3.OperationalError as error:
+            if getattr(error, 'sqlite_errorcode', 0) & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            room.retry_checkpoint_at = clock() + 2
 
 
 def restore(code, room_type, draw, validate, match_id=None):
@@ -1153,7 +1165,7 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
         return RoomPreview(phase=room.phase, members=len(room.members), settings=room.settings, filters=room.filters)
 
     @routes.get('/{code}', response_model=LiveRoomView)
-    async def read_room(code: str, x_room_token: Annotated[str, Header()], after: int | None = Query(None, ge=0)):
+    async def read_room(code: str, request: Request, x_room_token: Annotated[str, Header()], after: int | None = Query(None, ge=0)):
         global polls
         room = room_for(code)
         async with room.lock:
@@ -1163,6 +1175,8 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
             if after != room.version:
                 return room.live_view(player)
             if polls >= 32:
+                if request.headers.get('x-room-poll-fallback') == 'snapshot':
+                    return room.live_view(player)
                 raise HTTPException(503, '同步繁忙，请稍后重试', headers={'Retry-After': '2'})
             event = room.event
             delay = 10

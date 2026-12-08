@@ -3,10 +3,24 @@ import { ApiError } from '../src/api';
 import { startRoomSync } from '../src/room-sync';
 
 function pending(_snapshot: boolean, signal: AbortSignal) {
-  return new Promise<boolean>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  return new Promise<boolean | 'unchanged'>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
 }
 
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+it('paces immediate unchanged snapshots but follows new versions without delay', async () => {
+  vi.useFakeTimers();
+  const read = vi.fn(pending).mockResolvedValueOnce(true).mockResolvedValueOnce('unchanged').mockResolvedValueOnce(true);
+  const report = vi.fn();
+  const stop = startRoomSync(read, report);
+  try {
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(read.mock.calls.map(([snapshot]) => snapshot)).toEqual([true, false]);
+    await vi.advanceTimersByTimeAsync(501);
+    expect(read.mock.calls.map(([snapshot]) => snapshot)).toEqual([true, false, false, false]);
+    expect(report.mock.calls.every(([status]) => status === '')).toBe(true);
+  } finally { stop(); }
+});
 
 it('waits for Retry-After, fetches a snapshot, then resumes long polling', async () => {
   vi.useFakeTimers();

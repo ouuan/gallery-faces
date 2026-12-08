@@ -84,13 +84,14 @@ export function useGameRoom(history = false, solo = false) {
     cleanup(startRoomSync(async (snapshot, signal) => {
       readCredential();
       if (token.value !== credential || code.value !== current) return false;
-      const after = !snapshot && room.value ? `?after=${room.value.version}` : '';
+      const version = snapshot ? undefined : room.value?.version;
+      const after = version === undefined ? '' : `?after=${version}`;
       try {
-        const view = await api<LiveRoomView>(`${base}/${current}${after}`, { signal, headers: { 'X-Room-Token': credential } });
+        const view = await api<LiveRoomView>(`${base}/${current}${after}`, { signal, headers: { 'X-Room-Token': credential, 'X-Room-Poll-Fallback': 'snapshot' } });
         signal.throwIfAborted();
         if (!refresh(current, credential)) return false;
         error.value = ''; apply(view);
-        return true;
+        return view.version === version ? 'unchanged' : true;
       } catch (cause) {
         if (signal.aborted || !lostMembership(cause)) throw cause;
         invalidate(current, credential, cause.message);

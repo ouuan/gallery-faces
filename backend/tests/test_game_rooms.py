@@ -576,8 +576,8 @@ def test_room_polls_checkpoint_each_active_player(match, monkeypatch):
     writes = []
     persist = game_rooms.persist
 
-    def record(room):
-        persist(room)
+    def record(room, **options):
+        persist(room, **options)
         writes.append(room.version)
 
     monkeypatch.setattr(game_rooms, 'persist', record)
@@ -597,6 +597,19 @@ def test_room_polls_checkpoint_each_active_player(match, monkeypatch):
     assert recovered['players'][1]['online'] and writes[-1] == recovered['version'] > updated['version']
 
 
+def test_unchanged_room_stays_available_while_database_writer_is_busy(match):
+    _, state, _, now = match
+    view = state()
+    room = game_rooms.rooms[view['code']]
+    saved = room.saved_seen.copy()
+    now[0] += game_rooms.PRESENCE_CHECKPOINT_SECONDS
+    with db.connect() as writer:
+        writer.execute('BEGIN IMMEDIATE')
+        assert state() == view and room.saved_seen == saved
+    now[0] += 2
+    assert state() == view and room.saved_seen[view['me']] == now[0]
+
+
 def test_full_poll_capacity_still_allows_snapshot(client, match, monkeypatch):
     _, state, _, _ = match
     view = state()
@@ -605,6 +618,9 @@ def test_full_poll_capacity_still_allows_snapshot(client, match, monkeypatch):
     monkeypatch.setattr(game_rooms, 'polls', 32)
     busy = client.get(path, params={'after': view['version']}, headers=headers)
     assert busy.status_code == 503 and int(busy.headers['Retry-After']) > 0
+    fallback = client.get(path, params={'after': view['version']}, headers=headers | {'X-Room-Poll-Fallback': 'snapshot'})
+    assert fallback.status_code == 200 and fallback.json() == view
+    assert game_rooms.polls == 32
     assert client.get(path, headers=headers).json()['me'] == view['me']
 
 
