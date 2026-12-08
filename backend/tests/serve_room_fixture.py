@@ -20,6 +20,8 @@ def serve(port=0):
         db.init()
         with db.connect(True) as conn:
             identifier = seed(conn)
+            conn.executemany('INSERT INTO groups(id,name,color) VALUES(?,?,?)', [(1, '一组', '#245ec7'), (2, '二组', '#8b4c18'), (3, '其他', None)])
+            conn.executemany('INSERT INTO person_groups(person_id,group_id) VALUES(?,?)', [(1, 1), (2, 1), (2, 2), (3, 2), (4, 3)])
             images = [identifier]
             if os.environ.get('FIXTURE_DATE_RANGE') == '1':
                 images.append(game_photo(conn, date='2026-01-10T12:00:00Z'))

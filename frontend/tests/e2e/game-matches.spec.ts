@@ -41,16 +41,16 @@ test('admin refreshes the current filtered snapshot manually', async ({ guests }
   await expect(page.locator('.match-filters')).toContainText('进行中');
 });
 
-test('admin sees the unfilled nickname and accuracy of a solo grid player', async ({ guests }) => {
+test('admin sees the default nickname and accuracy of a solo grid player', async ({ guests }) => {
   const player = guests[0]!, admin = guests[1]!;
   await player.goto('/face-game?people=1,2&t=90');
-  await player.getByRole('button', { name: '开始游戏' }).click();
+  await player.getByRole('button', { name: '开始挑战' }).click();
   await expect(player.getByRole('button', { name: '结束本局' })).toBeVisible();
   await admin.goto('/admin/game-matches');
   await admin.getByPlaceholder('输入管理员密码').fill('test-password');
   await admin.getByRole('button', { name: '登录工作台' }).click();
-  await admin.getByRole('link', { name: '认脸游戏 · 单人' }).click();
-  await expect(admin.getByText('未填写昵称', { exact: true })).toBeVisible();
+  await admin.getByRole('link', { name: '认脸挑战 · 单人' }).click();
+  await expect(admin.getByText('匿名玩家', { exact: true })).toBeVisible();
   await expect(admin.getByText('答对时平均 —', { exact: true })).toBeVisible();
   await expect(admin.getByText('正确率 —', { exact: true })).toBeVisible();
   await player.getByRole('button', { name: '人1', exact: true }).click();
@@ -93,7 +93,7 @@ test('admin can inspect both matches from one room without uploading', async ({ 
   expect(result.unauthorized).toBe(401);
   const query = '?game=face-game&mode=multi';
   await page.goto('/admin/game-matches' + query);
-  const rooms = page.getByRole('link', { name: `认脸游戏 · ${result.code}` });
+  const rooms = page.getByRole('link', { name: `认脸挑战 · ${result.code}` });
   await expect(rooms).toHaveCount(2);
   await rooms.last().click();
   await expect(page).toHaveURL(`/admin/game-matches/${result.firstMatch}${query}`);
@@ -116,7 +116,7 @@ test('admin can inspect both matches from one room without uploading', async ({ 
 test('late answer messages leave the question in place on mobile and desktop', async ({ guests }) => {
   for (const page of guests.slice(0, 2)) {
     await page.goto('/face-game?t=90&grid=off');
-    await page.getByRole('button', { name: '开始游戏' }).click();
+    await page.getByRole('button', { name: '开始挑战' }).click();
     const choose = page.getByRole('button', { name: '都不是', exact: true });
     await expect(choose).toBeEnabled();
     await page.route('**/actions', async route => {

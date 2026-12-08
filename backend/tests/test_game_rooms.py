@@ -420,20 +420,22 @@ def test_same_name_players_keep_the_best_score_in_either_order(client, match, or
     lobby = act('rename', 1, nickname=' 小明 ', target_id=1)
     assert [(player['id'], player['name']) for player in lobby['players']] == [(1, '小明'), (2, '小明')]
     act('start')
-    assert act('rename', 1, stage=lobby['stage'], nickname='新名字', status=409)['detail'] == '游戏已开始，昵称未修改'
+    renamed = act('rename', 1, stage=lobby['stage'], nickname='新名字')
+    assert [member['name'] for member in renamed['players']] == ['小明', '新名字']
     for index in range(8):
         act('answer', choice=1 if index < 6 else 2)
         reveal = act('answer', 1, choice=1)
         if index >= 6:
-            assert {(item['player_id'], item['nickname']) for item in reveal['tallies']} == {(1, '小明'), (2, '小明')}
+            assert {(item['player_id'], item['nickname']) for item in reveal['tallies']} == {(1, '小明'), (2, '新名字')}
         act('ready'); act('ready', 1)
     result = state()
-    assert [(player['name'], player['public_correct']) for player in result['players']] == [('小明', 6), ('小明', 8)]
+    assert [(player['name'], player['public_correct']) for player in result['players']] == [('小明', 6), ('新名字', 8)]
     path = f"/api/v1/face-game/matches/{result['match_id']}/score"
     for index in order:
         player = game_rooms.rooms[result['code']].players[index + 1]
-        response = client.post(path, headers={'X-Room-Token': player.token}, json={})
+        response = client.post(path, headers={'X-Room-Token': player.token}, json={'nickname': '小明'} if index else {})
         assert response.status_code == 200 and response.json()['nickname'] == '小明'
+        assert client.post(path, headers={'X-Room-Token': player.token}, json={'nickname': '其他名字'}).status_code == 409
     board = client.post('/api/v1/face-game/boards/current', json={'settings': result['settings'], 'filters': result['filters']}).json()
     assert [(row['nickname'], row['correct']) for row in board['records']] == [('小明', 8)]
     with db.connect() as conn:

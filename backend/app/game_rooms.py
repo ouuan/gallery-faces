@@ -643,7 +643,10 @@ class Room:
     async def act(self, player, body, save):
         action, key = body.action, player.id
         if action == 'rename':
-            check(self.phase == 'lobby', '游戏已开始，昵称未修改')
+            check(body.nickname is not None, '请填写昵称', 422)
+            player.name = body.nickname
+            self.changed()
+            return
         returning_to_lobby = action == 'restart' and self.phase == 'lobby' and body.match_id == player.result_match_id
         if body.match_id != self.match_id and not returning_to_lobby:
             if action in ('image_loaded', 'ready', 'start_ready', 'force_start'):
@@ -668,10 +671,7 @@ class Room:
         if action in ('image_loaded', 'answer', 'give_up', 'ready', 'draft', 'cancel', 'submit', 'vote'):
             check(not player.finishing, '你已结束本局，正在观战', 403)
             check(key in self.playing and not player.withdrawn, '已淘汰，只能观战' if self.settings.single_life else '从下一题起参赛', 403)
-        if action == 'rename':
-            check(body.nickname is not None, '请填写昵称', 422)
-            player.name = body.nickname
-        elif action == 'kick':
+        if action == 'kick':
             check(self.phase == 'lobby', '仅可在开局前移出玩家')
             check(body.target_id != key and body.target_id in self.members, '请选择其他房间成员', 422)
             seats = self.reviewers if body.target_id in self.reviewers else self.players

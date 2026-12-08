@@ -3,12 +3,12 @@ import { onMounted, ref } from 'vue';
 import { NButton, NStatistic } from 'naive-ui';
 import { RotateCcw } from '@lucide/vue';
 import type { RouteLocationRaw } from 'vue-router';
-import GameFilterSummary from './GameFilterSummary.vue';
-import GameResultFooter from './GameResultFooter.vue';
+import GameResultCard from './GameResultCard.vue';
 import type { Filter } from './filters';
 
 defineProps<{
   setupRoute: RouteLocationRaw;
+  gameName: string;
   rules: string;
   filter: Filter; count: number; label: string; value: string; unit?: string; detail: string;
   breakdown?: { label: string; count: number; tone: 'success' | 'error' | 'muted' }[];
@@ -18,8 +18,12 @@ onMounted(() => heading.value?.focus());
 </script>
 
 <template>
-  <section class="solo-result" aria-labelledby="solo-result-title">
-    <div class="result-heading"><h2 id="solo-result-title" ref="heading" tabindex="-1">本局结果</h2><span>已答 {{ count }} 题</span></div>
+  <GameResultCard :game-name="gameName" :rules="rules" :filter="filter" :setup-route="setupRoute" labelled-by="solo-result-title"
+    :lines="[gameName, `已答 ${count} 题 · ${label} ${value}${unit ?? ''}`, detail]">
+    <header class="result-heading">
+      <h1 ref="heading" tabindex="-1"><small>{{ gameName }}</small><span id="solo-result-title">本局结果</span></h1>
+      <span class="answered">已答 {{ count }} 题</span>
+    </header>
     <div class="report">
       <div class="measure">
         <n-statistic :label="label" :value="value" tabular-nums :theme-overrides="{ valueFontSize: '3.5rem', valueFontWeight: '650' }">
@@ -34,19 +38,19 @@ onMounted(() => heading.value?.focus());
         <p v-else>本局尚未提交答案</p>
       </section>
     </div>
-    <GameResultFooter :summary="rules" :share-to="setupRoute">
-      <GameFilterSummary :filter="filter" />
-      <n-button class="replay" type="primary" @click="$router.push(setupRoute)"><template #icon><RotateCcw :size="17" aria-hidden="true" /></template>再来一局</n-button>
-    </GameResultFooter>
-  </section>
+    <template #actions>
+    <n-button class="replay" type="primary" @click="$router.push(setupRoute)"><template #icon><RotateCcw :size="17" aria-hidden="true" /></template>再来一局</n-button>
+    </template>
+  </GameResultCard>
 </template>
 
 <style scoped>
-.solo-result { margin: 24px 0 32px; font-variant-numeric: tabular-nums; }
-.result-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-h2, h3, p, dl, dd { margin: 0; }
-.result-heading span, p, .unit { color: var(--muted); }
-.report { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: center; gap: 40px; padding-block: 32px; border-bottom: 1px solid var(--line); }
+.result-heading { display: flex; justify-content: space-between; align-items: end; gap: 12px; }
+h1, h3, p, dl, dd { margin: 0; }
+h1 { line-height: 1.25; font-size: clamp(1.5rem, 3vw, 2rem); }
+h1 small { display: block; margin-bottom: 6px; font-size: .875rem; color: var(--accent); }
+.answered, p, .unit { color: var(--muted); }
+.report { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: center; gap: 40px; padding-block: 28px; border-bottom: 1px solid var(--line); }
 .measure { min-width: 0; }
 .measure :deep(.n-statistic-value) { line-height: 1.18; overflow-wrap: anywhere; }
 .unit { font-size: 20px; font-weight: 500; }
@@ -59,9 +63,9 @@ dd > span:last-child { min-width: 4ch; }
 .track { background: var(--line); height: 8px; border-radius: 2px; overflow: hidden; }
 .track i { display: block; height: 100%; }
 .success { background: var(--success); } .error { background: var(--error); } .muted { background: var(--muted); }
-.replay { justify-self: start; min-width: 9rem; min-height: 44px; }
+.replay { min-width: 9rem; margin-inline-start: auto; }
 @media (max-width: 600px) {
   .report { grid-template-columns: minmax(0, 1fr); gap: 24px; padding-block: 24px; }
-  .replay { justify-self: stretch; min-width: 0; }
+  .replay { grid-column: 1 / -1; width: 100%; }
 }
 </style>

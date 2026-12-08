@@ -10,7 +10,7 @@ import { useLibrary } from './store';
 const filter = defineModel<Filter>({ required: true });
 const props = defineProps<{ face?: boolean }>();
 const library = useLibrary(), message = useMessage();
-const expanded = ref(matchMedia('(min-width: 760px)').matches || !!rangeError(filter.value.start, filter.value.end));
+const expanded = ref(true);
 const summary = computed(() => {
   const { people, publishers, start, end, include_no_faces } = filter.value;
   return rangeError(start, end) || [people.length && `${people.length} 位人物`, publishers.length && `${publishers.length} 个发布者`,
@@ -32,7 +32,8 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
 </template>
 
 <style scoped>
-.game-filters { min-width: 0; container-type: inline-size; border-block: 1px solid var(--line); }
+.game-filters { min-width: 0; container-type: inline-size; }
+@media (max-width: 700px) { .game-filters { border-block-start: 1px solid var(--line); } }
 .filter-toggle { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; padding: 4px 0; border: 0; background: none; color: var(--text); text-align: start; }
 .filter-toggle strong { flex: none; font-size: 16px; }
 .filter-toggle span { margin-inline-start: auto; color: var(--muted); text-align: end; }

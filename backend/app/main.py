@@ -2683,7 +2683,7 @@ class ManifestResponse(JSONResponse):
 
 PWA_PAGES = {
     "daily": "每日一图", "random": "随机图片", "heatmap": "热力图", "relationships": "人物关系图",
-    "face-game": "认脸游戏", "history-quiz": "史官测验",
+    "face-game": "认脸挑战", "history-quiz": "史官测验",
 }
 
 

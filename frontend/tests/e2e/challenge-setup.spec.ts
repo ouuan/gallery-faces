@@ -1,0 +1,136 @@
+import { expect } from '@playwright/test';
+import { setNickname, test } from '../room-fixture';
+
+test('endless and single-life round options wrap together', async ({ guests }) => {
+  const page = guests[0]!;
+  await page.goto('/face-game');
+  const options = page.getByRole('group', { name: '局数', exact: true });
+  const first = options.getByText('15 题', { exact: true });
+  const endless = options.getByText('无尽', { exact: true });
+  const life = options.getByText('一命', { exact: true });
+  await expect(life).toBeVisible();
+  const row = options.locator('.round-options');
+  await row.evaluate(element => { element.style.width = 'max-content'; });
+  const firstBox = (await first.boundingBox())!;
+  const endlessBox = (await endless.boundingBox())!;
+  expect((await life.boundingBox())!.y).toBe(firstBox.y);
+  await row.evaluate((element, width) => { element.style.width = `${width}px`; }, Math.ceil(endlessBox.x + endlessBox.width - firstBox.x));
+  const wrapped = (await endless.boundingBox())!;
+  expect(wrapped.y).toBeGreaterThan(firstBox.y);
+  expect((await life.boundingBox())!.y).toBe(wrapped.y);
+});
+
+test('quick setup shares rules with the full editor and unions overlapping colored groups', async ({ guests }) => {
+  const page = guests[0]!;
+  await page.goto('/face-game');
+  const begin = page.getByRole('button', { name: '开始挑战' });
+  const first = page.getByRole('button', { name: '一组 2 人' });
+  const second = page.getByRole('button', { name: '二组 2 人' });
+  await expect(page.getByRole('radio', { name: /困难/ })).toBeChecked();
+  await expect(page.getByRole('radio', { name: '25 题' })).toBeChecked();
+  await expect(page.getByRole('button', { name: /其他/ })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: '返回图库' })).toHaveCount(0);
+  await expect(page.locator('.setup-title')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(page.locator('.setup-title')).toHaveCSS('background-image', 'none');
+  await expect(page).toHaveURL(/people=1-3/);
+  await first.click(); await expect(page).toHaveURL(/people=2-3/);
+  await second.click(); await expect(begin).toBeDisabled();
+  await page.reload(); await expect(begin).toBeDisabled();
+  await first.click(); await expect(begin).toBeEnabled();
+  await page.getByRole('tab', { name: '完整设置' }).click();
+  const count = page.getByLabel('题数', { exact: true });
+  await count.fill('30'); await count.press('Tab');
+  const seconds = page.getByLabel('每题答题时间', { exact: true });
+  await seconds.fill('20'); await seconds.press('Tab');
+  await page.getByRole('tab', { name: '快捷设置' }).click();
+  await expect(page.getByText('自定义 · 30 题')).toBeVisible();
+  await page.getByText('15 题', { exact: true }).click();
+  await expect(page.getByLabel('开局摘要')).toHaveText('困难 · 15 题 · 1 个分组 · 每题 20 秒');
+  await expect(page).toHaveURL(/people=1-2&n=15&t=20/);
+  await page.reload();
+  await expect(page.getByRole('tab', { name: '完整设置' })).toHaveAttribute('aria-selected', 'true');
+  await expect(seconds).toHaveValue('20');
+});
+
+test('opening shared rules chooses the editor that can express the settings', async ({ guests }) => {
+  const page = guests[0]!;
+  for (const [path, view] of [
+    ['/face-game?people=1-3&n=50', '快捷设置'],
+    ['/face-game?people=1-3&n=30', '完整设置'],
+    ['/history-quiz?people=1', '完整设置'],
+    ['/history-quiz?n=25', '完整设置'],
+    ['/history-quiz?people=1-2&crop=1', '快捷设置'],
+    ['/history-quiz/rooms?people=1-2&next=0', '完整设置'],
+  ] as const) {
+    await page.goto(path);
+    await expect(page.getByRole('tab', { name: view })).toHaveAttribute('aria-selected', 'true');
+    if (view === '快捷设置') await expect(page.getByRole('button', { name: '一组 2 人' })).toHaveAttribute('aria-pressed', 'true');
+  }
+});
+
+test('an empty colored roster requires an explicit choice to play without a person filter', async ({ guests }) => {
+  const page = guests[0]!;
+  await page.route('**/api/v1/groups', route => route.fulfill({ json: [] }));
+  await page.goto('/face-game/rooms');
+  await setNickname(page, '甲');
+  await expect(page.getByText(/暂无已设色的人物分组/)).toBeVisible();
+  const create = page.getByRole('button', { name: '创建并进入' });
+  await expect(create).toBeDisabled();
+  await page.getByRole('tab', { name: '完整设置' }).click();
+  await page.getByRole('button', { name: '使用全部人物' }).click();
+  await expect(create).toBeEnabled();
+});
+
+test('keyboard answers work on narrow screens and share native preview and dialog guards', async ({ guests }) => {
+  const page = guests[0]!;
+  await page.goto('/face-game?grid=off&crop=0&n=3&people=1-2');
+  await page.getByRole('button', { name: '开始挑战' }).click();
+  const none = page.getByRole('button', { name: '都不是', exact: true });
+  await expect(none).toBeEnabled();
+  await none.dispatchEvent('pointerdown', { pointerType: 'touch' });
+  const index = page.getByRole('button', { name: '人1', exact: true }).locator('.option-index');
+  await expect(index).toBeVisible();
+  await expect(index).toHaveText('1');
+  const optionCount = await page.locator('.game-options button').count();
+  await expect(none.locator('.option-index')).toHaveText(String(optionCount));
+  await expect(none).toHaveCSS('font-weight', '600');
+  await expect(page.locator('.round-bar')).toHaveCSS('border-bottom-width', '0px');
+  const zoom = page.getByRole('button', { name: '按住放大人脸' });
+  await zoom.focus(); await page.keyboard.press('Space'); await expect(none).toBeEnabled();
+  await page.getByRole('button', { name: '结束本局' }).click();
+  await page.keyboard.press('1'); await page.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('heading', { level: 1 }).focus();
+  await page.keyboard.press('Space'); await expect(none).toHaveClass(/wrong/);
+  await expect(none).toHaveCSS('font-weight', '600');
+  await expect(index).toBeVisible();
+  await expect(page.getByRole('button', { name: '下一题' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  const first = page.getByRole('button', { name: '人1', exact: true });
+  await expect(first).toBeEnabled(); await page.keyboard.press('1'); await expect(first).toHaveClass(/right/);
+  await expect(page.getByRole('button', { name: '下一题' })).toBeFocused();
+  await page.keyboard.press('Enter'); await expect(none).toBeEnabled();
+  await page.keyboard.press(String(await page.locator('.game-options button').count()));
+  await expect(none).toHaveClass(/wrong/);
+});
+
+test.describe('date keyboard controls', () => {
+  test.use({ dateRange: true });
+  test('steps within bounds, respects the focused slider and submits once', async ({ guests }) => {
+    const page = guests[0]!;
+    await page.goto('/history-quiz');
+    await expect(page.getByRole('radio', { name: /简单/ })).toBeChecked();
+    await page.getByRole('button', { name: '开始挑战' }).click();
+    await expect(page.getByRole('button', { name: '提交日期' })).toBeEnabled();
+    await expect(page.getByText('← → 调整日期 · Enter 提交')).toBeVisible();
+    const slider = page.getByRole('slider');
+    const initial = Number(await slider.inputValue());
+    await page.keyboard.press('ArrowRight'); await expect(slider).toHaveValue(String(initial + 1));
+    await slider.press('ArrowLeft'); await expect(slider).toHaveValue(String(initial));
+    await page.getByRole('heading', { level: 1 }).focus();
+    for (let step = 0; step < 10; step++) await page.keyboard.press('ArrowLeft');
+    await expect(slider).toHaveValue((await slider.getAttribute('min'))!);
+    await page.keyboard.press('Enter'); await expect(page.getByRole('button', { name: '下一题' })).toBeFocused();
+    await page.keyboard.press('Enter'); await expect(page.getByRole('heading', { name: /第 2\/25 题/ })).toBeVisible();
+  });
+});

@@ -2,6 +2,13 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { expect, test as base, type BrowserContext, type Page } from '@playwright/test';
 
+export async function setNickname(page: Page, name: string) {
+  await page.getByRole('button', { name: /^修改昵称/ }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('textbox', { name: '昵称' }).fill(name);
+  await dialog.getByRole('button', { name: '保存' }).click();
+}
+
 export async function roomAction(page: Page, action: string, message: string, decision: '确认' | '取消' = '确认') {
   await page.getByRole('button', { name: action, exact: true }).click();
   await page.getByRole('dialog').filter({ hasText: message }).getByRole('button', { name: decision, exact: true }).click();

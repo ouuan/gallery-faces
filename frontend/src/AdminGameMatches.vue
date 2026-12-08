@@ -17,7 +17,7 @@ import type { components } from './schema';
 
 type Schema = components['schemas'];
 const phases = { lobby: '等待开局', preparing: '开局准备中', loading: '加载中', answer: '答题中', reveal: '答案揭晓', draft: '填写反馈', vote: '投票中', waiting: '等待出题', finished: '已结束' };
-const games = { 'face-game': '认脸游戏', 'history-quiz': '史官测验' };
+const games = { 'face-game': '认脸挑战', 'history-quiz': '史官测验' };
 const modes = { solo: '单人', multi: '多人' };
 const statuses = { lobby: phases.lobby, active: '进行中', finished: phases.finished };
 const options = (map: Record<string, string>) => Object.entries(map).map(([value, label]) => ({ value, label }));

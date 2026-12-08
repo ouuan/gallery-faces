@@ -2,6 +2,13 @@ import type { Settings } from './use-game-room';
 import { filterOnlyQuery, type Filter } from './filters';
 import { defaultGrid } from './face-grid';
 
+export const boardLabels = { current: '本局规则榜', filters: '同题库榜单', all: '全部榜单' };
+
+export function boardUnavailable(settings: Settings, multiplayer: boolean) {
+  if (!settings.single_life && !settings.round_limit) return '无尽模式不设榜单';
+  return multiplayer && settings.grid ? '多人逐格模式不参与公开排名' : '';
+}
+
 export function ruleSummary(settings: Settings, history: boolean) {
   const mode = settings.single_life ? '一命' : settings.round_limit ? `固定 ${settings.round_limit} 题` : '无尽';
   const grid = !history && settings.grid;

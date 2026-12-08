@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { test } from '../room-fixture';
+import { setNickname, test } from '../room-fixture';
 
 test.describe('solo history quiz', () => {
 test.use({ dateRange: true });
@@ -12,14 +12,14 @@ test('keeps the selected filters and score across mobile navigation', async ({ g
   await page.getByRole('button', { name: '图库菜单：Gallery Faces' }).click();
   await page.getByRole('link', { name: '史官测验' }).click();
   await expect(page).toHaveURL(/history-quiz\?people=1-2/);
+  await page.getByRole('tab', { name: '完整设置' }).click();
   await expect(page.getByRole('switch', { name: '仅截取人脸' })).not.toBeChecked();
   const slider = page.getByRole('slider', { name: '猜测日期' });
   await expect(slider).toHaveCount(0);
   const filterToggle = page.getByRole('button', { name: /筛选照片/ });
   await expect(filterToggle).toContainText('2 位人物');
-  await filterToggle.click();
   await page.getByRole('checkbox', { name: '包含无人脸图片' }).check();
-  await page.getByRole('button', { name: '开始游戏' }).click();
+  await page.getByRole('button', { name: '开始挑战' }).click();
   await expect(slider).toHaveAttribute('aria-valuetext', '2026-01-05');
   await expect(page.getByRole('button', { name: '提交日期' })).toBeEnabled();
   await expect(page.getByRole('dialog', { name: '图库菜单' })).toHaveCount(0);
@@ -53,7 +53,8 @@ test('keeps the selected filters and score across mobile navigation', async ({ g
   await page.getByRole('button', { name: '后一天' }).click();
   await page.getByRole('button', { name: '提交日期' }).click();
   await expect(page.getByText('平均偏差 4.5 天')).toBeVisible();
-  await page.getByRole('link', { name: '返回图库' }).click();
+  await page.getByRole('button', { name: '图库菜单：史官测验' }).click();
+  await page.getByRole('link', { name: '图库', exact: true }).click();
   await page.goBack();
   await expect(page.getByText('平均偏差 4.5 天')).toBeVisible();
   const summary = page.getByRole('region', { name: '本局结果' });
@@ -69,8 +70,10 @@ test('keeps the selected filters and score across mobile navigation', async ({ g
   await expect(summary).toContainText('累计偏差 9 天');
   await page.reload();
   await expect(breakdown.getByRole('definition')).toHaveText(['1 题', '', '', '', '', '', '1 题']);
-  await summary.getByRole('button', { name: '再来一局' }).click();
-  await page.getByRole('button', { name: '开始游戏' }).click();
+  await expect(page.getByRole('link', { name: '多人对战', exact: true })).toHaveCount(0);
+  const replay = page.getByRole('button', { name: '再来一局' });
+  await replay.click();
+  await page.getByRole('button', { name: '开始挑战' }).click();
   await expect(page.getByText('已答 0/25 题')).toBeVisible();
   await page.getByRole('button', { name: '结束本局' }).click();
   await confirmFinish.click();
@@ -78,9 +81,9 @@ test('keeps the selected filters and score across mobile navigation', async ({ g
   await expect(summary.getByText('—', { exact: true })).toBeVisible();
   await expect(summary).toContainText('本局尚未提交答案');
   await expect(page.getByRole('form', { name: '开局设置' })).toHaveCount(0);
-  await summary.getByRole('button', { name: '再来一局' }).click();
+  await replay.click();
   await expect(summary).toHaveCount(0);
-  await filterToggle.click();
+  await page.getByRole('tab', { name: '完整设置' }).click();
   await expect(page.getByRole('checkbox', { name: '包含无人脸图片' })).toBeChecked();
 });
 });
@@ -88,9 +91,9 @@ test('keeps the selected filters and score across mobile navigation', async ({ g
 test('history room splits a point between three closest guesses and preserves the result on reload', async ({ guests }) => {
   const [host, guest, late] = guests;
   await host.goto('/history-quiz/rooms');
+  await host.getByRole('tab', { name: '完整设置' }).click();
   await expect(host.getByRole('switch', { name: '允许中途加入' })).toBeChecked();
-  await host.getByRole('textbox', { name: '昵称' }).fill('甲');
-  await host.getByRole('button', { name: /筛选照片/ }).click();
+  await setNickname(host, '甲');
   await host.getByRole('checkbox', { name: '包含无人脸图片' }).check();
   const wait = host.locator('.timing input').nth(1);
   await wait.fill('0'); await wait.press('Tab');
@@ -103,14 +106,14 @@ test('history room splits a point between three closest guesses and preserves th
   for (const [player, name] of [[guest, '甲'], [late, '丙']] as const) {
     await player.goto(path);
     await expect(player.getByRole('region', { name: '对战规则' })).toContainText('共 1 题');
-    await player.getByRole('textbox', { name: '昵称' }).fill(name);
+    await setNickname(player, name);
     await player.getByRole('button', { name: '进入房间' }).click();
     await expect(player.getByRole('table')).toContainText(name);
     if (player === guest) {
       const summary = guest.getByRole('region', { name: '出题筛选' });
       await expect(summary).toContainText('包含无人脸图片');
       await host.getByRole('button', { name: '修改设置' }).click();
-      await host.getByRole('button', { name: /筛选照片/ }).click();
+      await host.getByRole('tab', { name: '完整设置' }).click();
       await host.getByRole('button', { name: '清空' }).click();
       await host.getByRole('switch', { name: '仅截取人脸' }).click();
       await host.getByRole('button', { name: '保存设置' }).click();

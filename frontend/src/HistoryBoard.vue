@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { NButton, NDatePicker } from 'naive-ui';
-import { ChevronLeft, ChevronRight } from '@lucide/vue';
+import { ChevronLeft, ChevronRight, Circle, Flag } from '@lucide/vue';
+import { nativeKeyAction } from './game-keyboard';
+import { useReviewShortcuts } from './review-shortcuts';
 import { dayLabel, dayNumber, difference, middleDay, type HistoryPhoto } from './history-quiz';
 import LoadingOverlay from './LoadingOverlay.vue';
 import { cropBox, croppedImageStyle } from './face-game';
@@ -15,6 +17,10 @@ const first = computed(() => props.photo ? dayNumber(props.photo.first_date) : 0
 const loaded = ref(false), failed = ref(false);
 const crop = computed(() => props.photo?.box && !props.correct ? cropBox(props.photo.box, props.photo.width, props.photo.height) : null);
 const disabled = computed(() => props.locked || !!props.correct || !props.photo);
+const calendarOpen = ref(false);
+function timelinePosition(value: number) {
+  return (first.value === last.value ? 50 : 100 * (value - first.value) / (last.value - first.value)) + '%';
+}
 const firstLocal = computed(() => Date.parse(`${props.photo?.first_date}T00:00:00`));
 const lastLocal = computed(() => Date.parse(`${props.photo?.last_date}T23:59:59.999`));
 function outsideRange(timestamp: number) {
@@ -24,6 +30,12 @@ function select(value: number) {
   draft.value = value;
   emit('change', dayLabel(value));
 }
+function submit() { if (!disabled.value) emit('choose', dayLabel(day.value)); }
+useReviewShortcuts({
+  arrowleft: { enabled: () => day.value > first.value, run: () => select(day.value - 1) },
+  arrowright: { enabled: () => day.value < last.value, run: () => select(day.value + 1) },
+  enter: { run: submit },
+}, event => !disabled.value && !nativeKeyAction(event) && !calendarOpen.value);
 </script>
 
 <template>
@@ -42,14 +54,15 @@ function select(value: number) {
       <div class="date-step"><n-button quaternary circle aria-label="前一天" title="前一天" :disabled="disabled || day <= first" @click="select(day - 1)"><ChevronLeft :size="20" /></n-button>
         <output v-if="(locked && !preloading) || correct || (photo && first === last)">{{ dayLabel(day) }}</output>
         <label v-else class="date-picker"><span class="sr-only">选择猜测日期</span>
-          <n-date-picker type="date" value-format="yyyy-MM-dd" format="yyyy-MM-dd" input-readonly :actions="null"
+          <n-date-picker v-model:show="calendarOpen" type="date" value-format="yyyy-MM-dd" format="yyyy-MM-dd" input-readonly :actions="null"
             :disabled="disabled" :formatted-value="photo ? dayLabel(day) : null" :is-date-disabled="outsideRange" @update:formatted-value="select(dayNumber($event))" />
         </label>
         <n-button quaternary circle aria-label="后一天" title="后一天" :disabled="disabled || day >= last" @click="select(day + 1)"><ChevronRight :size="20" /></n-button></div>
-      <input type="range" aria-label="猜测日期" :aria-valuetext="photo ? dayLabel(day) : undefined" :min="first" :max="last" step="1" :value="day" :disabled="disabled || first === last" @input="select(($event.target as HTMLInputElement).valueAsNumber)" />
+      <div class="timeline"><input type="range" aria-label="猜测日期" :aria-valuetext="photo ? dayLabel(day) : undefined" :min="first" :max="last" step="1" :value="day" :disabled="disabled || first === last" @input="select(($event.target as HTMLInputElement).valueAsNumber)" />
+        <div v-if="correct" class="timeline-marks" aria-hidden="true"><Circle class="guess-mark" :size="12" :style="{ left: timelinePosition(day) }" /><Flag class="date-mark" :size="14" :style="{ left: timelinePosition(dayNumber(correct)) }" /></div></div>
       <div class="bounds"><span>{{ photo?.first_date }}</span><span>{{ photo?.last_date }}</span></div>
-      <div v-if="correct" class="result" role="status"><strong>最早来源：{{ correct }}</strong><span>{{ unanswered ? '未答（按居中日期计）' : '你的猜测' }}：{{ dayLabel(day) }} · {{ difference(dayLabel(day), correct) }}</span><slot name="result" /></div>
-      <n-button v-else-if="!locked || preloading" type="primary" :disabled="disabled" @click="emit('choose', dayLabel(day))">提交日期</n-button>
+      <div v-if="correct" class="result" role="status"><strong><Flag :size="15" aria-hidden="true" /> 最早来源：{{ correct }}</strong><span><Circle :size="13" aria-hidden="true" /> {{ unanswered ? '未答（按居中日期计）' : '你的猜测' }}：{{ dayLabel(day) }} · {{ difference(dayLabel(day), correct) }}</span><slot name="result" /></div>
+      <template v-else-if="!locked || preloading"><n-button type="primary" :disabled="disabled" @click="submit">提交日期</n-button><small class="key-hint">← → 调整日期 · Enter 提交</small></template>
       <slot />
     </section>
   </div>
@@ -65,6 +78,9 @@ function select(value: number) {
 .controls { min-width: 0; }
 .date-step, .bounds { display: flex; align-items: center; justify-content: space-between; font-variant-numeric: tabular-nums; }
 .date-step { margin-top: 14px; }
+.timeline { position: relative; }
+.timeline-marks { position: absolute; inset: 0 8px; pointer-events: none; color: var(--accent); }
+.timeline-marks svg { position: absolute; } .guess-mark { top: calc(50% - 6px); transform: translateX(-50%); fill: var(--panel); } .date-mark { bottom: calc(50% + 4px); }
 .date-step button { width: 44px; height: 44px; }
 .date-picker { width: 148px; max-width: calc(100% - 88px); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

@@ -454,7 +454,7 @@ onUnmounted(() => {
               :max="2"
               :step="0.01"
           /></label>
-          <h2>认脸游戏</h2>
+          <h2>认脸挑战</h2>
           <label class="field-label">出题最低相似度<n-input-number
             :value="settings.face_game_threshold === null ? null : Number(settings.face_game_threshold ?? 0.3)"
             @update:value="settings.face_game_threshold = $event"

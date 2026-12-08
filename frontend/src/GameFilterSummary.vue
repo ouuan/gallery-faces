@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue';
 import { dateLabel, platformLabel } from './api';
-import { hasFilters, type Filter } from './filters';
+import type { Filter } from './filters';
 import { peopleOptions, pickerIndex } from './people-cascader';
 import { useLibrary } from './store';
 
@@ -15,19 +15,32 @@ function fallback(value: string) {
 }
 const people = computed(() => peopleIndex.value.tagLabels(new Set(props.filter.people.map(id => `person:${id}`)), fallback));
 const publishers = computed(() => publisherIndex.value.tagLabels(new Set(props.filter.publishers), fallback));
+const entries = computed(() => {
+  const filter = props.filter;
+  const rows: [string, string][] = [];
+  if (filter.people.length) {
+    const modes = [filter.onlySelected ? '仅限所选' : '可含他人'];
+    if (filter.people.length > 1) modes.unshift(filter.match === 'all' ? '全部同框' : '任一入镜');
+    rows.push(['人物', `${people.value.join('、')}（${modes.join('，')}）`]);
+  }
+  if (filter.publishers.length) rows.push(['发布者', publishers.value.join('、')]);
+  if (filter.start) rows.push(['开始时间', dateLabel(filter.start)]);
+  if (filter.end) rows.push(['结束时间', `${dateLabel(filter.end)}（不含）`]);
+  if (filter.include_no_faces) rows.push(['照片范围', '包含无人脸图片']);
+  return rows;
+});
+const emptyLabel = '未设置筛选';
+const shareText = computed(() => entries.value.map(([label, value]) => `${label}：${value}`).join('；') || emptyLabel);
+defineExpose({ shareText });
 watch(() => !!props.filter.people.length || props.filter.publishers.some(value => value.startsWith('person:')), needed => {
   if (needed) void library.load().catch(() => {});
 }, { immediate: true });
 </script>
 <template>
   <section class="room-filters" aria-label="出题筛选"><h3>出题筛选</h3>
-    <p v-if="!hasFilters(filter)">未设置筛选</p>
+    <p v-if="!entries.length">{{ emptyLabel }}</p>
     <dl v-else>
-      <template v-if="filter.people.length"><dt>人物</dt><dd>{{ people.join('、') }}（{{ [filter.people.length > 1 ? filter.match === 'all' ? '全部同框' : '任一入镜' : '', filter.onlySelected ? '仅限所选' : '可含他人'].filter(Boolean).join('，') }}）</dd></template>
-      <template v-if="filter.publishers.length"><dt>发布者</dt><dd>{{ publishers.join('、') }}</dd></template>
-      <template v-if="filter.start"><dt>开始时间</dt><dd>{{ dateLabel(filter.start) }}</dd></template>
-      <template v-if="filter.end"><dt>结束时间</dt><dd>{{ dateLabel(filter.end) }}（不含）</dd></template>
-      <template v-if="filter.include_no_faces"><dt>照片范围</dt><dd>包含无人脸图片</dd></template>
+      <template v-for="[label, value] in entries" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></template>
     </dl>
   </section>
 </template>

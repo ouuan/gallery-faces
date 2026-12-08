@@ -28,7 +28,7 @@ watchPostEffect(() => { if (props.show) primary.value?.$el.focus(); });
     @update:show="!$event && emit('hide')" @before-leave="anchorLeave" @after-leave="emit('afterLeave')">
     <section ref="dialog" class="start-dialog" role="dialog" aria-modal="true" aria-labelledby="start-title">
       <header>
-        <h2 id="start-title">游戏即将开始</h2>
+        <div class="start-heading"><h2 id="start-title">游戏即将开始</h2><slot /></div>
         <p>全员准备即开局，<span role="timer">{{ seconds }} 秒</span>后{{ participants < 2 ? '若仍不足两人则取消' : '自动开始' }}。</p>
         <p v-if="reviewing">未点准备将留在结算页。</p>
       </header>
@@ -52,6 +52,7 @@ watchPostEffect(() => { if (props.show) primary.value?.$el.focus(); });
 <style scoped>
 .start-dialog { box-sizing: border-box; display: flex; flex-direction: column; width: min(400px, calc(100% - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; padding: clamp(16px, 5vw, 24px); border-radius: 10px; background: var(--panel); color: var(--text); }
 h2 { margin: 0; font-size: 1.25rem; }
+.start-heading { display: flex; align-items: center; gap: 8px; }
 p { margin: 4px 0 0; color: var(--muted); }
 [role="timer"] { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .progress { margin-top: 20px; }

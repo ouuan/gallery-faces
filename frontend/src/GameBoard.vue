@@ -5,6 +5,8 @@ import { NButton } from 'naive-ui';
 import { facePosition } from './api';
 import { cropBox, croppedImageStyle, faceZoom, gridViewport } from './face-game';
 import { visibleCells } from './face-grid';
+import { useReviewShortcuts } from './review-shortcuts';
+import { nativeKeyAction } from './game-keyboard';
 import LoadingOverlay from './LoadingOverlay.vue';
 import RoomPlayerName from './RoomPlayerName.vue';
 import type { RoomPlayer } from './room-player';
@@ -51,6 +53,18 @@ const choices = computed(() => [...(props.photo?.choices ?? []), { id: null, nam
   const voter = props.players.find(player => player.id === tally?.player_id);
   return { ...choice, result: optionResult(choice.id), tally, voter };
 }));
+function unavailable(choice: number | null) {
+  return props.locked || props.revealed || !props.photo || (grid.value && shown.value === 0) || !!props.wrongChoices?.includes(choice);
+}
+function choose(choice: number | null) {
+  if (!unavailable(choice)) emit('choose', choice, shown.value);
+}
+const shortcuts = Object.fromEntries(['1', '2', '3', '4', '5', ' '].map((key, index) => {
+  const choice = () => key === ' ' ? null : choices.value[index]?.id;
+  return [key, { enabled: () => { const id = choice(); return id !== undefined && !unavailable(id); },
+    run: () => { const id = choice(); if (id !== undefined) choose(id); } }];
+}));
+useReviewShortcuts(shortcuts, event => !nativeKeyAction(event));
 const bounds = computed(() => {
   const photo = props.photo;
   if (!photo) return [0, 0, 1, 1] as const;
@@ -110,12 +124,12 @@ const imageStyle = computed(() => {
           <h2 id="game-prompt">{{ crop ? '这是谁？' : '框中的是谁？' }}</h2>
           <n-button v-if="revealed || (!cropped && !liveGrid)" quaternary circle :disabled="!imageReady" aria-label="按住放大人脸" title="按住放大人脸"
             @pointerdown="holdPreview($event, 'zoom')" @lostpointercapture="releasePreview('zoom')" @contextmenu.prevent
-            @keydown.space.enter.prevent="preview = 'zoom'" @keyup.space.enter.prevent="releasePreview('zoom')" @blur="releasePreview('zoom')">
+            @keydown.space.prevent="preview = 'zoom'" @keydown.enter.prevent="preview = 'zoom'" @keyup.space.prevent="releasePreview('zoom')" @keyup.enter.prevent="releasePreview('zoom')" @blur="releasePreview('zoom')">
             <ZoomIn :size="18" aria-hidden="true" />
           </n-button>
           <n-button v-if="canReview" quaternary circle :disabled="!imageReady" :aria-label="reviewLabel" :title="reviewLabel"
             @pointerdown="holdPreview($event, 'grid')" @lostpointercapture="releasePreview('grid')" @contextmenu.prevent
-            @keydown.space.enter.prevent="preview = 'grid'" @keyup.space.enter.prevent="releasePreview('grid')" @blur="releasePreview('grid')">
+            @keydown.space.prevent="preview = 'grid'" @keydown.enter.prevent="preview = 'grid'" @keyup.space.prevent="releasePreview('grid')" @keyup.enter.prevent="releasePreview('grid')" @blur="releasePreview('grid')">
             <Grid2X2 :size="18" aria-hidden="true" />
           </n-button>
           <span v-if="grid && order && (revealed || gridStart != null)" class="grid-progress">已显示 {{ shown }} / {{ order.length }} 格</span>
@@ -125,10 +139,11 @@ const imageStyle = computed(() => {
           <span class="option-placeholder fallback" />
         </div>
         <div v-else class="game-options" role="group" aria-labelledby="game-prompt">
-          <button v-for="choice in choices" :key="choice.id ?? 'none'" type="button" :disabled="locked || (grid && shown === 0) || wrongChoices?.includes(choice.id)"
+          <button v-for="(choice, index) in choices" :key="choice.id ?? 'none'" type="button" :disabled="unavailable(choice.id)" :aria-keyshortcuts="String(index + 1)"
             :aria-description="choice.result && resultLabels[choice.result]" :title="choice.result && resultLabels[choice.result]"
             :class="[choice.result, { fallback: choice.id === null, selected: !revealed && choice.id === selected }]"
-            @click="emit('choose', choice.id, shown)">
+            @click="choose(choice.id)">
+            <span aria-hidden="true" class="option-index">{{ index + 1 }}</span>
             <span class="option-label">{{ choice.name }}<template v-if="revealed && !voided && choice.id === null && correctId === null && answerName">（{{ answerName }}）</template>
               <small v-if="choice.tally" class="option-tally"><RoomPlayerName v-if="choice.voter" :player="choice.voter" :players="players" truncate /><template v-else>{{ choice.tally.nickname ?? `${choice.tally.count} 人` }}</template></small>
             </span>
@@ -158,13 +173,16 @@ const imageStyle = computed(() => {
 .game-prompt-row button { width: 44px; height: 44px; touch-action: none; user-select: none; }
 .game-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
 .game-options button, .option-placeholder {
-  display: grid; grid-template-columns: minmax(0, 1fr) 16px; align-items: center; gap: 8px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
   min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px;
   background: var(--panel); color: var(--text); font-size: 14px; line-height: 1.6; text-align: start; overflow-wrap: anywhere;
 }
 .game-options .fallback, .game-options > :first-child:nth-last-child(2) { grid-column: 1 / -1; }
 .game-options .fallback { background: transparent; color: var(--muted); }
 .option-label { min-width: 0; }
+.option-index { display: inline-grid; place-items: center; min-width: 1.75rem; height: 1.75rem; border-radius: 50%; background: var(--selection); color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; }
+.game-options :is(.right, .answer-key) .option-index { color: var(--on-action); background: var(--success); }
+.game-options .wrong .option-index { color: var(--on-action); background: var(--error); }
 .option-tally { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
 .game-options button:disabled { cursor: default; color: var(--muted); }
 @media (hover: hover) { .game-options button:enabled:hover { border-color: var(--accent); color: var(--accent); } }

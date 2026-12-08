@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test';
-import { test } from '../room-fixture';
+import { setNickname, test } from '../room-fixture';
 
 test('only the background host receives a desktop notification for each new player', async ({ guests }) => {
   const [host, guest, newcomer] = guests;
@@ -17,7 +17,7 @@ test('only the background host receives a desktop notification for each new play
     });
   }
   await host.goto('/face-game/rooms');
-  await host.getByRole('textbox', { name: '昵称' }).fill('房主');
+  await setNickname(host, '房主');
   await host.getByRole('button', { name: '创建并进入' }).click();
   await expect(host.getByText('房间成员')).toBeVisible();
   const path = new URL(host.url()).pathname;
@@ -27,7 +27,7 @@ test('only the background host receives a desktop notification for each new play
   await host.evaluate(() => { sessionStorage.setItem('focused', '1'); window.dispatchEvent(new Event('focus')); });
   for (const page of [guest, newcomer]) {
     await page.goto(path);
-    await page.getByRole('textbox', { name: '昵称' }).fill('同名玩家');
+    await setNickname(page, '同名玩家');
     await page.getByRole('button', { name: '进入房间' }).click();
     await expect(page.getByText('房间成员')).toBeVisible();
     if (page === guest) {
@@ -35,7 +35,7 @@ test('only the background host receives a desktop notification for each new play
       await host.evaluate(() => { sessionStorage.removeItem('focused'); window.dispatchEvent(new Event('blur')); });
     }
   }
-  const expected = [{ title: `认脸游戏 · 房间 ${path.split('/').pop()}`, body: '同名玩家（3号） 加入了房间' }];
+  const expected = [{ title: `认脸挑战 · 房间 ${path.split('/').pop()}`, body: '同名玩家（3号） 加入了房间' }];
   const messages = () => host.evaluate(() => JSON.parse(localStorage.getItem('messages') || '[]'));
   await expect.poll(messages).toEqual(expected);
   await host.reload();
@@ -69,13 +69,13 @@ test('full room keeps actions visible and only notifies a seat with no focused t
   }
   await host.setViewportSize({ width: 320, height: 568 });
   await host.goto('/face-game/rooms?grid=off');
-  await host.getByRole('textbox', { name: '昵称' }).fill('房主');
+  await setNickname(host, '房主');
   await host.getByRole('button', { name: '创建并进入' }).click();
   await expect(host.getByText('房间成员')).toBeVisible();
   const path = new URL(host.url()).pathname;
   for (const page of [guest, away]) {
     await page.goto(path);
-    await page.getByRole('textbox', { name: '昵称' }).fill('一位昵称很长的玩家'.repeat(3));
+    await setNickname(page, '一位昵称很长的玩家'.repeat(3));
     await page.getByRole('button', { name: '进入房间' }).click();
     await expect(page.getByText('房间成员')).toBeVisible();
   }
@@ -86,6 +86,11 @@ test('full room keeps actions visible and only notifies a seat with no focused t
     await expect(copy.getByText('房间成员')).toBeVisible();
     return copy;
   }));
+  for (const [page, suffix] of [[host, 'mobile'], [guest, 'desktop']] as const) {
+    await expect(page.getByRole('link', { name: '单人游戏' })).toHaveCount(0);
+    await expect(page.getByRole('columnheader', { name: '正确' })).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath(`room-lobby-${suffix}.png`) });
+  }
   await host.evaluate(async path => {
     for (let index = 4; index <= 12; index++) {
       const response = await fetch(`/api/v1${path}/join`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Gallery-Request': '1' }, body: JSON.stringify({ nickname: `玩家${index}` }) });

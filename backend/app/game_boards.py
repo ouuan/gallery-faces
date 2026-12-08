@@ -174,8 +174,8 @@ def router(parse, bounds):
             player = next((member for member in state.players.values() if secrets.compare_digest(member.token.encode(), x_room_token.encode())), None)
             games.check(player, '没有此对局的参赛凭据', 403)
             games.check(games.upload_eligible(state, player, game, row['solo'], row['phase']), '本局成绩不能上传')
-            nickname = body.nickname if row['solo'] else player.name
-            games.check(nickname and (row['solo'] or body.nickname in (None, nickname)), '请使用自己的昵称', 422)
+            nickname = body.nickname or (player.name if not row['solo'] else None)
+            games.check(nickname, '请填写上榜昵称', 422)
             board = board_for(game, state, parse, bounds)
             prior = conn.execute('SELECT nickname FROM game_uploads WHERE match_id=? AND player=?', (match_id, player.id)).fetchone()
             games.check(not prior or prior[0] == nickname, '本局成绩已经使用其他昵称上传')

@@ -24,7 +24,7 @@ for (const [game, width] of [['face-game', 390], ['history-quiz', 1280]] as cons
       await route.fallback();
     });
     await page.goto(`/${game}?people=1-2`);
-    await page.getByRole('button', { name: '开始游戏' }).click();
+    await page.getByRole('button', { name: '开始挑战' }).click();
     await expect(page.getByText('正在加载照片…', { exact: true })).toBeVisible();
     const picture = page.locator(face ? '.game-picture' : '.picture');
     const controls = page.locator(face ? '.game-options' : '.date-step');

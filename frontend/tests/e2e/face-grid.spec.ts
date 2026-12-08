@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { roomAction, test } from '../room-fixture';
+import { roomAction, setNickname, test } from '../room-fixture';
 
 async function expectFaceOnly(page: Page) {
   await expect(page.getByRole('heading', { name: '这是谁？' })).toBeVisible();
@@ -15,7 +15,7 @@ async function expectFaceOnly(page: Page) {
 test('the covered grid masks photo edges at fractional pixel boundaries', async ({ guests }) => {
   const [page] = guests;
   await page.goto('/face-game?people=1,2&crop=0&grid=3x60');
-  await page.getByRole('button', { name: '开始游戏' }).click();
+  await page.getByRole('button', { name: '开始挑战' }).click();
   await expect(page.getByLabel('要辨认的人脸')).toBeVisible();
   await expect(page.getByAltText('题目照片')).toBeVisible();
   await expect(page.locator('.grid-mask .covered')).toHaveCount(9);
@@ -29,10 +29,11 @@ test('the covered grid masks photo edges at fractional pixel boundaries', async 
 test('grid players can retry privately and see all attempted options after the race', async ({ guests }, info) => {
   const [host, guest, late] = guests;
   await host.goto('/face-game/rooms?people=1,2');
+  await host.getByRole('tab', { name: '完整设置' }).click();
   await host.getByText('逐格显示', { exact: true }).click();
   await expect(host.getByRole('radio', { name: '一命模式' })).toBeVisible();
   await expect(host.getByLabel('每题答题时间', { exact: true })).toBeVisible();
-  await host.getByRole('textbox', { name: '昵称' }).fill('甲');
+  await setNickname(host, '甲');
   await host.getByRole('button', { name: '创建并进入' }).click();
   await expect(host.getByRole('heading', { name: /等待开局/ })).toBeVisible();
   await expect(host.getByRole('region', { name: '对战规则' })).toContainText('仅截取人脸 · 逐格显示');
@@ -40,7 +41,7 @@ test('grid players can retry privately and see all attempted options after the r
   async function join(player: typeof host, name: string) {
     await player.goto(path);
     await expect(player.getByRole('region', { name: '对战规则' })).toContainText('仅截取人脸 · 逐格显示');
-    await player.getByRole('textbox', { name: '昵称' }).fill(name);
+    await setNickname(player, name);
     await player.getByRole('button', { name: '进入房间' }).click();
   }
   await join(guest, '乙');

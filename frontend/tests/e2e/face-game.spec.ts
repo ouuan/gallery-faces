@@ -1,10 +1,11 @@
 import { expect } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { test } from '../room-fixture';
 
 test('solo review and public one-life score', async ({ guests }) => {
   const page = guests[0]!;
   await page.goto('/face-game?people=1,2&crop=0&grid=off&n=life');
-  await page.getByRole('button', { name: '开始游戏' }).click();
+  await page.getByRole('button', { name: '开始挑战' }).click();
   const choice = page.getByRole('button', { name: '人2', exact: true });
   await expect(choice).toBeEnabled();
   const frame = page.locator('.game-frame'), target = page.getByLabel('要辨认的人脸');
@@ -42,12 +43,44 @@ test('solo review and public one-life score', async ({ guests }) => {
   const setupLink = new URL(await replay.evaluate(link => (link as HTMLAnchorElement).href));
   expect(setupLink.pathname).toBe('/face-game');
   expect(Object.fromEntries(setupLink.searchParams)).toMatchObject({ people: '1-2', crop: '0', grid: 'off', n: 'life' });
+  const cardBox = (await summary.boundingBox())!;
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: '保存图片' }).click();
+  const image = await downloaded;
+  expect(image.suggestedFilename()).toBe('认脸挑战-本局战绩.png');
+  const png = await readFile((await image.path())!);
+  expect(png.subarray(1, 4).toString()).toBe('PNG');
+  expect(png.readUInt32BE(16)).toBeCloseTo(cardBox.width * 2, -1);
+  expect(png.readUInt32BE(20)).toBeCloseTo(cardBox.height * 2, -1);
+  const qrContrast = await page.evaluate(async ({ data, left, top, size }) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob());
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width; canvas.height = bitmap.height;
+    const context = canvas.getContext('2d')!;
+    context.drawImage(bitmap, 0, 0);
+    const pixels = context.getImageData(left, top, size, size).data;
+    let dark = 0, light = 0;
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+      if (pixels[offset + 3]! < 200) continue;
+      if (pixels[offset]! < 80) dark++;
+      if (pixels[offset]! > 200) light++;
+    }
+    return Math.min(dark, light) / (size * size);
+  }, { data: png.toString('base64'), left: (qrBox.x - cardBox.x) * 2, top: (qrBox.y - cardBox.y) * 2, size: qrBox.width * 2 });
+  expect(qrContrast).toBeGreaterThan(0.2);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.getByRole('button', { name: '复制战绩' }).click();
+  const text = await page.evaluate(() => navigator.clipboard.readText());
+  expect(text).toContain('认脸挑战\n已答 1 题 · 正确率');
+  const selectedPeople = await summary.getByRole('region', { name: '出题筛选' }).getByRole('definition').innerText();
+  expect(text).toContain(`出题筛选 · 人物：${selectedPeople}`);
+  expect(text).toContain(setupLink.href);
   await expect(summary.getByRole('region', { name: '作答分布' }).getByRole('definition')).toHaveText(['0 题', '0 题', '1 题']);
   await page.getByText('上榜昵称').locator('input').fill('甲');
   await page.getByRole('button', { name: '上传个人成绩' }).click();
   await expect(page.getByText('已更新榜单成绩')).toBeVisible();
   await expect(page.getByRole('button', { name: '成绩已提交' })).toBeVisible();
-  await page.getByRole('link', { name: '当前榜单', exact: true }).click();
+  await page.getByRole('link', { name: '查看本局规则榜', exact: true }).click();
   await expect(page.getByRole('row', { name: /甲/ })).toContainText('0 题');
   const boardLink = page.getByRole('link', { name: '榜单链接' });
   await expect(boardLink.locator('svg')).toBeVisible();
@@ -66,7 +99,7 @@ test('solo review and public one-life score', async ({ guests }) => {
   await page.emulateMedia({ colorScheme: 'light' });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('link', { name: '按此规则开局' }).click();
-  await page.getByRole('button', { name: '开始游戏' }).click();
+  await page.getByRole('button', { name: '开始挑战' }).click();
   await choice.click();
   await page.getByRole('button', { name: '查看结果' }).click();
   await page.getByRole('button', { name: '上传个人成绩' }).click();
