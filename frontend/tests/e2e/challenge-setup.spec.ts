@@ -51,14 +51,27 @@ test('quick setup shares rules with the full editor and unions overlapping color
   await count.fill('30'); await count.press('Tab');
   const seconds = page.getByLabel('每题答题时间', { exact: true });
   await seconds.fill('20'); await seconds.press('Tab');
-  await page.getByRole('tab', { name: '快捷设置' }).click();
-  await expect(page.getByText('自定义 · 30 题')).toBeVisible();
-  await page.getByText('15 题', { exact: true }).click();
-  await expect(page.getByLabel('开局摘要')).toHaveText('困难 · 15 题 · 1 个分组 · 每题 20 秒');
-  await expect(page).toHaveURL(/people=1-2&n=15&t=20/);
-  await page.reload();
-  await expect(page.getByRole('tab', { name: '完整设置' })).toHaveAttribute('aria-selected', 'true');
+  const quickTab = page.getByRole('tab', { name: '快捷设置' });
+  const fullTab = page.getByRole('tab', { name: '完整设置' });
+  await quickTab.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('丢弃无法表示的自定义设置');
+  await dialog.getByRole('button', { name: '取消' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(fullTab).toHaveAttribute('aria-selected', 'true');
+  await expect(count).toHaveValue('30');
   await expect(seconds).toHaveValue('20');
+  await fullTab.press('Home');
+  await dialog.getByRole('button', { name: '确认' }).click();
+  await expect(page.getByRole('radio', { name: '25 题' })).toBeChecked();
+  await page.getByText('15 题', { exact: true }).click();
+  await expect(page.getByLabel('开局摘要')).toHaveText('困难 · 15 题 · 1 个分组');
+  await expect(page).toHaveURL(/people=1-2&n=15&t=15/);
+  await page.reload();
+  await expect(quickTab).toHaveAttribute('aria-selected', 'true');
+  await fullTab.click();
+  await quickTab.click();
+  await expect(quickTab).toHaveAttribute('aria-selected', 'true');
 });
 
 test('quick setup restores a partial selection on reload and selects the whole group on return', async ({ guests }) => {
@@ -135,6 +148,18 @@ test('opening shared rules chooses the editor that can express the settings', as
     await expect(page.getByRole('tab', { name: view })).toHaveAttribute('aria-selected', 'true');
     if (path === '/history-quiz?people=1') await expect(page.getByRole('button', { name: '人1' })).toHaveAttribute('aria-pressed', 'true');
     else if (view === '快捷设置') await expect(page.getByRole('button', { name: '一组 2 人' })).toHaveAttribute('aria-pressed', 'true');
+  }
+});
+
+test('switching to quick setup drops custom room rules and only replaces unsupported people selections', async ({ guests }) => {
+  const page = guests[1]!;
+  for (const [people, expected] of [['1,3', '1-3'], ['1', '1']]) {
+    await page.goto(`/history-quiz/rooms?people=${people}&n=50&crop=1&next=0&join=0&match=subset`);
+    await page.getByRole('tab', { name: '快捷设置' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: '确认' }).click();
+    await expect(page).toHaveURL(new RegExp(`\\?people=${expected}&n=50&t=15&crop=1&next=10&join=1$`));
+    await expect(page.getByRole('radio', { name: /困难/ })).toBeChecked();
+    if (people === '1') await expect(page.getByRole('button', { name: '人1' })).toHaveAttribute('aria-pressed', 'true');
   }
 });
 

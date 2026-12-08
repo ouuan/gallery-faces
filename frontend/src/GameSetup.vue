@@ -8,19 +8,17 @@ import GameFilterEditor from './GameFilterEditor.vue';
 import { useLibrary } from './store';
 import { coloredTeams, teamMembers } from './game-setup';
 import { defaultGrid } from './face-grid';
+import { parseRules } from './game-rules';
+import { useConfirm } from './confirm';
 import type { Settings } from './use-game-room';
-import type { Filter } from './filters';
+import { emptyFilter, type Filter } from './filters';
 
 const props = defineProps<{ history?: boolean; solo?: boolean; loading?: boolean }>();
 const settings = defineModel<Settings>({ required: true });
 const filter = defineModel<Filter>('filter', { required: true });
 const emptySelection = defineModel<boolean>('emptySelection', { required: true });
-const library = useLibrary(), message = useMessage(), id = useId();
+const library = useLibrary(), message = useMessage(), confirm = useConfirm(), id = useId();
 const chosenView = ref<boolean>(), rosterReady = ref(false), preferredTeams = ref<number[]>([]);
-function moveTab(value: boolean) {
-  full.value = value;
-  void nextTick(() => document.getElementById(`${id}-tab-${value}`)?.focus());
-}
 const teams = computed(() => coloredTeams(library.people, library.groups));
 const hard = computed(() => props.history ? settings.value.cropped : settings.value.grid);
 const difficulties = computed(() => props.history ? [
@@ -34,6 +32,7 @@ const roundGroups = computed(() => [[15, 25, 50], props.history ? [0] : [0, -1]]
 const rounds = computed(() => roundGroups.value.flat());
 const round = computed(() => settings.value.single_life ? -1 : settings.value.round_limit);
 const roundLabel = (value: number) => value === -1 ? '一命' : value === 0 ? '无尽' : `${value} 题`;
+const roundSettings = (value: number) => ({ round_limit: Math.max(0, value), single_life: value === -1, allow_late_join: value !== -1 });
 const selectedTeams = computed(() => {
   const members = new Set(filter.value.people);
   const matches = teams.value.filter(team => team.members.every(member => members.has(member)));
@@ -93,14 +92,29 @@ const advancedDetails = computed(() => {
   ].filter(Boolean);
 });
 const summary = computed(() => [hard.value ? '困难' : '简单', roundLabel(round.value), peopleLabel.value, ...advancedDetails.value].join(' · '));
-const full = computed({
-  get: () => chosenView.value ?? (!props.loading && (advancedDetails.value.length > 0 || !rounds.value.includes(round.value) ||
-    (!emptySelection.value && !selectedTeams.value.length && !partialTeam.value && (rosterReady.value || !filter.value.people.length)))),
-  set: (value: boolean) => {
-    if (!value && full.value) memberTeamId.value = partialTeam.value?.id;
-    chosenView.value = value;
-  },
-});
+const customPeople = computed(() => !emptySelection.value && !selectedTeams.value.length && !partialTeam.value);
+const customRules = computed(() => advancedDetails.value.length > 0 || !rounds.value.includes(round.value) ||
+  filter.value.match !== 'any' || filter.value.onlySelected || filter.value.include_no_faces || customPeople.value);
+const full = computed(() => chosenView.value ?? (!props.loading && rosterReady.value && customRules.value));
+async function moveTab(value: boolean) {
+  if (value === full.value || !rosterReady.value || props.loading) return;
+  if (!value) {
+    if (customRules.value && !await confirm('切换到快捷设置会丢弃无法表示的自定义设置，是否继续？')) {
+      document.getElementById(`${id}-tab-true`)?.focus();
+      return;
+    }
+    memberTeamId.value = partialTeam.value?.id;
+    const defaults = parseRules({}, !!props.history);
+    settings.value = { ...defaults, [props.history ? 'cropped' : 'grid']: hard.value,
+      ...roundSettings(rounds.value.includes(round.value) ? round.value : defaults.round_limit) };
+    const people = customPeople.value ? teamMembers(teams.value) : filter.value.people;
+    filter.value = { ...emptyFilter(), people };
+    emptySelection.value = !people.length;
+  }
+  chosenView.value = value;
+  await nextTick();
+  document.getElementById(`${id}-tab-${value}`)?.focus();
+}
 onMounted(async () => {
   const loadingDefaults = props.loading;
   try { await library.load(); }
@@ -116,7 +130,7 @@ onMounted(async () => {
   <section class="challenge-setup" aria-label="玩法设置">
     <div class="setup-title"><h2><Aperture :size="21" aria-hidden="true" />玩法设置</h2>
       <div role="tablist" aria-label="设置视图" @keydown.left.prevent="moveTab(!full)" @keydown.right.prevent="moveTab(!full)" @keydown.home.prevent="moveTab(false)" @keydown.end.prevent="moveTab(true)">
-        <button v-for="view in [false, true]" :key="String(view)" :id="`${id}-tab-${view}`" role="tab" type="button" :disabled="loading" :aria-selected="view === full" :tabindex="view === full ? 0 : -1" :aria-controls="`${id}-panel`" @click="full = view">{{ view ? '完整设置' : '快捷设置' }}</button></div>
+        <button v-for="view in [false, true]" :key="String(view)" :id="`${id}-tab-${view}`" role="tab" type="button" :disabled="loading || !rosterReady" :aria-selected="view === full" :tabindex="view === full ? 0 : -1" :aria-controls="`${id}-panel`" @click="moveTab(view)">{{ view ? '完整设置' : '快捷设置' }}</button></div>
     </div>
     <div :id="`${id}-panel`" role="tabpanel" :aria-labelledby="`${id}-tab-${full}`">
     <div v-if="full" class="setup-panes"><GameRoomSettings v-model="settings" :history="history" :solo="solo" />
@@ -131,9 +145,8 @@ onMounted(async () => {
         </label></div></fieldset>
       <fieldset><legend><Hash :size="17" aria-hidden="true" />局数</legend><div class="round-options">
         <span v-for="group in roundGroups" :key="group[0]" :class="group[0] === 0 ? 'round-modes' : 'round-counts'">
-          <label v-for="value in group" :key="value" :class="{ picked: round === value }"><input type="radio" :name="id + '-round'" :checked="round === value" @change="settings = { ...settings, round_limit: Math.max(0, value), single_life: value === -1 }" />{{ roundLabel(value) }}</label>
+          <label v-for="value in group" :key="value" :class="{ picked: round === value }"><input type="radio" :name="id + '-round'" :checked="round === value" @change="settings = { ...settings, ...roundSettings(value) }" />{{ roundLabel(value) }}</label>
         </span>
-        <span v-if="!rounds.includes(round)" class="custom">自定义 · {{ roundLabel(round) }}</span>
       </div><GameRoundHint :limit="settings.round_limit" :single-life="settings.single_life" /></fieldset></div>
       <fieldset :aria-labelledby="id + '-teams'"><legend class="teams-heading"><Users :size="17" aria-hidden="true" /><span :id="id + '-teams'">{{ memberTeam?.name ?? '题库范围' }}</span>
         <span v-if="!loading && teams.length" class="scope-actions">
@@ -149,7 +162,6 @@ onMounted(async () => {
         </button></div>
         <p v-if="!loading && memberTeam && emptySelection">请至少选择一位人物</p>
         <p v-else-if="!loading && !memberTeam && (emptySelection || !teams.length)">{{ teams.length ? '请选择分组，或在完整设置中选择人物' : '暂无已设色的人物分组，可在完整设置中选择人物' }}</p>
-        <p v-else-if="!loading && !memberTeam && !selectedTeams.length">{{ peopleLabel }}</p>
       </fieldset>
     </div>
     </div>
@@ -179,7 +191,7 @@ legend { margin-bottom: 10px; font-weight: 650; }
 .round-options label, .difficulty, .team-options button { position: relative; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--text); cursor: pointer; }
 label input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-.round-options label, .custom { display: inline-flex; align-items: center; min-height: 44px; padding: 6px 13px; font-weight: 650; }
+.round-options label { display: inline-flex; align-items: center; min-height: 44px; padding: 6px 13px; font-weight: 650; }
 .difficulty { display: grid; grid-template-columns: auto 1fr; gap: 4px 9px; align-content: start; align-items: center; padding: 14px; }
 .difficulty strong { font-size: 1.15rem; } .difficulty span, .difficulty small { grid-column: 1/-1; }
 .difficulty span { font-weight: 600; margin-top: 5px; } small, fieldset p { color: var(--muted); }
