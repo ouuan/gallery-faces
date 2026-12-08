@@ -250,7 +250,7 @@ async function saveSettings() {
     <router-link v-else-if="solo && !inRound && room?.phase !== 'finished'" :to="otherMode">多人对战</router-link>
     <n-alert v-if="error" type="error" role="alert" closable @close="error = ''">{{ error }}</n-alert>
     <p v-if="syncError" role="status">{{ syncError }}</p>
-    <form v-if="!token" class="entry setup-entry" aria-label="开局设置" @submit.prevent="enterRoom">
+    <form v-if="!token" class="entry setup-entry" aria-label="玩法设置" @submit.prevent="enterRoom">
       <h2 v-if="code">加入房间 {{ code }}</h2>
       <div v-else-if="!solo" class="tabs" aria-label="对战入口"><button type="button" :aria-pressed="!joining" @click="joining = false">创建房间</button><button type="button" :aria-pressed="joining" @click="joining = true">加入房间</button></div>
       <div v-if="isJoin" class="setup-columns"><div v-if="joining && !code" class="setup-fields">

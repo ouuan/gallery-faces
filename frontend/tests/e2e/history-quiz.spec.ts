@@ -80,7 +80,7 @@ test('keeps the selected filters and score across mobile navigation', async ({ g
   await expect(summary).toContainText('已答 0 题');
   await expect(summary.getByText('—', { exact: true })).toBeVisible();
   await expect(summary).toContainText('本局尚未提交答案');
-  await expect(page.getByRole('form', { name: '开局设置' })).toHaveCount(0);
+  await expect(page.getByRole('form', { name: '玩法设置' })).toHaveCount(0);
   await replay.click();
   await expect(summary).toHaveCount(0);
   await page.getByRole('tab', { name: '完整设置' }).click();

@@ -33,6 +33,15 @@ test('quick setup shares rules with the full editor and unions overlapping color
   await expect(page.locator('.setup-title')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await expect(page.locator('.setup-title')).toHaveCSS('background-image', 'none');
   await expect(page).toHaveURL(/people=1-3/);
+  await expect(page.getByRole('heading', { name: '玩法设置' })).toBeVisible();
+  const groups = page.getByRole('group', { name: '题库范围', exact: true });
+  await groups.getByRole('button', { name: '取消全选' }).click();
+  await expect(begin).toBeDisabled();
+  await first.click();
+  await groups.getByRole('button', { name: '全选', exact: true }).click();
+  await expect(first).toHaveAttribute('aria-pressed', 'true');
+  await expect(second).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL(/people=1-3/);
   await first.click(); await expect(page).toHaveURL(/people=2-3/);
   await second.click(); await expect(begin).toBeDisabled();
   await page.reload(); await expect(begin).toBeDisabled();
@@ -50,6 +59,39 @@ test('quick setup shares rules with the full editor and unions overlapping color
   await page.reload();
   await expect(page.getByRole('tab', { name: '完整设置' })).toHaveAttribute('aria-selected', 'true');
   await expect(seconds).toHaveValue('20');
+});
+
+test('round hints follow the selected mode in both setup views', async ({ guests }) => {
+  for (const page of guests.slice(0, 2)) {
+    await page.goto('/face-game');
+    const quick = page.getByRole('group', { name: '局数', exact: true });
+    const endless = '不限题数，可随时结束，不参与公开排名';
+    const life = '答错一题即淘汰';
+    await quick.getByText('无尽', { exact: true }).click();
+    await expect(quick.getByText(endless, { exact: true })).toBeVisible();
+    await quick.getByText('一命', { exact: true }).click();
+    await expect(quick.getByText(life, { exact: true })).toBeVisible();
+    await page.getByRole('tab', { name: '完整设置' }).click();
+    const full = page.locator('.round-limit');
+    await expect(full.getByText(life, { exact: true })).toBeVisible();
+    await full.getByText('无尽', { exact: true }).click();
+    await expect(full.getByText(endless, { exact: true })).toBeVisible();
+    await full.getByText('固定局数', { exact: true }).click();
+    await expect(page.getByText(endless, { exact: true })).toHaveCount(0);
+    await expect(page.getByText(life, { exact: true })).toHaveCount(0);
+  }
+});
+
+test('expanding desktop filters preserves the height of the rules column', async ({ guests }) => {
+  const page = guests[1]!;
+  await page.goto('/history-quiz?n=25');
+  const rules = page.locator('.room-settings');
+  const toggle = page.getByRole('button', { name: /筛选照片/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const expandedHeight = (await rules.boundingBox())!.height;
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect((await rules.boundingBox())!.height).toBe(expandedHeight);
 });
 
 test('opening shared rules chooses the editor that can express the settings', async ({ guests }) => {

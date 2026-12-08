@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, useId } from 'vue';
 import { Aperture, CalendarDays, Check, Gauge, Grid2X2, Hash, ScanFace, Users } from '@lucide/vue';
 import { useMessage } from 'naive-ui';
 import GameRoomSettings from './GameRoomSettings.vue';
+import GameRoundHint from './GameRoundHint.vue';
 import GameFilterEditor from './GameFilterEditor.vue';
 import { useLibrary } from './store';
 import { coloredTeams, teamMembers } from './game-setup';
@@ -42,12 +43,16 @@ const selectedTeams = computed(() => {
 });
 const peopleLabel = computed(() => emptySelection.value ? '未选人物' : selectedTeams.value.length ? `${selectedTeams.value.length} 个分组`
   : filter.value.people.length ? `自选 ${filter.value.people.length} 人` : '不限人物');
+const allTeamsSelected = computed(() => teams.value.length > 0 && selectedTeams.value.length === teams.value.length);
+function setTeams(selection: typeof teams.value) {
+  preferredTeams.value = selection.map(team => team.id);
+  emptySelection.value = !selection.length;
+  filter.value = { ...filter.value, people: teamMembers(selection) };
+}
 function selectTeam(teamId: number) {
   const ids = new Set(selectedTeams.value.map(team => team.id));
   if (ids.has(teamId)) ids.delete(teamId); else ids.add(teamId);
-  preferredTeams.value = [...ids];
-  emptySelection.value = !ids.size;
-  filter.value = { ...filter.value, people: teamMembers(teams.value.filter(team => ids.has(team.id))) };
+  setTeams(teams.value.filter(team => ids.has(team.id)));
 }
 const advancedDetails = computed(() => {
   const rules = settings.value, scope = filter.value;
@@ -79,7 +84,7 @@ onMounted(async () => {
 
 <template>
   <section class="challenge-setup" aria-label="玩法设置">
-    <div class="setup-title"><h2><Aperture :size="21" aria-hidden="true" />开局设置</h2>
+    <div class="setup-title"><h2><Aperture :size="21" aria-hidden="true" />玩法设置</h2>
       <div role="tablist" aria-label="设置视图" @keydown.left.prevent="moveTab(!full)" @keydown.right.prevent="moveTab(!full)" @keydown.home.prevent="moveTab(false)" @keydown.end.prevent="moveTab(true)">
         <button v-for="view in [false, true]" :key="String(view)" :id="`${id}-tab-${view}`" role="tab" type="button" :disabled="loading" :aria-selected="view === full" :tabindex="view === full ? 0 : -1" :aria-controls="`${id}-panel`" @click="full = view">{{ view ? '完整设置' : '快捷设置' }}</button></div>
     </div>
@@ -99,17 +104,18 @@ onMounted(async () => {
           <label v-for="value in group" :key="value" :class="{ picked: round === value }"><input type="radio" :name="id + '-round'" :checked="round === value" @change="settings = { ...settings, round_limit: Math.max(0, value), single_life: value === -1 }" />{{ roundLabel(value) }}</label>
         </span>
         <span v-if="!rounds.includes(round)" class="custom">自定义 · {{ roundLabel(round) }}</span>
-      </div></fieldset></div>
-      <fieldset><legend><Users :size="17" aria-hidden="true" />人物分组</legend>
+      </div><GameRoundHint :limit="settings.round_limit" :single-life="settings.single_life" /></fieldset></div>
+      <fieldset :aria-labelledby="id + '-teams'"><legend class="teams-heading"><Users :size="17" aria-hidden="true" /><span :id="id + '-teams'">题库范围</span>
+        <button v-if="!loading && teams.length" type="button" class="text-button" @click="setTeams(allTeamsSelected ? [] : teams)">{{ allTeamsSelected ? '取消全选' : '全选' }}</button></legend>
         <p v-if="loading" role="status">正在读取人物分组…</p>
         <div v-else class="team-options"><button v-for="team in teams" :key="team.id" type="button" :aria-pressed="selectedTeams.some(item => item.id === team.id)" :style="{ '--team-color': team.color ?? undefined }" @click="selectTeam(team.id)">
           <i aria-hidden="true" /><span><strong>{{ team.name }}</strong><small>{{ team.members.length }} 人</small></span><Check :size="17" aria-hidden="true" />
         </button></div>
-        <p v-if="!loading && (emptySelection || !teams.length)">{{ teams.length ? '请选择分组，或在完整设置中选择人物。' : '暂无已设色的人物分组，可在完整设置中选择人物。' }}</p>
+        <p v-if="!loading && (emptySelection || !teams.length)">{{ teams.length ? '请选择分组，或在完整设置中选择人物' : '暂无已设色的人物分组，可在完整设置中选择人物' }}</p>
         <p v-else-if="!loading && !selectedTeams.length">{{ peopleLabel }}</p>
       </fieldset>
     </div>
-    </div><p v-if="round === 0" class="mode-note">不限题数，可随时结束，本局不参与公开排名。</p>
+    </div>
   </section>
   <div class="launch-row"><strong aria-label="开局摘要">{{ summary }}</strong><slot /></div>
 </template>
@@ -126,6 +132,8 @@ h2, legend { display: flex; align-items: center; gap: 8px; margin: 0; }
 fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
 fieldset + fieldset { margin-top: 22px; }
 legend { margin-bottom: 10px; font-weight: 650; }
+.teams-heading { width: 100%; }
+.teams-heading button { margin-inline-start: auto; min-height: 24px; padding: 0 4px; }
 .round-options, .difficulty-options, .team-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .round-counts { display: contents; }
 .round-modes { display: inline-flex; gap: inherit; white-space: nowrap; }
@@ -142,6 +150,6 @@ label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offse
 .team-options i { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--team-color); outline: 1px solid var(--muted); }
 .team-options span { display: grid; overflow-wrap: anywhere; } .team-options svg { flex: none; margin-left: auto; visibility: hidden; }
 .team-options [aria-pressed=true] { background: color-mix(in srgb, var(--team-color) 13%, var(--panel)); } .team-options [aria-pressed=true] svg { visibility: visible; }
-.mode-note { padding: 0 24px 16px; margin: 0; } .launch-row { border-top: 1px solid var(--line); padding-inline: 0; }
+.launch-row { border-top: 1px solid var(--line); padding-inline: 0; }
 @media (max-width: 700px) { .setup-panes { grid-template-columns: 1fr; padding: 0 16px 16px; gap: 20px; } .setup-title { padding: 12px 16px; } .launch-row { padding: 12px 0; } }
 </style>

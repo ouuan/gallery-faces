@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { NInputNumber, NRadioButton, NRadioGroup } from 'naive-ui';
+import GameRoundHint from './GameRoundHint.vue';
 
 const props = defineProps<{ limit: number; singleLife?: boolean; allowLife?: boolean }>();
 const emit = defineEmits<{ change: [limit: number, singleLife: boolean] }>();
@@ -22,6 +23,7 @@ function changeMode(mode: string) {
       <n-input-number v-if="limit && !singleLife" :value="limit" :min="1" :max="999" :precision="0" :input-props="{ 'aria-label': '题数' }" @update:value="value => emit('change', value ?? fixed, false)">
         <template #suffix>题</template>
       </n-input-number>
+      <GameRoundHint :limit="limit" :single-life="singleLife" />
     </div>
   </div>
 </template>

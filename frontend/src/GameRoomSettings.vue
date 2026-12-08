@@ -19,7 +19,7 @@ defineProps<{ history?: boolean; solo?: boolean }>();
   </div>
 </template>
 <style scoped>
-.room-settings { display: grid; gap: 12px; border: 0; padding: 0; min-width: 0; margin: 0; }
+.room-settings { display: grid; align-self: start; gap: 12px; border: 0; padding: 0; min-width: 0; margin: 0; }
 h3 { font-size: 16px; margin: 6px 0 0; }
 .timing { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); align-items: end; gap: 12px; }
 label { display: grid; gap: 4px; }
