@@ -19,6 +19,7 @@ Nickname = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 Phase = Literal['lobby', 'preparing', 'loading', 'answer', 'reveal', 'draft', 'vote', 'waiting', 'finished']
 clock = time.time
 RETENTION = 24 * 3600
+PRESENCE_CHECKPOINT_SECONDS = 10
 
 
 class RoomSettings(BaseModel):
@@ -327,6 +328,7 @@ class Room:
         self.result_rooms = {}
         self.kicked_tokens = set()
         self.host = self.serial = self.version = self.stage = 0
+        self.saved_version, self.saved_seen = -1, {}
         self.phase = 'lobby'
         self.lock, self.event = asyncio.Lock(), asyncio.Event()
         self.reset_match()
@@ -658,6 +660,9 @@ class Room:
             if action == 'answer':
                 if self.grid and self.phase == 'reveal' and body.stage + 1 == self.stage:
                     winner = next((member for member, right, _, _ in self.grid.credited if right), None)
+                    if winner == key:
+                        check(body.choice == self.answers.get(key), '你已答对，本题不能再作答')
+                        return
                     if winner is not None:
                         raise HTTPException(409, f'{self.players[winner].name}已抢先答对', headers={'X-Room-Player-Id': str(winner)})
                 raise HTTPException(409, '答题时间已到，本次答案未计入')
@@ -1019,6 +1024,17 @@ def persist(room):
         conn.execute('INSERT INTO game_matches VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
                      'phase=excluded.phase,touched=excluded.touched,state=excluded.state',
                      (room.match_id, room.code, room.game, room.solo, room.phase, room.touched, state))
+    mark_checkpoint(room)
+
+
+def mark_checkpoint(room):
+    room.saved_version = room.version
+    room.saved_seen = {key: player.seen for key, player in room.members.items()}
+
+
+def checkpoint_poll(room, player):
+    if room.version != room.saved_version or player.seen - room.saved_seen.get(player.id, 0) >= PRESENCE_CHECKPOINT_SECONDS:
+        persist(room)
 
 
 def restore(code, room_type, draw, validate, match_id=None):
@@ -1041,6 +1057,7 @@ def restore(code, room_type, draw, validate, match_id=None):
             room.question[key] = date.fromisoformat(room.question[key])
         room.range_days = (room.question['last_date'] - room.question['first_date']).days
     room.match_id, room.phase, room.touched = row['id'], row['phase'], row['touched']
+    mark_checkpoint(room)
     return room
 
 
@@ -1142,10 +1159,11 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
         async with room.lock:
             player = identify(room, x_room_token)
             await room.advance()
-            persist(room)
+            checkpoint_poll(room, player)
             if after != room.version:
                 return room.live_view(player)
-            check(polls < 32, '同步繁忙，请稍后重试', 503)
+            if polls >= 32:
+                raise HTTPException(503, '同步繁忙，请稍后重试', headers={'Retry-After': '2'})
             event = room.event
             delay = 10
             if room.deadline is not None:
@@ -1163,7 +1181,7 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
             check(player.id in room.members, '请重新加入房间', 403)
             room.presence()
             await room.advance()
-            persist(room)
+            checkpoint_poll(room, player)
             return room.live_view(player)
 
     @routes.post('/{code}/actions', response_model=LiveRoomView)

@@ -2,6 +2,7 @@ import { computed, h, onScopeDispose, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useMessage } from 'naive-ui';
 import { api, ApiError } from './api';
+import { startRoomSync } from './room-sync';
 import { filterOnlyQuery, fromQuery } from './filters';
 import { forgetRoomCredential, pruneRoomCredentials, readRoomCredential, refreshRoomCredential, roomCredentialKey, saveRoomCredential } from './room-credentials';
 import RoomPlayerName from './RoomPlayerName.vue';
@@ -13,6 +14,11 @@ export type LiveRoomView = Schema['LiveRoomView'];
 type FilterInput = Partial<Schema['GameFilters']>;
 type RoomAction = Omit<Schema['RoomAction'], 'filters'> & { filters?: FilterInput };
 export type Settings = RoomView['settings'];
+
+function lostMembership(cause: unknown): cause is ApiError {
+  return cause instanceof ApiError && ((cause.status === 404 && cause.message === '房间不存在或已失效') ||
+    (cause.status === 403 && ['你已被房主移出房间', '请重新加入房间'].includes(cause.message)));
+}
 
 export function useGameRoom(history = false, solo = false) {
   const message = useMessage();
@@ -73,30 +79,24 @@ export function useGameRoom(history = false, solo = false) {
     deadline.value = view.remaining === null ? null : now.value + view.remaining * 1000;
   }
   watch([code, token], ([current, credential], _, cleanup) => {
-    const controller = new AbortController();
-    cleanup(() => controller.abort());
     room.value = null; deadline.value = null; syncError.value = '';
     if (!current || !credential) return;
-    async function sync() {
-      while (!controller.signal.aborted) {
-        try {
-          readCredential();
-          if (token.value !== credential || code.value !== current) return;
-          const after = room.value ? `?after=${room.value.version}` : '';
-          const view = await api<LiveRoomView>(`${base}/${current}${after}`, { signal: controller.signal, headers: { 'X-Room-Token': credential } });
-          if (controller.signal.aborted || !refresh(current, credential)) return;
-          error.value = ''; syncError.value = ''; apply(view);
-        } catch (cause) {
-          if (controller.signal.aborted) return;
-          if (cause instanceof ApiError && [403, 404].includes(cause.status)) {
-            invalidate(current, credential, cause.message); return;
-          }
-          syncError.value = '连接中断，正在重新连接…';
-          await new Promise(resolve => window.setTimeout(resolve, 1500));
-        }
+    cleanup(startRoomSync(async (snapshot, signal) => {
+      readCredential();
+      if (token.value !== credential || code.value !== current) return false;
+      const after = !snapshot && room.value ? `?after=${room.value.version}` : '';
+      try {
+        const view = await api<LiveRoomView>(`${base}/${current}${after}`, { signal, headers: { 'X-Room-Token': credential } });
+        signal.throwIfAborted();
+        if (!refresh(current, credential)) return false;
+        error.value = ''; apply(view);
+        return true;
+      } catch (cause) {
+        if (signal.aborted || !lostMembership(cause)) throw cause;
+        invalidate(current, credential, cause.message);
+        return false;
       }
-    }
-    void sync();
+    }, status => { syncError.value = status; }));
   }, { immediate: true });
 
   async function enter(nickname: string, target: string, create?: { settings: Settings; filters: FilterInput }) {
@@ -128,7 +128,7 @@ export function useGameRoom(history = false, solo = false) {
     if (!credential || token.value !== credential) return;
     if (!background) { busy.value = true; error.value = ''; }
     try {
-      const result = await api<LiveRoomView>(`${base}/${view.code}/actions`, { method: 'POST', headers: { 'X-Room-Token': credential },
+      const result = await api<LiveRoomView>(`${base}/${view.code}/actions`, { method: 'POST', signal: AbortSignal.timeout(18000), headers: { 'X-Room-Token': credential },
         body: JSON.stringify({ ...fields, action, stage: view.stage, match_id: view.match_id }) });
       if (action === 'leave' && !result.players.some(player => player.id === result.me)) forgetRoomCredential(key(view.code), credential);
       else refresh(view.code, credential);
@@ -144,11 +144,8 @@ export function useGameRoom(history = false, solo = false) {
       return result;
     } catch (cause) {
       if (view.code !== code.value || token.value !== credential) return;
+      if (lostMembership(cause)) { invalidate(view.code, credential, cause.message); return; }
       if (cause instanceof ApiError) {
-        if (cause.status === 404 || (cause.status === 403 && ['你已被房主移出房间', '请重新加入房间'].includes(cause.message))) {
-          invalidate(view.code, credential, cause.message);
-          return;
-        }
         const winnerId = cause.headers?.get('X-Room-Player-Id');
         const players = room.value?.players ?? view.players;
         const winner = winnerId && players.find(player => player.id === Number(winnerId));
@@ -157,7 +154,7 @@ export function useGameRoom(history = false, solo = false) {
           return;
         }
       }
-      if (!background) message.error((cause as Error).message);
+      if (!background) message.error(cause instanceof ApiError ? cause.message : '未收到服务器确认，请查看对局状态后再重试');
     }
     finally { if (!background) busy.value = false; }
   }

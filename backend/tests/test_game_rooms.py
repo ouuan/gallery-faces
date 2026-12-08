@@ -571,6 +571,43 @@ def test_closed_room_allows_lobby_join_and_member_reconnect(client, match):
     assert state(2)['players'][2]['online']
 
 
+def test_room_polls_checkpoint_each_active_player(match, monkeypatch):
+    _, state, _, now = match
+    writes = []
+    persist = game_rooms.persist
+
+    def record(room):
+        persist(room)
+        writes.append(room.version)
+
+    monkeypatch.setattr(game_rooms, 'persist', record)
+    version = state()['version']
+    now[0] += 1
+    state(1)
+    assert not writes
+    now[0] += game_rooms.PRESENCE_CHECKPOINT_SECONDS
+    state(); state()
+    assert writes == [version]
+    state(1); state(1)
+    assert writes == [version, version]
+    now[0] += 31
+    updated = state()
+    assert not updated['players'][1]['online'] and writes[-1] == updated['version'] > version
+    recovered = state(1)
+    assert recovered['players'][1]['online'] and writes[-1] == recovered['version'] > updated['version']
+
+
+def test_full_poll_capacity_still_allows_snapshot(client, match, monkeypatch):
+    _, state, _, _ = match
+    view = state()
+    path = f"{BASE}/{view['code']}"
+    headers = {'X-Room-Token': game_rooms.rooms[view['code']].players[1].token}
+    monkeypatch.setattr(game_rooms, 'polls', 32)
+    busy = client.get(path, params={'after': view['version']}, headers=headers)
+    assert busy.status_code == 503 and int(busy.headers['Retry-After']) > 0
+    assert client.get(path, headers=headers).json()['me'] == view['me']
+
+
 def test_grid_round_privacy_timing_and_rescore(match):
     join, state, act, now = match
     act('settings', settings={'grid': True, 'grid_size': 5, 'grid_seconds': 0.5, 'continue_seconds': 0})
@@ -698,6 +735,16 @@ def test_grid_competing_correct_answers_score_once(match):
     players = act('finish')['players']
     assert sum(player['correct'] for player in players) == 1
     assert all(player['correct_cells'] == player['correct'] for player in players)
+
+
+def test_grid_winner_repeating_answer_receives_current_state(match):
+    _, _, act, now = match
+    act('settings', settings={'grid': True})
+    act('start'); start = load_grid(act)
+    now[0] += 0.25
+    reveal = act('answer', 1, stage=start['stage'], choice=1)
+    assert act('answer', 1, stage=start['stage'], choice=1) == reveal
+    assert act('answer', 1, stage=start['stage'], choice=2, status=409)['detail'] == '你已答对，本题不能再作答'
 
 
 def test_grid_life_only_eliminates_attempted_wrong_answer(match):
