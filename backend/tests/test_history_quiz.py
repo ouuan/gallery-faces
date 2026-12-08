@@ -170,7 +170,9 @@ def test_history_room_midpoint_timeout_backfill_and_reconnect(client, monkeypatc
     def join(name):
         return client.post(path + '/join', json={'nickname': name}).json()
     def read(who):
-        return client.get(path, headers=headers(who)).json()
+        response = client.get(path, headers=headers(who))
+        response.raise_for_status()
+        return response.json()
     def act(who, action, status=200, view=None, **fields):
         if view is None:
             view = read(who)
@@ -181,21 +183,23 @@ def test_history_room_midpoint_timeout_backfill_and_reconnect(client, monkeypatc
     def preload(*members):
         view = read(member)
         for participant in members:
-            act(participant, 'image_loaded', view=view)
+            view = act(participant, 'image_loaded', view=view)
+        return view
 
     guest = join('乙')
     act(member, 'start')
     act(guest, 'start_ready')
     assert client.get(path.replace('history-quiz', 'face-game'), headers=headers(member)).status_code == 404
     for round_number in range(1, 5):
-        preload(member, guest)
+        view = preload(member, guest)
         if round_number == 4:
             late = join('丙')
-            assert read(late)['history']['total_deviations']['3'] == 9
-            assert read(late)['history']['scores']['3'] == 0
-            act(late, 'answer', guess_date='2026-01-08')
-        act(member, 'answer', 422, guess_date='2026-01-11')
-        act(member, 'answer', guess_date='2026-01-07')
+            view = read(late)
+            assert view['history']['total_deviations']['3'] == 9
+            assert view['history']['scores']['3'] == 0
+            view = act(late, 'answer', view=view, guess_date='2026-01-08')
+        act(member, 'answer', 422, view=view, guess_date='2026-01-11')
+        act(member, 'answer', view=view, guess_date='2026-01-07')
         game_rooms.rooms.clear()
         act(member, 'answer', 409, guess_date='2026-01-08')
         pending = read(guest)
@@ -209,10 +213,11 @@ def test_history_room_midpoint_timeout_backfill_and_reconnect(client, monkeypatc
         assert revealed['history']['guesses'] == ({'1': '2026-01-07', '3': '2026-01-08'} if round_number == 4 else {'1': '2026-01-07'})
         assert revealed['history']['total_deviations']['1'] == round_number
         assert revealed['history']['total_deviations']['2'] == 3 * round_number
-        act(guest, 'draft', 409)
-        act(member, 'ready'); act(guest, 'ready')
+        act(guest, 'draft', 409, view=revealed)
+        view = act(member, 'ready', view=revealed)
+        view = act(guest, 'ready', view=view)
         if round_number == 4:
-            act(late, 'ready')
+            act(late, 'ready', view=view)
     preload(member, guest, late)
     for _ in range(2):
         view = read(late)

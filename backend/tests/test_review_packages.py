@@ -22,18 +22,19 @@ def seed(count=1):
         return [image(conn) for _ in range(count)]
 
 
+def completed_job(client, path):
+    packages.executor.submit(lambda: None).result(timeout=10)
+    response = client.get(path)
+    response.raise_for_status()
+    return response.json()
+
+
 def export(client, *, expected_status='ready', **params):
     response = client.post(BASE + '/exports', json=dict(state='all', **params))
     assert response.status_code == 202, response.text
     batch = response.json()['id']
-    for _ in range(200):
-        status = client.get(BASE + '/exports/' + batch).json()
-        if status['status'] != 'building':
-            assert status['status'] == expected_status, status
-            break
-        time.sleep(0.02)
-    else:
-        pytest.fail('Package generation did not finish')
+    status = completed_job(client, BASE + '/exports/' + batch)
+    assert status['status'] == expected_status, status
     return batch
 
 
@@ -49,14 +50,10 @@ def upload(client, batch, ops, files=None):
         name, raw = 'result.zip', stream.getvalue()
     response = client.post(BASE + '/imports', files={'file': (name, raw)})
     assert response.status_code == 202, response.text
-    for _ in range(200):
-        job = client.get(BASE + '/imports/' + response.json()['id']).json()
-        if job['status'] not in ('queued', 'running'):
-            assert job['status'] in ('done', 'failed')
-            assert job['error'] != '导入失败，请检查文件后重试', job
-            return job
-        time.sleep(0.02)
-    pytest.fail('Result import did not finish')
+    job = completed_job(client, BASE + '/imports/' + response.json()['id'])
+    assert job['status'] in ('done', 'failed')
+    assert job['error'] != '导入失败，请检查文件后重试', job
+    return job
 
 
 def suggestion(kind, identifier, image_id, **params):
