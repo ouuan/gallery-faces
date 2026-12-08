@@ -13,7 +13,7 @@ import { useConfirm } from './confirm';
 import type { Settings } from './use-game-room';
 import { emptyFilter, type Filter } from './filters';
 
-const props = defineProps<{ history?: boolean; solo?: boolean; loading?: boolean }>();
+const props = defineProps<{ history?: boolean; solo?: boolean; loading?: boolean; tooFewPeople: boolean }>();
 const settings = defineModel<Settings>({ required: true });
 const filter = defineModel<Filter>('filter', { required: true });
 const emptySelection = defineModel<boolean>('emptySelection', { required: true });
@@ -55,6 +55,11 @@ const allTeamsSelected = computed(() => teams.value.length > 0 && selectedTeams.
 function setPeople(people: number[]) {
   emptySelection.value = !people.length;
   filter.value = { ...filter.value, people };
+}
+function updateFilter(value: Filter) {
+  if (value.people.length) emptySelection.value = false;
+  else if (!props.history && filter.value.people.length) emptySelection.value = true;
+  filter.value = value;
 }
 function setTeams(selection: typeof teams.value) {
   preferredTeams.value = selection.map(team => team.id);
@@ -134,7 +139,7 @@ onMounted(async () => {
     </div>
     <div :id="`${id}-panel`" role="tabpanel" :aria-labelledby="`${id}-tab-${full}`">
     <div v-if="full" class="setup-panes"><GameRoomSettings v-model="settings" :history="history" :solo="solo" />
-      <div><GameFilterEditor :model-value="filter" :face="!history || settings.cropped" @update:model-value="value => { filter = value; if (value.people.length) emptySelection = false }" />
+      <div><GameFilterEditor :model-value="filter" :face="!history || settings.cropped" @update:model-value="updateFilter" />
         <button v-if="emptySelection" type="button" class="text-button" @click="emptySelection = false">使用全部人物</button></div>
     </div>
     <div v-else class="setup-panes"><div>
@@ -160,13 +165,13 @@ onMounted(async () => {
         <div v-else class="team-options"><button v-for="team in teams" :key="team.id" type="button" :aria-pressed="selectedTeams.some(item => item.id === team.id)" :style="{ '--team-color': team.color ?? undefined }" @click="selectTeam(team.id)">
           <i aria-hidden="true" /><span><strong>{{ team.name }}</strong><small>{{ team.members.length }} 人</small></span><Check :size="17" aria-hidden="true" />
         </button></div>
-        <p v-if="!loading && memberTeam && emptySelection">请至少选择一位人物</p>
+        <p v-if="history && !loading && memberTeam && emptySelection">请至少选择一位人物</p>
         <p v-else-if="!loading && !memberTeam && (emptySelection || !teams.length)">{{ teams.length ? '请选择分组，或在完整设置中选择人物' : '暂无已设色的人物分组，可在完整设置中选择人物' }}</p>
       </fieldset>
     </div>
     </div>
   </section>
-  <div class="launch-row"><strong aria-label="开局摘要">{{ summary }}</strong><slot /></div>
+  <div class="launch-row"><div><strong aria-label="开局摘要">{{ summary }}</strong><div v-if="rosterReady && !loading && tooFewPeople" role="status">请至少选择两位人物</div></div><slot /></div>
 </template>
 
 <style scoped>

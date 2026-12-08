@@ -186,7 +186,15 @@ const showGuess = computed(() => inRound.value && !!record.value?.correct_date);
 const showRank = computed(() => !beforeStart.value && (!record.value || record.value.settled > 0));
 const isJoin = computed(() => Boolean(code.value) || joining.value);
 const previewCode = computed(() => isJoin.value && !token.value ? code.value || joinCode.value.trim().toUpperCase() : '');
-const entryDisabled = computed(() => (!props.solo && !nickname.value.trim()) || (isJoin.value ? previewCode.value.length !== 6 : loadingDefaults.value || emptySelection.value || !!rangeError(filters.value.start, filters.value.end)));
+function tooFewPeople(filter: Filter, empty: boolean) {
+  if (props.history) return false;
+  const selected = new Set(filter.people);
+  const count = selected.size ? library.people.filter(person => selected.has(person.id)).length : library.people.length;
+  return empty || count < 2;
+}
+const tooFewSelected = computed(() => tooFewPeople(filters.value, emptySelection.value));
+const tooFewDraft = computed(() => tooFewPeople(draftFilters.value, draftEmpty.value));
+const entryDisabled = computed(() => (!props.solo && !nickname.value.trim()) || (isJoin.value ? previewCode.value.length !== 6 : loadingDefaults.value || emptySelection.value || tooFewSelected.value || !!rangeError(filters.value.start, filters.value.end)));
 const preview = ref<components['schemas']['RoomPreview'] | null>(null), previewError = ref('');
 const phaseHeading = ref<HTMLElement | null>(null);
 const readyButton = ref<InstanceType<typeof NButton> | null>(null);
@@ -261,7 +269,7 @@ async function saveSettings() {
         <GameFilterSummary :filter="fromQuery(preview.filters)" />
       </div>
       <p v-else-if="previewCode.length === 6" role="status">{{ previewError || '正在读取房间信息…' }}</p></div>
-      <GameSetup v-if="!isJoin" :key="setupRevision" v-model="settings" v-model:filter="filters" v-model:empty-selection="emptySelection" :loading="loadingDefaults" :history="history" :solo="solo"><n-button type="primary" attr-type="submit" :loading="busy" :disabled="entryDisabled">{{ solo ? '开始挑战' : '创建并进入' }}<ArrowRight :size="18" aria-hidden="true" /></n-button></GameSetup>
+      <GameSetup v-if="!isJoin" :key="setupRevision" v-model="settings" v-model:filter="filters" v-model:empty-selection="emptySelection" :too-few-people="tooFewSelected" :loading="loadingDefaults" :history="history" :solo="solo"><n-button type="primary" attr-type="submit" :loading="busy" :disabled="entryDisabled">{{ solo ? '开始挑战' : '创建并进入' }}<ArrowRight :size="18" aria-hidden="true" /></n-button></GameSetup>
       <n-button v-else type="primary" attr-type="submit" :loading="busy" :disabled="entryDisabled">进入房间</n-button>
     </form>
     <p v-else-if="!room" role="status">正在连接房间…</p>
@@ -335,7 +343,7 @@ async function saveSettings() {
       <div v-if="!solo" :class="{ 'lobby-layout': room.phase === 'lobby' && !editing }">
       <section v-if="room.phase === 'lobby'" class="entry lobby-entry" :class="{ 'setup-entry': editing }">
         <h2 ref="phaseHeading" tabindex="-1">等待开局 · {{ online }}/12 人</h2>
-        <GameSetup v-if="editing" v-model="draftSettings" v-model:filter="draftFilters" v-model:empty-selection="draftEmpty" :history="history"><div class="actions"><n-button type="primary" :disabled="busy || draftEmpty || !!rangeError(draftFilters.start, draftFilters.end)" @click="saveSettings">保存设置</n-button><n-button quaternary @click="editing = false">取消</n-button></div></GameSetup>
+        <GameSetup v-if="editing" v-model="draftSettings" v-model:filter="draftFilters" v-model:empty-selection="draftEmpty" :too-few-people="tooFewDraft" :history="history"><div class="actions"><n-button type="primary" :disabled="busy || draftEmpty || tooFewDraft || !!rangeError(draftFilters.start, draftFilters.end)" @click="saveSettings">保存设置</n-button><n-button quaternary @click="editing = false">取消</n-button></div></GameSetup>
         <template v-else>
           <div v-if="host" class="actions"><n-button type="primary" :disabled="busy || online < 2" @click="act('start')">开始对战</n-button><n-button :disabled="busy" @click="editSettings">修改设置</n-button></div>
           <p v-else>等待房主开始对战</p>

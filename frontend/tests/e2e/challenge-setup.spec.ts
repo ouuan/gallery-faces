@@ -95,7 +95,10 @@ test('quick setup restores a partial selection on reload and selects the whole g
   await page.reload();
   await expect(third).toHaveAttribute('aria-pressed', 'true');
   await expect(second).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByRole('button', { name: '开始挑战' })).toBeDisabled();
+  await expect(page.getByText('请至少选择两位人物')).toBeVisible();
   await members.getByRole('button', { name: '选用整组' }).click();
+  await expect(page.getByRole('button', { name: '开始挑战' })).toBeEnabled();
   await expect(page.getByRole('button', { name: '二组 2 人' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page).toHaveURL(/people=2-3/);
 });

@@ -10,6 +10,18 @@ from test_workflows import client
 BASE = '/api/v1/face-game/rooms'
 
 
+def test_face_game_requires_two_distinct_people(client):
+    with db.connect(True) as conn:
+        conn.execute("INSERT INTO people(id,name) VALUES(1,'甲')")
+    for people in ('', '1', '1,1', '1-2'):
+        response = client.post(BASE, json={'nickname': '甲', 'filters': {'people': people}})
+        assert response.status_code == 422 and response.json()['detail'] == '请至少选择两位人物'
+    with db.connect(True) as conn:
+        conn.execute("INSERT INTO people(id,name) VALUES(2,'乙')")
+    for people in ('', '1-2'):
+        assert client.post(BASE, json={'nickname': '甲', 'filters': {'people': people}}).status_code == 201
+
+
 @pytest.fixture
 def match(client, monkeypatch):
     now = [1000.0]
@@ -111,6 +123,7 @@ def test_filter_changes_are_validated_before_start(match):
     _, state, act, _ = match
     original = state()
     act('settings', 1, status=403, filters={})
+    act('settings', status=422, filters={'people': '1'})
     act('settings', status=400, settings={'cropped': False}, filters={'start': 'invalid'})
     assert state()['filters'] == original['filters'] and state()['settings'] == original['settings']
     act('settings', filters={'publishers': 'x:absent'})

@@ -1661,6 +1661,16 @@ def feedback_create(image_id: int, body: FeedbackInput, request: Request):
         return dict(db.execute("SELECT * FROM feedback WHERE id=?", (feedback_id,)).fetchone())
 
 
+def face_game_scope(filters):
+    scope = game_scope(filters)
+    ids = scope[0]
+    where = f' WHERE id IN ({placeholders(ids)})' if ids else ''
+    with connect() as conn:
+        if len(conn.execute(f'SELECT id FROM people{where} LIMIT 2', ids).fetchall()) < 2:
+            fail('请至少选择两位人物', 422)
+    return scope
+
+
 def draw_room_question(filters, previous, settings):
     with MediaRead() as reads:
         question = draw_game_question(reads, game_scope(filters), previous and previous['group_id'],
@@ -1677,7 +1687,7 @@ def save_room_feedback(question, proposal, request):
     return feedback_create(question['image_id'], body, request)
 
 
-app.include_router(game_rooms.router(draw_room_question, game_scope, save_room_feedback))
+app.include_router(game_rooms.router(draw_room_question, face_game_scope, save_room_feedback))
 app.include_router(game_boards.router(parse_people_publishers, date_bounds))
 app.include_router(game_admin.router(admin))
 app.include_router(announcements.router(admin))
