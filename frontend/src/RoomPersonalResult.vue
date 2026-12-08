@@ -10,7 +10,8 @@ import type { RoomView } from './use-game-room';
 
 const props = defineProps<{ gameName: string; name: string; rules: string; filter: Filter; setupRoute: RouteLocationRaw; room: RoomView; player: RoomView['players'][number]; rank: number | null; tied: boolean }>();
 const totalDeviation = computed(() => props.room.history?.total_deviations[props.player.id] ?? 0);
-const place = computed(() => props.rank ? `${props.tied ? '并列第' : '第'} ${props.rank} 名` : '暂无名次');
+const place = computed(() => props.rank ? `${props.tied ? '并列第' : '第'} ${props.rank} 名` : props.room.phase === 'finished' ? '暂无名次' : '');
+const pending = computed(() => props.player.settlement === 'pending' ? '本题成绩待结算' : '');
 const performance = computed(() => {
   const { room, player } = props;
   if (room.history) return [
@@ -33,13 +34,14 @@ onMounted(() => {
 
 <template>
   <GameResultCard :game-name="gameName" :rules="rules" :filter="filter" :setup-route="setupRoute" role="group" labelled-by="my-result-title"
-    :lines="[`${gameName} · 多人对战`, name, `${place} · 共 ${room.players.length} 位玩家`, performance.join(' · ')]">
+    :lines="[`${gameName} · 多人对战`, name, place && `${place} · 共 ${room.players.length} 位玩家`, performance.join(' · '), pending].filter(Boolean)">
     <div class="result-identity"><span>{{ gameName }} · 多人对战</span><strong>{{ name }}</strong></div>
     <h2 id="my-result-title" ref="heading" tabindex="-1">我的战绩</h2>
     <div class="personal-score">
-      <div class="place"><strong>{{ place }}</strong><span>共 {{ room.players.length }} 位玩家</span></div>
+      <div v-if="place" class="place"><strong>{{ place }}</strong><span>共 {{ room.players.length }} 位玩家</span></div>
       <div class="measures"><strong>{{ performance[0] }}</strong><div><span v-for="metric in performance.slice(1)" :key="metric">{{ metric }}</span></div></div>
     </div>
+    <p v-if="pending" role="status">{{ pending }}</p>
   </GameResultCard>
 </template>
 

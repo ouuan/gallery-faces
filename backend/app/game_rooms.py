@@ -669,7 +669,7 @@ class Room:
         if action in ('force_start', 'settings', 'kick') or (action == 'start' and self.phase == 'lobby'):
             check(key == self.host, '仅房主可操作', 403)
         if action in ('image_loaded', 'answer', 'give_up', 'ready', 'draft', 'cancel', 'submit', 'vote'):
-            check(not player.finishing, '你已结束本局，正在观战', 403)
+            check(not player.finishing, '你已结束本局', 403)
             check(key in self.playing and not player.withdrawn, '已淘汰，只能观战' if self.settings.single_life else '从下一题起参赛', 403)
         if action == 'kick':
             check(self.phase == 'lobby', '仅可在开局前移出玩家')
