@@ -116,6 +116,8 @@ def connect(write=False, *, wait=True):
     db = sqlite3.connect(DATA / "gallery.sqlite3", timeout=(1 if public else 30) if wait else 0)
     db.row_factory = sqlite3.Row
     db.create_function('post_identity', 2, post_identity, deterministic=True)
+    from .duplicate_index import stored_tokens
+    db.create_function('duplicate_tokens', 1, stored_tokens, deterministic=True)
     db.execute("PRAGMA foreign_keys=ON")
     if public:
         from time import monotonic
@@ -361,6 +363,9 @@ def init():
                 db.execute("ALTER TABLE images ADD COLUMN display_mode TEXT NOT NULL DEFAULT 'legacy'")
             db.execute("CREATE INDEX IF NOT EXISTS legacy_display ON images(id) WHERE display_mode='legacy' AND hidden=0")
             db.execute('UPDATE schema_version SET version=25')
+        if db.execute('SELECT version FROM schema_version').fetchone()[0] < 26:
+            duplicate_index.migrate_storage(db)
+            db.execute('UPDATE schema_version SET version=26')
     from .download_accounts import migrate_cookies
     migrate_cookies()
     with startup_phase('interrupted restore cleanup scan'), connect(True) as db:

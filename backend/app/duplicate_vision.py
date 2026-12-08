@@ -7,6 +7,7 @@ from PIL import Image
 
 VERSION = 1
 FEATURE_SIDE = 960
+POINTS_PER_CELL = 8
 PROJECTIONS = np.random.default_rng(7142).standard_normal((128, 60)).astype(np.float32)
 PROJECTIONS -= PROJECTIONS.mean(axis=0)
 
@@ -78,7 +79,7 @@ def extract(pixels):
     for index, point in enumerate(points):
         cell = (int(4 * point.pt[0] / gray.shape[1]), int(4 * point.pt[1] / gray.shape[0]))
         cells.setdefault(cell, []).append(index)
-    indices = [index for cell in cells.values() for index in sorted(cell, key=lambda idx: -points[idx].response)[:24]]
+    indices = [index for cell in cells.values() for index in sorted(cell, key=lambda idx: -points[idx].response)[:POINTS_PER_CELL]]
     coords = np.array([points[index].pt for index in indices], dtype=np.float32) / scale
     return Features(rect, trimmed, coords, descriptors[indices].astype(np.uint8))
 

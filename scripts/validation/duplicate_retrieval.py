@@ -21,14 +21,21 @@ def add_image(connection, path, group, size, digest):
         VALUES(?,?,?,?,?,?)''', (str(path), str(path), *size, group, digest)).lastrowid
 
 
-def seed_noise(count):
+def seed_noise(count, words_per_image):
     rng = random.Random(34102)
-    with db.connect(True) as connection:
-        group = connection.execute('INSERT INTO duplicate_groups DEFAULT VALUES').lastrowid
-        for number in range(count):
-            identifier = add_image(connection, f'noise-{number}', group, (512, 512), f'{rng.getrandbits(64):016x}')
-            connection.executemany('INSERT INTO duplicate_words VALUES(?,?)',
-                                   ((word, identifier) for word in rng.sample(range(3 << 20), 24)))
+    word_rng = np.random.default_rng(924)
+    for start in range(0, count, 250):
+        with db.connect(True) as connection:
+            group = connection.execute('INSERT INTO duplicate_groups DEFAULT VALUES').lastrowid
+            for number in range(start, min(start + 250, count)):
+                identifier = add_image(connection, f'noise-{number}', group, (512, 512), f'{rng.getrandbits(64):016x}')
+                if words_per_image == 24:
+                    words = sorted(rng.sample(range(3 << 20), 24))
+                else:
+                    common = words_per_image // 5
+                    words = np.unique(np.concatenate((word_rng.integers(0, 3 << 20, words_per_image - common),
+                                                      word_rng.integers(0, 8192, common)))).tolist()
+                duplicate_index.save_words(connection, identifier, words)
 
 
 def generated(directory, sources):
@@ -53,11 +60,11 @@ def generated(directory, sources):
     return labels
 
 
-def benchmark(directory, paths, labels, probes, noise):
+def benchmark(directory, paths, labels, probes, noise, words_per_image):
     db.DATA = directory / 'db'
     db.init()
     if noise:
-        seed_noise(noise)
+        seed_noise(noise, words_per_image)
     by_id, ids = {}, {}
     started = perf_counter()
     with db.connect(True) as connection:
@@ -107,12 +114,13 @@ def benchmark(directory, paths, labels, probes, noise):
                     errors[kind] += bool(record and record[0] == 'auto' and kind not in ('whole', 'padding'))
             index_bytes = connection.execute("SELECT sum(pgsize) FROM dbstat WHERE name LIKE 'duplicate_%'").fetchone()[0]
     burst_ids = {path for left, right, kind in labels if kind == 'burst' for path in (left, right)}
-    print(json.dumps(dict(images=len(paths), synthetic_background=noise, labels=totals, retrieved=found,
+    print(json.dumps(dict(images=len(paths), synthetic_background=noise, noise_words=words_per_image,
+                          retrieval_probes=len(retrieval), labels=totals, retrieved=found,
                           queued_or_merged=verified, incorrect_auto=errors,
                           burst_pairs_per_100=100 * verified['burst'] / len(burst_ids) if burst_ids else None,
                           index_images_per_second=index_rate, index_bytes=index_bytes,
                           scan_images_per_second=len(retrieval) / (sum(retrieval) + sum(verification)),
-                          retrieval_p95_ms=1000*np.percentile(retrieval, 95),
+                          retrieval_p50_ms=1000*np.median(retrieval), retrieval_p95_ms=1000*np.percentile(retrieval, 95),
                           verification_p95_ms=1000*np.percentile(verification, 95),
                           reads_p95=float(np.percentile(opens, 95))), indent=2))
 
@@ -123,10 +131,11 @@ def main():
     parser.add_argument('--labels', type=Path)
     parser.add_argument('--generate', action='store_true')
     parser.add_argument('--noise', type=int, default=0)
+    parser.add_argument('--noise-words', type=int, default=24)
     parser.add_argument('--probes', type=int, default=50)
     args = parser.parse_args()
     paths = sorted(path.resolve() for path in args.photos.rglob('*') if path.suffix.lower() in importer.EXTENSIONS)
-    if not paths or args.probes < 1 or args.noise < 0 or (args.generate and args.labels):
+    if not paths or args.probes < 1 or args.noise < 0 or not 1 <= args.noise_words <= 1152 or (args.generate and args.labels):
         parser.error('Supply photos, positive probes, and at most one label source')
     with ExitStack() as stack:
         root = Path('/tmp/gallery-faces')
@@ -139,7 +148,7 @@ def main():
         elif args.labels:
             labels = [((args.photos / left).resolve(), (args.photos / right).resolve(), kind)
                       for left, right, kind in json.loads(args.labels.read_text())]
-        benchmark(directory, paths, labels, args.probes, args.noise)
+        benchmark(directory, paths, labels, args.probes, args.noise, args.noise_words)
 
 
 if __name__ == '__main__':

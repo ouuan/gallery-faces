@@ -40,7 +40,8 @@ def step():
 def run(stop):
     while not stop.is_set():
         try:
-            worked = step()
+            worked = duplicate_index.compress_batch()
+            worked = step() or worked
         except Exception:
             logging.getLogger(__name__).exception('Could not advance duplicate backfill')
             worked = False

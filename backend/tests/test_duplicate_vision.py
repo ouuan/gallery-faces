@@ -5,7 +5,7 @@ from PIL import Image
 from skimage import data
 
 from app import db, duplicate_backfill, duplicate_index, duplicate_vision, importer
-from test_workflows import client
+from test_workflows import client, image
 
 
 def store(tmp_path, number, pixels):
@@ -66,7 +66,7 @@ def test_backfill_defers_and_resumes_using_local_original(client, tmp_path, monk
         connection.execute('DELETE FROM duplicate_decisions')
         connection.execute('DELETE FROM duplicate_checks')
         connection.execute('DELETE FROM duplicate_features')
-        connection.execute('DELETE FROM duplicate_words')
+        connection.execute('DELETE FROM duplicate_word_lists')
         connection.execute('INSERT INTO duplicate_backfill(image_id) SELECT id FROM images')
         row = connection.execute('SELECT * FROM images WHERE id=?', (second,)).fetchone()
     monkeypatch.setattr(duplicate_index.media_cache, 'start_recovery', lambda *_: pytest.fail('background network fetch'))
@@ -110,3 +110,59 @@ def test_segment_lookup_preserves_radius_and_uses_indexes(client, tmp_path):
         assert any('duplicate_phash_0' in row[3] for row in plan)
         connection.execute("UPDATE images SET phash='0007000700070003' WHERE id=?", (first,))
         assert not duplicate_index.hash_candidates(connection, ['0'])
+
+
+def test_legacy_feature_storage_migrates_without_media(client, monkeypatch):
+    monkeypatch.setattr(duplicate_index, 'pixels', lambda *_: pytest.fail('migration opened media'))
+    original = duplicate_vision.extract(data.astronaut())
+    with monkeypatch.context() as legacy_settings:
+        legacy_settings.setattr(duplicate_vision, 'POINTS_PER_CELL', 24)
+        legacy_features = duplicate_vision.extract(data.astronaut())
+    with db.connect(True) as connection:
+        first, second = [image(connection, faces=False) for _ in range(2)]
+        connection.execute('UPDATE images SET width=512,height=512')
+        words = legacy_features.words()
+        connection.execute('CREATE TABLE duplicate_words(word INTEGER,image_id INTEGER,PRIMARY KEY(word,image_id)) WITHOUT ROWID')
+        connection.execute('CREATE INDEX duplicate_image_words ON duplicate_words(image_id,word)')
+        connection.execute('CREATE TABLE duplicate_word_counts(word INTEGER PRIMARY KEY, documents INTEGER)')
+        connection.executemany('INSERT INTO duplicate_words VALUES(?,?)',
+                               ((word, identifier) for identifier in (first, second) for word in words))
+        connection.execute('DROP INDEX duplicate_uncompacted')
+        connection.execute('ALTER TABLE duplicate_features DROP COLUMN compressed')
+        connection.execute('''INSERT INTO duplicate_features(image_id,version,rect,trimmed_hash,points,descriptors)
+            VALUES(?,1,'[0,0,512,512]',NULL,?,?)''',
+                           (first, legacy_features.points.tobytes(), legacy_features.descriptors.tobytes()))
+        connection.execute('UPDATE schema_version SET version=25')
+    db.init()
+    with db.connect() as connection:
+        assert connection.execute('SELECT version FROM schema_version').fetchone()[0] == 26
+        row = connection.execute('SELECT * FROM images WHERE id=?', (first,)).fetchone()
+        assert duplicate_index.candidates(connection, row, original) == [second]
+        assert not connection.execute("SELECT 1 FROM sqlite_schema WHERE name IN ('duplicate_words','duplicate_image_words','duplicate_word_counts')").fetchone()
+    assert np.array_equal(duplicate_index.features(row).descriptors, legacy_features.descriptors)
+    assert duplicate_index.compress_batch()
+    db.init()
+    assert not duplicate_index.compress_batch()
+    restored = duplicate_index.features(row)
+    assert np.array_equal(restored.points, original.points)
+    assert np.array_equal(restored.descriptors, original.descriptors)
+    with db.connect(True) as connection:
+        assert connection.execute('SELECT length(descriptors) FROM duplicate_features').fetchone()[0] < original.descriptors.nbytes
+        connection.execute('DELETE FROM sources WHERE image_id=?', (second,))
+        connection.execute('DELETE FROM images WHERE id=?', (second,))
+        term = format(original.words()[0], 'x')
+        assert [item[0] for item in connection.execute('SELECT rowid FROM duplicate_postings(?)', (term,))] == [first]
+
+
+def test_word_frequency_cutoff_includes_hidden_documents(client):
+    with db.connect(True) as connection:
+        group = connection.execute('INSERT INTO duplicate_groups DEFAULT VALUES').lastrowid
+        for identifier in range(1, 258):
+            connection.execute('INSERT INTO images(id,sha256,filename,width,height,group_id,hidden) VALUES(?,?,?,1,1,?,?)',
+                               (identifier, str(identifier), 'test.jpg', group, identifier > 2))
+            duplicate_index.save_words(connection, identifier, [0, 10, 16] if identifier <= 2 else [0])
+        row = connection.execute('SELECT * FROM images WHERE id=1').fetchone()
+        descriptor = duplicate_vision.extract(np.zeros((30, 30, 3), np.uint8))
+        assert duplicate_index.candidates(connection, row, descriptor) == []
+        connection.execute('DELETE FROM images WHERE id=257')
+        assert duplicate_index.candidates(connection, row, descriptor) == [2]
