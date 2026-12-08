@@ -208,6 +208,9 @@ def test_decode_padding_nms_and_coordinates(size, height, width, rh, rw, ratio):
     outputs[0][index : index + 2] = 0.3
     assert model._detect(image, size) == []
     assert len(model._detect(image, size, threshold=0.3)) == 1
+    outputs[0] = outputs[0][:-1]
+    with pytest.raises(ValueError, match='Unexpected SCRFD output shapes'):
+        model._detect(image, size)
 
 
 def test_recognition_rgb_normalization_and_alignment(monkeypatch):

@@ -1,4 +1,5 @@
 import argparse
+import logging
 import os
 import signal
 import threading
@@ -234,6 +235,7 @@ def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
         "-m",
         "app.downloader",
         "--ignore-config",
+        "--verbose",
         "-D",
         str(directory),
         "-o",
@@ -256,10 +258,8 @@ def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
         command += ["--cookies", str(attempt / 'cookies.txt')]
     command += [payload["url"]]
     policy_report = attempt / "policy-error.txt"
-    # Never capture downloader output: it can contain cookies, signed URLs, or credentials.
-    # The separate report contains only a policy reason and network destination.
-    with subprocess.Popen(
-        command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=sliced,
+    with tempfile.TemporaryFile(dir=attempt) as diagnostics, subprocess.Popen(
+        command, stdout=subprocess.DEVNULL, stderr=diagnostics, start_new_session=sliced,
         env={
             **os.environ,
             "DATA_DIR": str(DATA),
@@ -311,6 +311,13 @@ def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
         if sliced and process.returncode == 75 and not policy_report.exists():
             raise YieldRound()
         if process.returncode:
+            length = diagnostics.seek(0, os.SEEK_END)
+            diagnostics.seek(max(0, length - 16 * 1024))
+            logging.getLogger(__name__).error(
+                'Downloader failed (platform=%s task=%s image=%s exit=%s): %s',
+                platform, task['id'] if task else None, restore_id, process.returncode,
+                diagnostics.read(16 * 1024).decode('utf-8', errors='replace').strip() or '(no stderr)',
+            )
             try:
                 policy_reason = policy_report.read_text(encoding="utf-8").strip()
             except (OSError, UnicodeError):

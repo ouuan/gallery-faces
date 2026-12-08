@@ -181,6 +181,8 @@ class Vision:
                     options = ort.SessionOptions()
                     options.intra_op_num_threads = options.inter_op_num_threads = 1
                     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                    if name == "scrfd.onnx":
+                        options.log_severity_level = 3
                     _sessions[key] = ort.InferenceSession(
                         str(path),
                         sess_options=options,
@@ -205,6 +207,11 @@ class Vision:
             padded, 1 / 128, (size, size), (127.5, 127.5, 127.5), swapRB=True
         )
         outputs = self.detector.run(None, {self.detector.get_inputs()[0].name: blob})
+        expected_shapes = [((size // stride) ** 2 * 2, channels)
+                           for channels in (1, 4, 10) for stride in (8, 16, 32)]
+        actual_shapes = [output.shape for output in outputs]
+        if actual_shapes != expected_shapes:
+            raise ValueError(f"Unexpected SCRFD output shapes for {size}px: {actual_shapes}")
         boxes, points, scores = [], [], []
         for level, stride in enumerate((8, 16, 32)):
             score = outputs[level].reshape(-1)

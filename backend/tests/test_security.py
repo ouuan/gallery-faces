@@ -321,7 +321,7 @@ def test_dns_denial_report(monkeypatch, tmp_path, addresses, reason):
 
 
 @pytest.mark.parametrize('returncode, report_enabled', [(21, True), (20, True), (1, True), (21, False)])
-def test_policy_report_saved_in_task(client, ready_accounts, monkeypatch, returncode, report_enabled):
+def test_policy_report_saved_in_task(client, ready_accounts, monkeypatch, caplog, returncode, report_enabled):
     import json
     import sys
     from app import db, worker
@@ -335,6 +335,7 @@ install('x', os.environ.get('GALLERY_FACES_POLICY_REPORT'))
 try:
     requests.Session().send(requests.Request('GET', 'https://outside.example/private?token=secret').prepare())
 except ValueError:
+    print('operator-only diagnostic', file=sys.stderr)
     sys.exit(int(sys.argv[1]))
 '''
     def download(command, **kwargs):
@@ -351,6 +352,9 @@ except ValueError:
     with db.connect() as conn:
         task = conn.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
     assert task['status'] == 'failed'
+    assert f'task={task_id} image=None exit={returncode}' in caplog.text
+    assert 'operator-only diagnostic' in caplog.text
+    assert 'operator-only diagnostic' not in client.get('/api/v1/admin/tasks').text
     if report_enabled:
         assert '白名单' in task['error'] and 'outside.example' in task['error']
         assert 'secret' not in task['error'] and 'private' not in task['error']

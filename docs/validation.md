@@ -71,7 +71,7 @@ Reproduce with installed models using `DATA_DIR=/path/to/data PYTHONPATH=backend
 | 1 | 29.95 | 0.80 | 29.55 | 98.7% | 746 |
 | 4 | 8.19 | 2.93 | 30.35 | 370.5% | 1295 |
 
-RSS is the process high-water mark, with the concurrent pass following the serial pass in the same process. These synthetic fixtures verify execution and concurrency, not recognition quality or production throughput. Initial thresholds still need evaluation on representative gallery photos. The pinned detector has static 640 output-shape annotations despite supporting dynamic spatial inputs; ONNX Runtime logs output-shape warnings at 1280, but returns the expected stride-specific tensor lengths, validated by real inference and equivalence checks. Existing Starlette TestClient emits one unrelated httpx deprecation warning.
+RSS is the process high-water mark, with the concurrent pass following the serial pass in the same process. These synthetic fixtures verify execution and concurrency, not recognition quality or production throughput. Initial thresholds still need evaluation on representative gallery photos. The pinned detector supports dynamic spatial inputs but declares output shapes for 640 pixels. The detector session logs errors and above to avoid a warning for each output at 1280 pixels. The decoder checks all nine tensor shapes against the input size and stride before reading detections. Existing Starlette TestClient emits one unrelated httpx deprecation warning.
 
 ## Worker idle reclamation (2026-11-18)
 
