@@ -131,8 +131,16 @@ def test_partial_batch_retry_and_recovery(client, ready_accounts, monkeypatch):
     assert get_task(result[1]['task_id'])['status'] == 'done'
     response = client.post(f"/api/v1/admin/tasks/{task['id']}/retry",json={})
     assert response.status_code == 200
-    assert json.loads(get_task(response.json()['task_id'])['payload']) == json.loads(task['payload'])
+    child = response.json()['task_id']
+    assert json.loads(get_task(child)['payload']) == json.loads(task['payload'])
+    assert response.json()['task'] == {'id': task['id'], 'retry_info': {'count': 1, 'task_ids': [child]}}
     assert client.post(f"/api/v1/admin/tasks/{task['id']}/retry",json={}).status_code == 409
+    original, = client.get('/api/v1/admin/tasks?kind=monitor&status=failed').json()['items']
+    assert original['id'] == task['id'] and original['retry_info'] == response.json()['task']['retry_info']
+    run(monkeypatch, failure=True)
+    again = client.post(f"/api/v1/admin/tasks/{task['id']}/retry").json()
+    assert again['task_id'] != child
+    assert again['task']['retry_info'] == {'count': 2, 'task_ids': [again['task_id']]}
 
 def test_delete_during_completion_cannot_update_new_monitor(client, ready_accounts, monkeypatch):
     a = create(client)

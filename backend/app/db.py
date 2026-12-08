@@ -200,6 +200,8 @@ def init():
         if 'color' not in {row[1] for row in db.execute('PRAGMA table_info(groups)')}:
             db.execute('ALTER TABLE groups ADD COLUMN color TEXT')
         task_columns = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
+        if 'retry_info' not in task_columns:
+            db.execute('ALTER TABLE tasks ADD COLUMN retry_info TEXT')
         if 'download_after' not in task_columns:
             db.execute('ALTER TABLE tasks ADD COLUMN download_after INTEGER NOT NULL DEFAULT 0')
         if 'rounds' not in task_columns:

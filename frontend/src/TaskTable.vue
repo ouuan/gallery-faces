@@ -6,6 +6,7 @@ export const taskStatusLabels: Record<string, string> = {
 };
 export interface TaskRecord {
   id: number; kind: string; subtype: string; tier: string; status: string; stage: string; image_id?: number;
+  retry_info?: { count: number; task_ids: number[] } | null;
   download_accounts: { platform: string; id: number | null; alias: string | null }[];
   payload: { platform?: string; source?: string; username?: string; url?: string; directory?: string; start?: string; end?: string; hashtags?: string[]; scope?: Partial<FeedScope>; mode?: string; refresh_all?: boolean };
   result: { imported?: number; skipped_existing?: number; skipped_trashed?: number; restored?: number; failed?: number; space_skipped?: number; low_water?: boolean };
@@ -84,6 +85,7 @@ function duration(seconds: number) {
         <td class="state" :data-status="task.status">
           <span>{{ task.cancel_requested && task.status === 'running' ? '正在取消' : taskStatusLabels[task.status] }}</span>
           <span v-if="stage(task)" class="secondary">{{ stage(task) }}</span>
+          <span v-if="task.retry_info" class="secondary">已重试 {{ task.retry_info.count }} 次</span>
         </td>
         <td class="runtime" :title="task.round_started_at ? `第 ${task.rounds} 轮开始：${dateLabel(task.round_started_at)}` : task.started_at ? `任务开始：${dateLabel(task.started_at)}` : undefined">
           <span v-if="task.round_seconds != null">本轮 {{ duration(task.round_seconds) }}</span>
@@ -101,6 +103,7 @@ function duration(seconds: number) {
       </tr>
       <tr v-if="expanded === task.id" :id="`task-detail-${task.id}`" class="detail-row"><td colspan="5">
         <div class="detail">
+          <span v-if="task.retry_info?.task_ids.length">最近重试任务：{{ task.retry_info.task_ids.map(id => `#${id}`).join('、') }}</span>
           <span v-if="task.tier">调度档：{{ tierLabels[task.tier] }}</span>
           <span v-if="task.kind === 'avatar' && task.payload.username">发布者账号：{{ platformLabel(task.payload.platform) }} @{{ task.payload.username }}</span>
           <span v-if="task.payload.url || task.payload.directory">{{ task.payload.url ? '链接' : '目录' }}：{{ task.payload.url || task.payload.directory }}</span>

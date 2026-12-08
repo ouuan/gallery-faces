@@ -25,6 +25,16 @@ it.each([
   table.unmount();
 });
 
+it('shows the retry count on the original row and the latest task IDs in its details', async () => {
+  const task = { ...download, status: 'failed', retry_info: { count: 2, task_ids: [12, 13] } };
+  const table = mount(TaskTable, { props: { tasks: [task], loading: false } });
+  expect(table.get('.state').text()).toContain('失败');
+  expect(table.get('.state').text()).toContain('已重试 2 次');
+  await table.get('.disclosure').trigger('click');
+  expect(table.get('.detail').text()).toContain('最近重试任务：#12、#13');
+  table.unmount();
+});
+
 it('distinguishes this round from cumulative runtime after resuming a download', async () => {
   const task = { ...download, status: 'running', rounds: 4, round_seconds: 121, elapsed_seconds: 389,
     started_at: new Date(2026, 10, 18, 9, 5).toISOString(), round_started_at: new Date(2026, 10, 18, 9, 42).toISOString() };

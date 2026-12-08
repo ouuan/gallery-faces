@@ -33,7 +33,8 @@ def test_task_finish_time_and_retry(client, ready_accounts, monkeypatch, outcome
     assert result["status"] == outcome
     assert datetime.fromisoformat(created) <= datetime.fromisoformat(result["started_at"]) <= datetime.fromisoformat(result["finished_at"])
     if outcome != "done":
-        client.post(f"/api/v1/admin/tasks/{task_id}/retry")
+        retried = client.post(f"/api/v1/admin/tasks/{task_id}/retry").json()['task']
+        assert retried['id'] == task_id and retried['retry_info'] == {'count': 1, 'task_ids': []}
         assert record(client)["started_at"] is None
         assert record(client)["round_started_at"] is None
         assert record(client)["finished_at"] is None
@@ -41,6 +42,7 @@ def test_task_finish_time_and_retry(client, ready_accounts, monkeypatch, outcome
         monkeypatch.setattr(worker, "import_task", lambda task: None)
         worker.step()
         assert record(client)["status"] == "done"
+        assert record(client)['retry_info'] == retried['retry_info']
         assert record(client)["finished_at"]
         assert record(client)["round_started_at"] == record(client)["started_at"] is not None
 

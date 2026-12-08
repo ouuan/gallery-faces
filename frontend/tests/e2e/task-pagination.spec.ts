@@ -2,7 +2,8 @@ import { test, expect } from "@playwright/test";
 
 test("task pages preserve selection without reloading after retry or import", async ({ page }) => {
   const tasks = Array.from({ length: 45 }, (_, i) => ({
-    id: 45 - i, kind: "import", payload: '{"directory":"分页测试目录"}',
+    id: 45 - i, ...(i === 21 ? { kind: 'monitor', payload: '{"url":"https://x.com/example"}' }
+      : { kind: 'import', payload: '{"directory":"分页测试目录"}' }),
     status: "failed", stage: "导入失败", done: 0, total: 1, speed: 0,
   }));
   let failNext = false;
@@ -27,11 +28,16 @@ test("task pages preserve selection without reloading after retry or import", as
     }
     if (path.endsWith("/retry")) {
       const id = Number(path.split("/").at(-2));
+      if (id === 24) {
+        const task = { id, retry_info: { count: 1, task_ids: [46] } };
+        Object.assign(tasks.find(item => item.id === id)!, task);
+        return route.fulfill({ json: { ok: true, task_id: 46, task } });
+      }
       tasks.find((task) => task.id === id)!.status = "queued";
       return route.fulfill({ json: { ok: true, task: {id, status: 'queued', stage: '等待重试'} } });
     }
     if (path.endsWith("/import")) {
-      tasks.unshift({ ...tasks[0], id: 46, status: "queued" });
+      tasks.unshift({ ...tasks[0], id: 47, status: "queued" });
       return route.fulfill({ json: [{ value: "test", status: "queued" }] });
     }
     if (path.endsWith("/session")) return route.fulfill({ json: { ok: true } });
@@ -60,6 +66,13 @@ test("task pages preserve selection without reloading after retry or import", as
   const beforeRetry = requestedPages.length;
   await rows.first().getByRole("button", { name: "重试" }).click();
   await expect(rows.first().getByRole("button", { name: "取消" })).toBeVisible();
+  const original = rows.nth(1);
+  await original.getByRole('button', { name: '重试' }).click();
+  await expect(original.locator('.state')).toContainText('失败');
+  await expect(original.locator('.state')).toContainText('已重试 1 次');
+  await original.locator('.disclosure').click();
+  await expect(page.getByText('最近重试任务：#46')).toBeVisible();
+  await original.locator('.disclosure').click();
   await expect(currentPage).toHaveText("2");
   expect(requestedPages.length).toBe(beforeRetry);
 

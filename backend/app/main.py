@@ -2341,6 +2341,8 @@ def tasks(
         ]
         if items:
             for item in items:
+                if item['retry_info']:
+                    item['retry_info'] = json.loads(item['retry_info'])
                 if not item.pop('account_ready') and item['status'] == 'queued':
                     item['stage'] = '等待可用下载账号'
             by_id = {item['id']: item for item in items}
@@ -2351,6 +2353,15 @@ def tasks(
             for task_id, platform, account_id, alias in bindings:
                 by_id[task_id]['download_accounts'].append(dict(platform=platform, id=account_id, alias=alias))
         return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+def record_task_retry(db, row, task_ids):
+    previous = json.loads(row['retry_info']) if row['retry_info'] else {}
+    if task_ids and task_ids == previous.get('task_ids'):
+        return previous
+    info = {'count': previous.get('count', 0) + 1, 'task_ids': task_ids}
+    db.execute('UPDATE tasks SET retry_info=? WHERE id=?', (json.dumps(info), row['id']))
+    return info
 
 
 @app.post("/api/v1/admin/tasks/{task_id}/{action}")
@@ -2371,7 +2382,9 @@ def task_action(
                 batch = json.loads(row['payload']).get('batch_id')
                 if not batch:
                     restore = queue_original_restore(db)
-                    return {'ok': True, 'task_id': next((source['id'] for source in restore['sources']), None)}
+                    task_ids = [source['id'] for source in restore['sources']]
+                    info = record_task_retry(db, row, task_ids)
+                    return {'ok': True, 'task_id': next(iter(task_ids), None), 'task': {'id': task_id, 'retry_info': info}}
                 latest = cache_status.latest_restore(db)
                 if latest['id'] != batch and latest['status'] in ('queued', 'running'):
                     fail('另一个全库恢复批次正在进行', 409)
@@ -2380,7 +2393,8 @@ def task_action(
             if row["kind"] == "monitor":
                 from .monitors import enqueue
                 tid = enqueue(db, json.loads(row["payload"])["monitor_id"], retry=row)
-                return {"ok": True, "task_id": tid}
+                info = record_task_retry(db, row, [tid])
+                return {'ok': True, 'task_id': tid, 'task': {'id': task_id, 'retry_info': info}}
             if row["kind"] in ("detect", "rematch"):
                 require_active(db, row["image_id"])
             if row['subtype'] == 'trash_restore' and not db.execute("SELECT 1 FROM images WHERE id=? AND hidden=1", (row['image_id'],)).fetchone():
@@ -2401,9 +2415,12 @@ def task_action(
             if row['subtype'] == 'cache_restore':
                 from .restore_batches import finish_empty
                 finish_empty(db, batch)
+            info = record_task_retry(db, row, [])
         else:
             fail("只能重试失败或已取消的任务")
         task = dict(db.execute('SELECT id,status,stage,cancel_requested,done,total,error,rounds,started_at,finished_at,runtime_seconds FROM tasks WHERE id=?', (task_id,)).fetchone())
+        if action == 'retry':
+            task['retry_info'] = info
         return {"ok": True, "task": task}
 
 

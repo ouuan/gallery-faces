@@ -207,7 +207,8 @@ async function taskAction(id: number, action: string) {
     taskMutation++;
     const row = tasks.value.find(task => task.id === id);
     if (row && result.task) Object.assign(row, result.task);
-    message.success(action === 'cancel' ? '取消请求已提交' : result.task_id ? `已创建重试任务 #${result.task_id}` : '重试已提交');
+    const retryIds = row?.retry_info?.task_ids;
+    message.success(action === 'cancel' ? '取消请求已提交' : retryIds?.length ? `重试已提交：${retryIds.map(id => `#${id}`).join('、')}` : '重试已提交');
   } catch (e) {
     message.error((e as Error).message);
   } finally {

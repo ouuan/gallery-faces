@@ -87,6 +87,26 @@ def test_manual_original_restore_uses_download_rounds(client, tmp_path, monkeypa
     assert client.post(endpoint).status_code == 401
 
 
+def test_legacy_restore_retry_tracks_all_source_tasks(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(importer, 'IMPORT', tmp_path)
+    monkeypatch.setattr(cache, 'free_bytes', lambda folder: 1000)
+    cache_status.report_config((100, 200), 0)
+    row, _ = photo(tmp_path)
+    evict(row, 'original')
+    with db.connect(True) as conn:
+        legacy = conn.execute('''INSERT INTO tasks(kind,status,payload) VALUES('restore','cancelled',?)''',
+                              (json.dumps(dict(mode='cache_restore', last_id=row['id'])),)).lastrowid
+    endpoint = f'/api/v1/admin/tasks/{legacy}/retry'
+    response = client.post(endpoint).json()
+    sources = cache_status.status()['restore']['sources']
+    assert {source['source'] for source in sources} == {'local', 'x'}
+    info = {'count': 1, 'task_ids': [source['id'] for source in sources]}
+    assert response['task']['retry_info'] == info
+    assert client.post(endpoint).json() == response
+    original, = client.get('/api/v1/admin/tasks?subtype=cache_restore&status=cancelled').json()['items']
+    assert original['id'] == legacy and original['retry_info'] == info
+
+
 def test_manual_restore_respects_volume_space(client, tmp_path, monkeypatch):
     endpoint = '/api/v1/admin/media-cache/restore-originals'
     monkeypatch.setattr(importer, 'IMPORT', tmp_path)
