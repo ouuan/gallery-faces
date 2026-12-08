@@ -1,4 +1,32 @@
 import { expect, test } from '@playwright/test';
+import { groupColors } from '../../src/group-colors';
+
+for (const scenario of [
+  { name: 'only an automatic group in common', left: [1, 2], right: [1, 3], expected: 0 },
+  { name: 'a shared explicit color after an automatic group', left: [1, 2], right: [1, 3, 2], expected: 2 },
+  { name: 'only one person with an explicit color', left: [1, 2], right: [1], expected: 1 },
+]) {
+  test(`styles relationship edges with ${scenario.name}`, async ({ page }) => {
+    const groups = [null, '#aa3344', '#3355aa'].map((color, index) => ({ id: index + 1, name: `组${index + 1}`, color }));
+    const people = [scenario.left, scenario.right].map((ids, index) => ({
+      id: index + 1, name: `人物${index + 1}`, photos: 10, groups: ids.map(id => groups[id - 1]),
+    }));
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.route('**/api/v1/**', route => {
+      const path = new URL(route.request().url()).pathname;
+      return route.fulfill({ json: path.endsWith('/people') ? people : path.endsWith('/groups') ? groups : path.endsWith('/relationships')
+        ? { nodes: people, edges: [{ first: 1, second: 2, score: 1, photos: 1, duos: 1, posts: 1 }] } : [] });
+    });
+    await page.goto('/relationships');
+    const line = page.locator('line.ink');
+    const groupLabel = scenario.expected ? `共同分组：组${scenario.expected}` : '';
+    await expect(page.locator('.edge title')).toHaveText(`人物1 × 人物2 · 1 张${groupLabel ? ` · ${groupLabel}` : ''}`);
+    await expect(page.locator('.edge')).toHaveAccessibleName(`人物1与人物2，同框 1 张${groupLabel ? `，${groupLabel}` : ''}`);
+    await expect(line).toHaveAttribute('stroke', groupColors(groups, false).get(scenario.expected) ?? 'var(--muted)');
+    if (scenario.expected) await expect(line).not.toHaveAttribute('stroke-dasharray');
+    else await expect(line).toHaveAttribute('stroke-dasharray', '5 4');
+  });
+}
 
 test('stores the focused person in the URL and restores it on reload', async ({ page }) => {
   const nodes = [

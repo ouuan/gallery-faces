@@ -52,13 +52,15 @@ const palette = computed(() => groupColors(library.groups, library.dark));
 const memberships = computed(() => {
   const manual = new Set(library.groups.filter(group => group.color).map(group => group.id));
   return new Map(library.people.map(member => {
-    const primary = member.groups.find(group => manual.has(group.id)) ?? member.groups[0];
-    return [member.id, { primary, groups: member.groups.map(group => group.id) }];
+    const colored = member.groups.filter(group => manual.has(group.id));
+    return [member.id, { primary: colored[0] ?? member.groups[0], groups: member.groups, colored, ids: new Set(member.groups.map(group => group.id)) }];
   }));
 });
 function sharedGroup(first: number, second: number) {
-  const other = memberships.value.get(second)?.groups;
-  return memberships.value.get(first)?.groups.find(id => other?.includes(id));
+  const left = memberships.value.get(first), right = memberships.value.get(second);
+  if (!left || !right) return;
+  const candidates = left.colored.length && right.colored.length ? left.colored : left.groups;
+  return candidates.find(group => right.ids.has(group.id));
 }
 const highlighted = ref<number | null>(null);
 const edgeGroups = computed(() => new Map(ranked.value.map(edge => [edge, sharedGroup(edge.first, edge.second)])));
@@ -130,7 +132,7 @@ watchPostEffect(() => {
   const fadeBoundary = !reducedMotion.value;
   for (const { from, to, x1, y1, x2, y2, weight, edge, boundaryOpacity } of links) {
     const group = groups.get(edge), active = edge === chosen;
-    context.strokeStyle = active ? accent : (group != null && colors.get(group)) || muted;
+    context.strokeStyle = active ? accent : (group && colors.get(group.id)) || muted;
     const visibility = alpha.size ? Math.min(alpha.get(from.id) ?? 1, alpha.get(to.id) ?? 1) : 1;
     context.globalAlpha = visibility * (fadeBoundary ? boundaryOpacity : 1) * (active ? 1 : edgeOpacity(weight, openness));
     context.lineWidth = .55 + 5.45 * weight ** 1.8;
@@ -241,10 +243,10 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
               <canvas v-show="useCanvas" ref="motionCanvas" class="motion-edges" aria-hidden="true" />
               <svg v-if="width" width="100%" height="100%" role="group" aria-label="同框关系">
                 <g v-show="!useCanvas" :transform="useCanvas ? undefined : `translate(${offset.x} ${offset.y}) scale(${zoom})`"><g v-memo="[drawnLinks, selected, highlighted, palette, reducedMotion]">
-                <g v-for="link in drawnLinks" :key="link.edge.first + ':' + link.edge.second" class="edge" :opacity="reducedMotion ? undefined : link.boundaryOpacity" role="button" tabindex="0" :aria-label="`${name(link.edge.first)}与${name(link.edge.second)}，同框 ${link.edge.photos} 张`" @click="selectEdge(link.edge)" @keydown.enter.prevent="selectEdge(link.edge)" @keydown.space.prevent="selectEdge(link.edge)">
-                  <title>{{ name(link.edge.first) }} × {{ name(link.edge.second) }} · {{ link.edge.photos }} 张</title>
+                <g v-for="link in drawnLinks" :key="link.edge.first + ':' + link.edge.second" class="edge" :opacity="reducedMotion ? undefined : link.boundaryOpacity" role="button" tabindex="0" :aria-label="`${name(link.edge.first)}与${name(link.edge.second)}，同框 ${link.edge.photos} 张${link.group ? `，共同分组：${link.group.name}` : ''}`" @click="selectEdge(link.edge)" @keydown.enter.prevent="selectEdge(link.edge)" @keydown.space.prevent="selectEdge(link.edge)">
+                  <title>{{ name(link.edge.first) }} × {{ name(link.edge.second) }} · {{ link.edge.photos }} 张{{ link.group ? ` · 共同分组：${link.group.name}` : '' }}</title>
                   <line :x1="link.from.x" :y1="link.from.y" :x2="link.to.x" :y2="link.to.y" stroke="transparent" stroke-width="16" />
-                  <line class="ink" :class="{ chosen: selected?.first === link.edge.first && selected?.second === link.edge.second }" :x1="link.x1" :y1="link.y1" :x2="link.x2" :y2="link.y2" :stroke="color(link.group)" :stroke-dasharray="link.group == null ? '5 4' : undefined" :opacity="highlighted === null ? edgeOpacity(link.weight, settledView.openness) : highlighted === link.from.id || highlighted === link.to.id ? .85 : .025" :stroke-width=".55 + 5.45 * link.weight ** 1.8" />
+                  <line class="ink" :class="{ chosen: selected?.first === link.edge.first && selected?.second === link.edge.second }" :x1="link.x1" :y1="link.y1" :x2="link.x2" :y2="link.y2" :stroke="color(link.group?.id)" :stroke-dasharray="link.group == null ? '5 4' : undefined" :opacity="highlighted === null ? edgeOpacity(link.weight, settledView.openness) : highlighted === link.from.id || highlighted === link.to.id ? .85 : .025" :stroke-width=".55 + 5.45 * link.weight ** 1.8" />
                 </g>
                 </g></g>
                 <g>
