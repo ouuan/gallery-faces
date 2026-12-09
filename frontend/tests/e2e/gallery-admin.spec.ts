@@ -1,9 +1,13 @@
 import { test, expect } from "@playwright/test";
 
 test('admin sections share one navigation across viewport changes and history', async ({ page }) => {
-  await page.route('**/api/v1/**', route => route.fulfill({
-    json: /\/(session|site)$/.test(new URL(route.request().url()).pathname) ? {} : [],
-  }));
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (/\/(session|site)$/.test(path)) return route.fulfill({ json: {} });
+    if (path.endsWith('/tasks')) return route.fulfill({ json: { items: [], total: 0, page: 1, page_size: 20 } });
+    if (path === '/api/v1/gallery') return route.fulfill({ json: { items: [], next_cursor: null, total: 0 } });
+    return route.fulfill({ json: [] });
+  });
   await page.setViewportSize({ width: 320, height: 740 });
   await page.goto('/admin/duplicates');
   const navigation = page.getByRole('navigation', { name: '管理页面' });

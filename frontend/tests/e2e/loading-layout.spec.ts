@@ -42,7 +42,7 @@ for (const [game, width] of [['face-game', 390], ['history-quiz', 1280]] as cons
 test('task polling preserves geometry on mobile', async ({ page }) => {
   let held: Route | undefined;
   let hold = false;
-  const tasks = { items: [{ id: 1, kind: 'import', status: 'done', payload: '{}', done: 1, total: 1 }], total: 1, page: 1 };
+  const tasks = { items: [{ id: 1, kind: 'import', status: 'done', payload: {}, result: {}, download_accounts: [], done: 1, total: 1 }], total: 1, page: 1 };
   await page.setViewportSize({ width: 390, height: 900 });
   await page.clock.install();
   await page.route('**/api/v1/**', route => {

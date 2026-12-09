@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 
 test("task filters combine multiple values and survive polling, actions, errors and import", async ({ page }) => {
   const tasks = Array.from({ length: 85 }, (_, i) => ({
-    id: 85 - i, kind: i % 2 ? "download" : "import", subtype: i % 2 ? 'account' : 'import', tier: 'bulk', imported: i % 4, payload: "{}",
+    id: 85 - i, kind: i % 2 ? "download" : "import", subtype: i % 2 ? 'account' : 'import', tier: 'bulk', imported: i % 4, payload: {}, result: {}, download_accounts: [],
     status: i % 3 ? "failed" : "queued", stage: "等待处理", done: 0, total: 1, speed: 0,
   }));
   const queries: URLSearchParams[] = [];
