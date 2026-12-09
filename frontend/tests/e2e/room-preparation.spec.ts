@@ -68,7 +68,7 @@ test('full room keeps actions visible and only notifies a seat with no focused t
     }, { focused: page !== away, allowed: page !== host });
   }
   await host.setViewportSize({ width: 320, height: 568 });
-  await host.goto('/face-game/rooms?grid=off');
+  await host.goto('/face-game/rooms?grid=off&people=1-3');
   await setNickname(host, '房主');
   await host.getByRole('button', { name: '创建并进入' }).click();
   await expect(host.getByText('房间成员')).toBeVisible();

@@ -115,7 +115,7 @@ test('admin can inspect both matches from one room without uploading', async ({ 
 
 test('late answer messages leave the question in place on mobile and desktop', async ({ guests }) => {
   for (const page of guests.slice(0, 2)) {
-    await page.goto('/face-game?t=90&grid=off');
+    await page.goto('/face-game?t=90&grid=off&people=1-3');
     await page.getByRole('button', { name: '开始挑战' }).click();
     const choose = page.getByRole('button', { name: '都不是', exact: true });
     await expect(choose).toBeEnabled();

@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test';
 import { test } from '../room-fixture';
 
-for (const game of ['face-game?grid=10x0.2', 'history-quiz']) {
+for (const game of ['face-game?grid=10x0.2&people=1-3', 'history-quiz']) {
   test(`${game} accepts an answer while the photo is still loading`, async ({ guests }) => {
     const page = guests[0]!;
     await page.goto(`/${game}`);
