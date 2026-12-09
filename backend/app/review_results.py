@@ -39,6 +39,7 @@ from .review_format import (
 )
 from .review_packages import PREFIX
 from .vision import MODEL_VERSION, Vision, validate_embedding
+from .database import json as pg_json, jsonb
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
@@ -148,7 +149,7 @@ def detect_attachment(jpeg, threshold):
         except ValueError:
             continue
         faces.append(dict(box=box, embedding=base64.b64encode(embedding).decode()))
-    return encode(faces)
+    return faces
 
 
 def face_identifier(op):
@@ -162,7 +163,7 @@ def face_identifier(op):
 def roster_groups(db, batch, ids):
     return {row['exported_id']: row for row in db.execute('''SELECT r.exported_id,r.name,r.group_id,g.name AS current_name,g.name_ja
         FROM review_group_roster r LEFT JOIN groups g ON g.id=r.group_id
-        WHERE batch=? AND exported_id IN (SELECT value FROM json_each(?))''', (batch, encode(ids)))}
+        WHERE batch=? AND exported_id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb))''', (batch, encode(ids)))}
 
 
 def validate_scope(db, batch, op):
@@ -171,7 +172,7 @@ def validate_scope(db, batch, op):
     ).fetchone()
     if not row:
         fail('图片不在本批导出范围内')
-    image = json.loads(row[0])
+    image = row[0]
     face_id = face_identifier(op)
     if face_id and not any(face['id'] == face_id for face in image['faces']):
         fail('人脸不在该图片的导出快照中')
@@ -256,11 +257,11 @@ def import_file(job_id, extension, raw):
         with storage.connect(True) as db:
             for key, (staging, width, height) in prepared.items():
                 db.execute(
-                    'INSERT OR IGNORE INTO review_attachments VALUES(?,?,?,?)',
+                    'INSERT INTO review_attachments VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
                     (key, staging.read_bytes(), width, height),
                 )
-            db.executemany('INSERT OR IGNORE INTO review_detections(attachment,model,threshold,detections) VALUES(?,?,?,?)',
-                           ((key, MODEL_VERSION, threshold, faces) for key, faces in detections.items()))
+            db.executemany('INSERT INTO review_detections(attachment,model,threshold,detections) VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
+                           ((key, MODEL_VERSION, threshold, pg_json(faces)) for key, faces in detections.items()))
             for op in result.suggestions:
                 payload = op.model_dump(mode='json')
                 if op.confidence is None:
@@ -312,14 +313,14 @@ def import_file(job_id, extension, raw):
                         fail('临时人物编号已被使用', 409)
                     note = isinstance(op, ReviewOutcome)
                     if note and db.execute("""SELECT 1 FROM review_suggestions WHERE batch=? AND image_id=?
-                        AND status IN ('recorded','acknowledged','accepted') AND json_extract(payload,'$.kind')='review_outcome'""",
+                        AND status IN ('recorded','acknowledged','accepted') AND payload->>'kind'='review_outcome'""",
                         (batch, op.image_id)).fetchone():
                         fail(f'本批次的图片 #{op.image_id} 已有审核结论', 409)
                     identifier = db.execute(
                         '''INSERT INTO review_suggestions(batch,key,image_id,payload,fingerprint,attachment,detection_id,status)
-                        VALUES(?,?,?,?,?,?,?,?)''',
-                        (batch, op.id, op.image_id, encode(payload), fingerprint, key, detection_id, 'recorded' if note else 'pending'),
-                    ).lastrowid
+                        VALUES(?,?,?,?,?,?,?,?) RETURNING id''',
+                        (batch, op.id, op.image_id, jsonb(payload), fingerprint, key, detection_id, 'recorded' if note else 'pending'),
+                    ).fetchone()[0]
                     if note:
                         recorded += 1
                     else:
@@ -331,7 +332,7 @@ def import_file(job_id, extension, raw):
 
 def temporary_person(db, batch, key):
     return db.execute(
-        "SELECT created_person,status,json_extract(payload,'$.name') name FROM review_suggestions WHERE batch=? AND json_extract(payload,'$.kind')='create_person' AND json_extract(payload,'$.person_id')=?",
+        "SELECT created_person,status,payload->>'name' name FROM review_suggestions WHERE batch=? AND payload->>'kind'='create_person' AND payload->>'person_id'=?",
         (batch, key),
     ).fetchone()
 
@@ -430,8 +431,8 @@ def source_target(db, image, post_id):
         return None, None
     old = sources[0]
     current = db.execute('''SELECT p.* FROM posts p WHERE p.id=? AND p.platform=? AND p.post_key=? AND EXISTS(
-        SELECT 1 FROM sources s JOIN images i ON i.id=s.image_id WHERE s.post_id=p.id AND i.hidden=0 AND i.group_id=?
-        AND i.id IN (SELECT value FROM json_each(?)))''', (post_id, old['platform'], old['post_key'], image['group_id'],
+        SELECT 1 FROM sources s JOIN images i ON i.id=s.image_id WHERE s.post_id=p.id AND i.hidden=false AND i.group_id=?
+        AND i.id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb)))''', (post_id, old['platform'], old['post_key'], image['group_id'],
                                                           encode([source['image_id'] for source in sources]))).fetchone()
     return old, current
 
@@ -441,8 +442,8 @@ def account_label(account):
 
 
 def queue_item(db, row):
-    payload = json.loads(row['payload'])
-    image = json.loads(row['snapshot'])
+    payload = row['payload']
+    image = row['snapshot']
     person = payload.get('person_id')
     batch = row['batch']
     if isinstance(person, str):
@@ -465,13 +466,13 @@ def queue_item(db, row):
     source = payload.get('source', {})
     face_id = payload.get('face_id') or source.get('face_id')
     old, face = snapshot_face(db, image, face_id)
-    box = json.loads(face['box']) if face else old['box'] if old else payload.get('box')
+    box = face['box'] if face else old['box'] if old else payload.get('box')
     attachment = None
     if row['attachment']:
         data = db.execute(
             'SELECT width,height,detections FROM review_detections JOIN review_attachments ON digest=attachment WHERE id=?', (row['detection_id'],)
         ).fetchone()
-        detections = json.loads(data['detections'])
+        detections = data['detections']
         index = row['chosen_face'] if row['chosen_face'] is not None else suggested_index(detections, source.get('box'))
         attachment = AttachmentPreview(
             width=data['width'],
@@ -600,16 +601,16 @@ def apply(db, row, choice, created_files):
     image_id = row['image_id']
     batch = row['batch']
     image = require_representative(db, image_id)
-    snap = json.loads(row['snapshot'])
+    snap = row['snapshot']
     if image['group_id'] != snap['group_id'] or image['sha256'] != snap['sha256']:
         fail('代表图已变化', 409)
-    payload = json.loads(row['payload'])
+    payload = row['payload']
     kind = payload['kind']
     source = payload.get('source', {})
     face_id = payload.get('face_id') or source.get('face_id')
     if face_id:
         old, face = snapshot_face(db, snap, face_id)
-        if not face or json.loads(face['box']) != old['box']:
+        if not face or face['box'] != old['box']:
             fail('目标人脸已变化', 409)
     if kind == 'create_person':
         ids = payload.get('group_ids', [])
@@ -626,7 +627,7 @@ def apply(db, row, choice, created_files):
         if group['group_id'] is None:
             fail('指定分组已不存在，请重新导出', 409)
         if kind == 'add_person_group':
-            db.execute('INSERT OR IGNORE INTO person_groups(person_id,group_id) VALUES(?,?)', (person, group['group_id']))
+            db.execute('INSERT INTO person_groups(person_id,group_id) VALUES(?,?) ON CONFLICT DO NOTHING', (person, group['group_id']))
         elif not db.execute('UPDATE groups SET name_ja=? WHERE id=? AND (name_ja IS NULL OR name_ja=?)',
                             (payload['name_ja'], group['group_id'], payload['name_ja'])).rowcount:
             fail('分组已有其他日语名，不会覆盖', 409)
@@ -636,7 +637,7 @@ def apply(db, row, choice, created_files):
             fail('人物已有其他日语名，不会覆盖', 409)
     elif kind == 'add_person_account':
         account = payload['account']
-        db.execute('INSERT OR IGNORE INTO accounts(person_id,platform,username) VALUES(?,?,?)',
+        db.execute('INSERT INTO accounts(person_id,platform,username) VALUES(?,?,?) ON CONFLICT DO NOTHING',
                    (person, account['platform'], account['username']))
     elif kind == 'correct_source':
         old, post = source_target(db, snap, payload['post_id'])
@@ -657,14 +658,14 @@ def apply(db, row, choice, created_files):
         if not fits(box, image['width'], image['height']):
             fail('人脸框超出当前图片范围', 409)
         existing = [
-            dict(box=json.loads(item[0]))
-            for item in db.execute('SELECT box FROM faces WHERE image_id=? AND ignored=0', (image_id,))
+            dict(box=item[0])
+            for item in db.execute('SELECT box FROM faces WHERE image_id=? AND ignored=false', (image_id,))
         ]
         if any(suggested_index([item], box) == 0 for item in existing):
             fail('相同位置已有人脸框', 409)
         db.execute(
             'INSERT INTO faces(image_id,box,person_id,locked) VALUES(?,?,?,?)',
-            (image_id, encode(box), person, person is not None),
+            (image_id, box, person, person is not None),
         )
         db.execute("UPDATE images SET detection='done',error=NULL WHERE id=?", (image_id,))
     elif kind == 'recycle':
@@ -686,7 +687,7 @@ def apply(db, row, choice, created_files):
             storage.schedule_rematch(db)
     else:
         data = db.execute('SELECT jpeg,detections,model FROM review_detections JOIN review_attachments ON digest=attachment WHERE id=?', (row['detection_id'],)).fetchone()
-        faces = json.loads(data['detections'])
+        faces = data['detections']
         index = choice.face_index if choice.face_index is not None else suggested_index(faces, source.get('box'))
         if index is None or index >= len(faces):
             fail('请从附件中选择有效的目标人脸', 409)
@@ -700,7 +701,7 @@ def apply(db, row, choice, created_files):
             created_files.append(path)
         db.execute(
             'INSERT INTO reference_images(person_id,filename,box,embedding,model_version) VALUES(?,?,?,?,?)',
-            (person, filename, encode(faces[index]['box']), embedding, data['model']),
+            (person, filename, faces[index]['box'], embedding, data['model']),
         )
         db.execute('UPDATE review_suggestions SET chosen_face=? WHERE id=?', (index, choice.id))
         storage.schedule_rematch(db)
@@ -776,7 +777,7 @@ def install(app, admin):
             rows = db.execute(
                 'SELECT s.*,snap.snapshot '
                 + JOIN_SNAPSHOT
-                + f' WHERE {condition} AND s.image_id IN (SELECT value FROM json_each(?)) ORDER BY s.image_id,s.id',
+                + f' WHERE {condition} AND s.image_id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb)) ORDER BY s.image_id,s.id',
                 (*params, encode(selected_images)),
             )
             return QueuePage(items=[queue_item(db, row) for row in rows], total=total, total_images=total_images,
@@ -808,7 +809,7 @@ def install(app, admin):
             with storage.connect() as db:
                 kinds = dict(
                     db.execute(
-                        "SELECT id,json_extract(payload,'$.kind') FROM review_suggestions WHERE id IN (SELECT value FROM json_each(?))",
+                        "SELECT id,payload->>'kind' FROM review_suggestions WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb))",
                         (encode([item.id for item in choices]),),
                     )
                 )
@@ -822,7 +823,7 @@ def install(app, admin):
                         'SELECT s.*,snap.snapshot ' + JOIN_SNAPSHOT + ' WHERE s.id=?', (choice.id,)
                     ).fetchone()
                     if body.decision == 'acknowledge':
-                        if not row or row['status'] != 'recorded' or json.loads(row['payload'])['kind'] != 'review_outcome':
+                        if not row or row['status'] != 'recorded' or row['payload']['kind'] != 'review_outcome':
                             fail('只能确认尚未确认的审核结论', 409)
                         status = 'acknowledged'
                     elif not row or row['status'] != 'pending':
@@ -834,7 +835,7 @@ def install(app, admin):
                         status = 'rejected'
                     db.execute('UPDATE review_suggestions SET status=? WHERE id=?', (status, choice.id))
                 applied.append(choice.id)
-                recycle |= status == 'accepted' and json.loads(row['payload'])['kind'] == 'recycle'
+                recycle |= status == 'accepted' and row['payload']['kind'] == 'recycle'
             except (HTTPException, ValueError) as error:
                 failures.append(
                     Failure(id=choice.id, detail=error.detail if isinstance(error, HTTPException) else str(error))

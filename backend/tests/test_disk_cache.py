@@ -14,6 +14,7 @@ from PIL import Image
 
 from app import db, importer, main, media_cache as cache, worker
 from app import cache_status
+from app.database import jsonb
 from test_workflows import client, recycle
 
 
@@ -58,7 +59,7 @@ def test_manual_original_restore_uses_download_rounds(client, tmp_path, monkeypa
     second_path = cache.asset_path(second, 'original')
     second_path.unlink()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET original_lost=1, original_failures=12 WHERE id=?', (first['id'],))
+        conn.execute('UPDATE images SET original_lost=true, original_failures=12 WHERE id=?', (first['id'],))
     response = client.post(endpoint)
     assert response.status_code == 202 and client.post(endpoint).json() == response.json()
     task = worker.claim(('restore',))
@@ -94,8 +95,8 @@ def test_legacy_restore_retry_tracks_all_source_tasks(client, tmp_path, monkeypa
     row, _ = photo(tmp_path)
     evict(row, 'original')
     with db.connect(True) as conn:
-        legacy = conn.execute('''INSERT INTO tasks(kind,status,payload) VALUES('restore','cancelled',?)''',
-                              (json.dumps(dict(mode='cache_restore', last_id=row['id'])),)).lastrowid
+        legacy = conn.execute('''INSERT INTO tasks(kind,status,payload) VALUES('restore','cancelled',?) RETURNING id''',
+                              (jsonb(dict(mode='cache_restore', last_id=row['id'])),)).fetchone()[0]
     endpoint = f'/api/v1/admin/tasks/{legacy}/retry'
     response = client.post(endpoint).json()
     sources = cache_status.status()['restore']['sources']
@@ -137,7 +138,7 @@ def test_source_tasks_wait_independently_and_share_results(client, tmp_path, mon
     local_path.write_bytes(b'damaged copy')
     with db.connect(True) as conn:
         conn.execute('DELETE FROM import_locations WHERE image_id=?', (remote['id'],))
-        post = conn.execute("INSERT INTO posts(platform,post_key,url) VALUES('instagram','shared','https://www.instagram.com/p/shared')").lastrowid
+        post = conn.execute("INSERT INTO posts(platform,post_key,url) VALUES('instagram','shared','https://www.instagram.com/p/shared') RETURNING id").fetchone()[0]
         conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,'1')", (shared['id'], post))
     attempts = []
 
@@ -177,32 +178,6 @@ def test_source_tasks_wait_independently_and_share_results(client, tmp_path, mon
     assert (result['restored'], result['failed'], result['status']) == (1 + matching, int(not matching), 'done')
     with db.connect() as conn:
         assert cache.active(conn, shared['id'])['original_failures'] == int(not matching)
-
-
-def test_upgrade_splits_only_remaining_images_and_removes_prebindings(client, tmp_path, monkeypatch):
-    monkeypatch.setattr(importer, 'IMPORT', tmp_path)
-    first, _ = photo(tmp_path)
-    second, _ = photo(tmp_path, 2, 'blue')
-    for row in (first, second):
-        evict(row, 'original')
-    with db.connect(True) as conn:
-        conn.execute('UPDATE schema_version SET version=21')
-        conn.execute('ALTER TABLE tasks DROP COLUMN download_platform')
-        waiting = conn.execute("INSERT INTO tasks(kind) VALUES('monitor')").lastrowid
-        started = conn.execute("INSERT INTO tasks(kind,rounds) VALUES('download',1)").lastrowid
-        for identifier in (waiting, started):
-            conn.execute("INSERT INTO download_bindings VALUES(?,'x',17,0)", (identifier,))
-        legacy = conn.execute('''INSERT INTO tasks(kind,payload,rounds,result) VALUES('restore',?,59,'{"restored":1}')''',
-                              (json.dumps(dict(mode='cache_restore', last_id=second['id'])),)).lastrowid
-        conn.execute('INSERT INTO download_cursors VALUES(?,?)', (legacy, str(first['id'])))
-    db.init()
-    db.init()
-    with db.connect() as conn:
-        assert list(map(tuple, conn.execute('SELECT task_id,account_id FROM download_bindings'))) == [(started, 17)]
-        assert tuple(conn.execute('SELECT rounds,status FROM tasks WHERE id=?', (legacy,)).fetchone()) == (59, 'cancelled')
-        assert [row[0] for row in conn.execute('SELECT DISTINCT image_id FROM restore_pending')] == [second['id']]
-        assert conn.execute('SELECT count(*) FROM restore_batches').fetchone()[0] == 1
-        assert cache_status.latest_restore(conn)['restored'] == 1
 
 
 def test_manual_restore_remote_original(client, tmp_path, monkeypatch):
@@ -250,7 +225,7 @@ def test_present_public_file_with_database_writer(client, tmp_path):
     client.cookies.clear()
     with db.connect(True) as writer:
         assert client.get(url).status_code == 200
-        assert writer.execute('SELECT image_used FROM images WHERE id=?', (row['id'],)).fetchone()[0] == 1
+        assert writer.execute('SELECT image_used FROM images WHERE id=?', (row['id'],)).fetchone()[0] > 0
     assert client.get(url).status_code == 200
     with db.connect() as conn:
         assert cache.active(conn, row['id'])['image_used'] > 1
@@ -364,7 +339,7 @@ def test_admin_cache_inventory_and_cleanup_history(client, tmp_path, monkeypatch
     assert result['volumes'][0]['last_cleanup'] == history
     assert result['inventory'][0]['present'] == result['inventory'][1]['missing'] == 1
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=1')
+        conn.execute('UPDATE images SET hidden=true')
     assert all(not any(item[key] for key in ('present', 'missing', 'evicted', 'unknown')) for item in client.get(endpoint).json()['inventory'])
     client.cookies.clear()
     assert client.get(endpoint).status_code == 401
@@ -459,10 +434,10 @@ def test_publication_and_legacy_access_time(client, tmp_path, age, factor):
     used = now - 28 * cache.DAY
     row, _ = photo(tmp_path)
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET image_used=NULL,original_used=NULL,created_at=datetime(?,\'unixepoch\')', (now,))
-        conn.execute("UPDATE posts SET published_at=datetime(?, 'unixepoch')", (None if age is None else now - 90 * cache.DAY,))
-        post = conn.execute("INSERT INTO posts(platform,post_key,published_at) VALUES('x','new',datetime(?,'unixepoch'))",
-                            (None if age is None else now - age * cache.DAY,)).lastrowid
+        conn.execute("UPDATE images SET image_used=NULL,original_used=NULL,created_at=to_char(to_timestamp(?) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')", (now,))
+        conn.execute("UPDATE posts SET published_at=to_char(to_timestamp(?) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')", (None if age is None else now - 90 * cache.DAY,))
+        post = conn.execute("INSERT INTO posts(platform,post_key,published_at) VALUES('x','new',to_char(to_timestamp(?) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')) RETURNING id",
+                            (None if age is None else now - age * cache.DAY,)).fetchone()[0]
         conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,'1')", (row['id'], post))
     for variant in cache.FOLDERS:
         os.utime(cache.asset_path(row, variant), (used, used))
@@ -607,7 +582,7 @@ def test_evicted_image_urls_and_local_dedup(client, tmp_path, monkeypatch):
     assert partial.status_code == 206 and partial.content == expected
     assert not path.exists()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (other['id'],))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (other['id'],))
     assert client.head(before['image_url'], headers={'If-None-Match': '*'}).status_code == 304
     assert path.exists()
     with db.connect(True) as conn:
@@ -891,7 +866,7 @@ def test_keep_remaining_display_after_source_failure(client, tmp_path, monkeypat
     display = evict(row, 'image')
     assert display.exists()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET original_lost=1,original_failures=12,image_evicted=1')
+        conn.execute('UPDATE images SET original_lost=true,original_failures=12,image_evicted=true')
     redirect = client.head(urls['download_url'], follow_redirects=False)
     assert redirect.headers['location'] == urls['image_url'] + '?download=true'
     assert client.get(redirect.headers['location']).content == display.read_bytes()
@@ -1003,7 +978,7 @@ def test_restart_preserves_active_fetch_and_resumes_eviction(client, tmp_path):
         worker.cleanup_interrupted_files()
         assert active.is_dir() and not stale.exists()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET image_evicted=1')
+        conn.execute('UPDATE images SET image_evicted=true')
     db.init()
     with cache.asset(row, 'image') as path:
         assert db.file_hash(path) == row['image_sha256']

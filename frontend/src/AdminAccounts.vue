@@ -44,7 +44,7 @@ async function load() {
     error.value = '';
     if ([...nextAccounts, ...nextProxies].some(pending)) timer = setTimeout(load, 2000);
     else {
-      const expiries = nextAccounts.filter(row => row.enabled).map(row => row.paused_until * 1000).filter(until => until > Date.now());
+      const expiries = nextAccounts.filter(row => row.enabled && row.paused_until).map(row => Date.parse(row.paused_until!)).filter(until => until > Date.now());
       if (expiries.length) timer = setTimeout(load, Math.min(...expiries) - Date.now() + 100);
     }
   } catch (failure) {
@@ -164,7 +164,7 @@ async function act(targets: Row[], action: 'test' | 'delete') {
       @update:checked="selected = $event ? [...selected, row.id] : selected.filter(id => id !== row.id)" />
     <div>
       <h3><small v-if="'enabled' in row" class="account-number">#{{ row.id }}</small> {{ row.alias }} <small>{{ row.hint || '身份待验证' }}</small></h3>
-      <p v-if="'enabled' in row"><template v-if="row.enabled && row.paused_until * 1000 > Date.now()">暂停至 {{ dateLabel(new Date(row.paused_until * 1000).toISOString()) }} · </template>{{ proxyOptions.find(option => option.value === (row.proxy_id || 0))?.label }}</p>
+      <p v-if="'enabled' in row"><template v-if="row.enabled && row.paused_until && Date.parse(row.paused_until) > Date.now()">暂停至 {{ dateLabel(row.paused_until) }} · </template>{{ proxyOptions.find(option => option.value === (row.proxy_id || 0))?.label }}</p>
       <p v-else>{{ row.references_count }} 个账号使用</p>
       <div role="status" class="test-status">
         <span v-if="pending(row)">{{ row.test_status === 'queued' ? '等待测试' : '正在测试…' }}</span>
@@ -172,7 +172,7 @@ async function act(targets: Row[], action: 'test' | 'delete') {
         <span v-else-if="!row.tested_at">待重新测试</span>
         <template v-if="row.tested_at">
           <span v-for="(result, platform) in row.test_result" :key="platform">{{ platformLabel(platform) }} · {{ result.message }}（{{ result.milliseconds }} ms）</span>
-          <span>上次测试 {{ dateLabel(new Date(row.tested_at * 1000).toISOString()) }}</span>
+          <span>上次测试 {{ dateLabel(row.tested_at) }}</span>
         </template>
       </div>
     </div>

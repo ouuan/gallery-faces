@@ -6,35 +6,28 @@
 
 需要 Docker Compose。
 
-1. 复制配置并创建导入目录：
-
-   ```sh
-   cp .env.example .env
-   mkdir -p imports
-   ```
+1. 在部署目录准备配置文件：将 [`compose.prod.yml`](./compose.prod.yml) 的内容下载或复制到 `compose.yml`，并参考 [`.env.example`](./env.example) 准备 `.env`。
 
 2. 编辑 `.env`：
 
    - `ADMIN_PASSWORD`：设置强随机管理员密码。
-   - `IMPORT_PATH`：本地导入目录，默认 `./imports`；确保容器用户 UID 10001 可读取目录和文件。
+   - `POSTGRES_PASSWORD`：设置独立的强随机数据库密码。
+   - `IMPORT_PATH`（可选）：本地导入目录，默认 `./imports`；确保容器用户 UID 10001 可读取目录和文件。
    - `COOKIE_SECURE`：默认 `true`，通过 HTTPS 反向代理访问。仅在本机使用 HTTP 时改为 `false`。
    - `WORKER_CONCURRENCY`：图片处理并发数，默认 `auto`，按可用 CPU 自动选择，最多 4；也可设为正整数，内存紧张时建议设为 1。
    - `REQUEST_RATE_PER_SECOND` / `REQUEST_GLOBAL_RATE_PER_SECOND` / `REQUEST_MAX_CONCURRENCY`：每 IP 请求速率、全局请求速率及并发请求上限，默认 10 / 50 / 64。
    - `FEEDBACK_RATE_LIMIT_PER_MINUTE` / `FEEDBACK_RATE_LIMIT_PER_DAY`：每个 IP 在滚动 60 秒 / 24 小时内的反馈提交上限，默认 5 / 50，须为正整数；跨图片累计，共享出口 IP 的访客共享额度。
    - `FORWARDED_ALLOW_IPS`：可信反向代理的 IP 或 CIDR，逗号分隔，默认 `127.0.0.1,::1`。Docker 中需按实际网络填写，可能为宿主机网关地址。代理须正确设置或追加 `X-Forwarded-For`，多层代理须配置完整可信链；不要信任不可信客户端所在网段或 `*`，否则可能被伪造请求头绕过限流。未配置时，额度将按代理地址累计。
 
-3. 启动服务并下载人脸识别模型（约 191 MB，首次部署需要联网；使用 CPU，无需 GPU）：
+3. 启动服务：
 
    ```sh
-   docker compose build
-   docker compose up -d web
-   docker compose run --rm worker python -m app.worker --install-models
-   docker compose up -d worker
+   docker compose up -d
    ```
 
-服务默认监听 `127.0.0.1:8000`。本机访问 <http://localhost:8000>；对外访问时，将 HTTPS 反向代理指向该地址。修改 `.env` 后运行 `docker compose up -d` 使配置生效。
+服务默认监听 `127.0.0.1:8000`。本机访问 <http://localhost:8000>；对外访问时，将 HTTPS 反向代理指向该地址。
 
-照片、数据库和模型保存在 `gallery-data` 数据卷中。
+照片和模型保存在 `gallery-data`，PostgreSQL 18 数据保存在 `gallery-postgres`。已有 SQLite 图库请先按[迁移指南](docs/postgresql-migration.md)停机导入，不要先执行 `upgrade`。
 
 可选的本地磁盘清理、独立挂载、公开图片缓存和 Cloudflare 配置见[缓存部署指南](docs/deployment-cache.md)。
 
@@ -53,58 +46,21 @@
 ```sh
 mkdir -p backups
 docker compose stop web worker
-docker run --rm \
-  -v gallery-faces_gallery-data:/data \
-  -v "$PWD/backups:/backup" \
-  -v "$PWD/scripts:/scripts:ro" \
-  python:3.14-slim python /scripts/backup.py backup /backup/gallery.tar.gz --data /data
+python3 /path/to/backup.py backup backups/gallery.tar
 docker compose start web worker
 ```
 
-卷名随 Compose 项目名变化，执行前用 `docker volume ls` 确认并替换 `gallery-faces_gallery-data`。数据卷与备份含平台 Cookie 和代理认证信息，请妥善保管。
-
-恢复时，将命令中的 `backup.py backup` 改为 `backup.py restore`，并将 `/data` 挂载到一个空数据卷。恢复完成后让 web 和 worker 使用该卷，再启动服务。
+在部署目录运行以上命令；`backup.py` 可单独下载或复制到任意位置。恢复到空数据库和空媒体卷时运行 `python3 /path/to/backup.py restore backups/gallery.tar`。两种操作均须保留 `postgres` 服务运行，并妥善保护含凭据的备份文件。
 
 ## 本地开发
 
-需要 Python 3.12–3.14、uv、Node.js 22.12+ 和 pnpm 12.21.0。以下三个终端均从项目根目录开始。
-
-启动后端：
+在项目根目录启动完整开发环境：
 
 ```sh
-cd backend
-uv sync --frozen
-DATA_DIR=../data IMPORT_DIR=../imports ADMIN_PASSWORD=dev-password COOKIE_SECURE=false \
-  uv run uvicorn app.main:app --reload
+docker compose up
 ```
 
-另开终端，安装模型并启动任务处理进程：
-
-```sh
-cd backend
-DATA_DIR=../data uv run python -m app.worker --install-models
-DATA_DIR=../data IMPORT_DIR=../imports uv run python -m app.worker
-```
-
-另开终端启动前端：
-
-```sh
-cd frontend
-pnpm install --frozen-lockfile
-pnpm run dev
-```
-
-访问 <http://localhost:5173>，管理员密码为 `dev-password`。前端将 API 请求代理到后端的 8000 端口；API 文档位于 <http://localhost:8000/docs>。
-
-测试与构建（从项目根目录执行）：
-
-```sh
-cd backend
-uv run pytest
-cd ../frontend
-pnpm run test
-pnpm run build
-```
+Compose 会启动 PostgreSQL、带热重载的 API 和 Vite 前端，并运行后端与前端测试。访问 <http://localhost:5173>，管理员密码为 `dev-password`；API 位于 <http://localhost:8000>。照片、模型、数据库和前端依赖都保存在本地目录；开发数据库使用固定凭据，不要用于部署。
 
 修改 API 后，重新生成接口类型：
 

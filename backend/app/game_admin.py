@@ -70,15 +70,15 @@ def router(admin):
         with db.connect() as conn:
             conn.execute('BEGIN')
             total = conn.execute('SELECT count(*)' + source, args).fetchone()[0]
-            rows = conn.execute('SELECT *' + source + ' ORDER BY touched DESC,rowid DESC LIMIT ? OFFSET ?', [*args, limit, (page - 1) * limit])
-            return Matches(total=total, items=[MatchSummary(**summary(row, games.MatchState.model_validate_json(row['state']))) for row in rows])
+            rows = conn.execute('SELECT *' + source + ' ORDER BY touched DESC,insertion_order DESC LIMIT ? OFFSET ?', [*args, limit, (page - 1) * limit])
+            return Matches(total=total, items=[MatchSummary(**summary(row, games.MatchState.model_validate(row['state']))) for row in rows])
 
     @routes.get('/{match_id}', response_model=MatchDetail)
     def match(match_id: str):
         with db.connect() as conn:
             row = conn.execute('SELECT * FROM game_matches WHERE id=? AND touched>?', (match_id, games.clock() - games.RETENTION)).fetchone()
         games.check(row, '对局不存在或已失效', 404)
-        state = games.MatchState.model_validate_json(row['state'])
+        state = games.MatchState.model_validate(row['state'])
         return MatchDetail(**summary(row, state), created_at=state.created_at, settings=state.settings, filters=state.filters, settled=state.settled,
             players=[MemberResult(**vars(member), settled_rounds=games.settled_rounds(state, member, row['game']),
                 eliminated=member.eliminated(state.settings.single_life, state.streak_winner),

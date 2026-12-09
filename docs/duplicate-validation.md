@@ -1,10 +1,10 @@
 # Validating duplicate retrieval
 
-Run the benchmark from the repository root with the backend environment. It builds a disposable SQLite database under `/tmp/gallery-faces` and reads source photos from the supplied directory.
+Run the benchmark from the repository root with backend development dependencies and `TEST_DATABASE_URL` set to a disposable PostgreSQL 18 database. It creates and drops a temporary schema and reads source photos from the supplied directory.
 
 ```sh
-PYTHONPATH=backend backend/.venv/bin/python scripts/validation/duplicate_retrieval.py photos --generate
-PYTHONPATH=backend backend/.venv/bin/python scripts/validation/duplicate_retrieval.py held-out --labels pairs.json
+TEST_DATABASE_URL=postgresql://gallery:test@localhost/gallery PYTHONPATH=backend:backend/tests backend/.venv/bin/python scripts/validation/duplicate_retrieval.py photos --generate
+TEST_DATABASE_URL=postgresql://gallery:test@localhost/gallery PYTHONPATH=backend:backend/tests backend/.venv/bin/python scripts/validation/duplicate_retrieval.py held-out --labels pairs.json
 ```
 
 `--generate` creates asymmetric padding, off-center resized crops and patterned padding on JPEG copies of each source. `--labels` accepts a JSON array of triples with paths relative to the photo directory, for example `[["original.jpg", "cropped.jpg", "crop"], ["frame1.jpg", "frame2.jpg", "burst"]]`. Supported labels are `whole`, `padding`, `crop`, `pattern` and `burst`. List every distinct-frame pair in each labeled burst. Keep variants of a source and frames of a burst together when splitting calibration and held-out sets.
@@ -17,6 +17,4 @@ On upgrade, back up the volume before starting the new API and worker. The authe
 
 For a denser synthetic workload, pass `--noise 30000 --noise-words 350`. Each simulated image draws 280 words from the full vocabulary and 70 from a shared pool of 8,192, then removes duplicates. Use `--noise-words 1000` to simulate the older feature density. The timing includes both pHash and visual-word candidate retrieval. Verification runs only on the supplied photos and their variants. Use the same source directory and settings for comparisons.
 
-Schema version 26 stores visual words in a contentless, positionless SQLite FTS5 index. A compressed list of sorted word deltas per image supports lookups and deletion. Allow time and disk space for the index migration and the WAL. The worker reduces existing features to eight points per cell in response order, losslessly compresses the retained descriptors, and updates their visual words in the same transaction. Existing duplicate decisions and completed checks are preserved. The migration reads only database contents and resumes between batches. Run `SELECT count(*) FROM duplicate_features WHERE compressed=0` to check how many images still await compaction.
-
-SQLite reuses freed pages for subsequent writes. To return that space to the filesystem after compression, stop the API and worker and run `sqlite3 /path/to/gallery.sqlite3 'VACUUM;'`. Allow up to twice the database file size in free space for this operation.
+PostgreSQL stores each image's sorted visual words as a `bigint[]` with a GIN index and keeps compressed feature descriptors as `bytea`. Benchmark database growth and lookup latency against a disposable copy of the expected production size. There is no FTS5 rebuild or SQLite vacuum step.

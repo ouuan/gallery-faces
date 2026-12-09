@@ -9,6 +9,7 @@ from fastapi import APIRouter, Header, Request
 from pydantic import BaseModel, Field
 
 from . import db, game_rooms as games
+from .database import jsonb
 from .list_queries import canonical_people_match
 
 
@@ -98,30 +99,8 @@ def rank_key(board, record):
 
 
 def store_board(conn, board):
-    conn.execute('INSERT OR IGNORE INTO game_boards VALUES(?,?,?,?)',
-                 (board.id, board.game, board.settings.model_dump_json(), board.filters.model_dump_json()))
-
-
-def merge_equivalent_boards(conn):
-    for row in conn.execute('SELECT * FROM game_boards').fetchall():
-        board = canonical_board(row['game'], games.RoomSettings.model_validate_json(row['settings']),
-                                games.GameFilters.model_validate_json(row['filters']))
-        old_id = row['id']
-        if board.id == old_id:
-            continue
-        store_board(conn, board)
-        for entry in conn.execute('SELECT * FROM game_records WHERE board=?', (old_id,)).fetchall():
-            best = conn.execute('SELECT * FROM game_records WHERE board=? AND nickname=?',
-                                (board.id, entry['nickname'])).fetchone()
-            candidate = Record(**entry)
-            if best:
-                incumbent = Record(**best)
-                if (rank_key(board, incumbent), incumbent.recorded_at) <= (rank_key(board, candidate), candidate.recorded_at):
-                    continue
-            conn.execute('UPDATE OR REPLACE game_records SET board=? WHERE board=? AND nickname=?',
-                         (board.id, old_id, candidate.nickname))
-        conn.execute('DELETE FROM game_records WHERE board=?', (old_id,))
-        conn.execute('DELETE FROM game_boards WHERE id=?', (old_id,))
+    conn.execute('INSERT INTO game_boards VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
+                 (board.id, board.game, jsonb(board.settings.model_dump()), jsonb(board.filters.model_dump())))
 
 
 def router(parse, bounds):
@@ -152,15 +131,15 @@ def router(parse, bounds):
                     1 + count(*) FILTER (WHERE CASE WHEN b.game='history-quiz' THEN
                         r.deviation * mine.rounds < mine.deviation * r.rounds
                     ELSE r.correct > mine.correct OR (r.correct = mine.correct AND r.correct > 0
-                        AND json_extract(b.settings, '$.grid') AND r.cells < mine.cells) END)
+                        AND ((b.settings->>'grid')::boolean) AND r.cells < mine.cells) END)
                     END AS my_rank
                 FROM game_boards b
                 LEFT JOIN game_records mine ON mine.board=b.id AND mine.nickname=?
                 JOIN game_records r ON r.board=b.id
-                WHERE b.game=? AND (? OR b.filters=?) GROUP BY b.id
+                WHERE b.game=? AND (? OR b.filters=?) GROUP BY b.id,mine.nickname
                 ORDER BY members DESC, max(r.recorded_at) DESC, b.id
-            ''', (rules.nickname, game, scope == 'all', board.filters.model_dump_json()))
-            return [ListedBoard(id=row['id'], game=game, settings=json.loads(row['settings']), filters=json.loads(row['filters']),
+            ''', (rules.nickname, game, scope == 'all', jsonb(board.filters.model_dump())))
+            return [ListedBoard(id=row['id'], game=game, settings=row['settings'], filters=row['filters'],
                                 members=row['members'], my_rank=row['my_rank']) for row in rows]
 
     @routes.post('/matches/{match_id}/score', response_model=UploadResult)
@@ -170,7 +149,7 @@ def router(parse, bounds):
             row = conn.execute('SELECT * FROM game_matches WHERE id=:id AND game=:game AND ' + games.RETAINED_MATCH,
                                {'id': match_id, 'game': game, 'cutoff': games.clock() - games.RETENTION}).fetchone()
             games.check(row, '对局不存在或已失效', 404)
-            state = games.MatchState.model_validate_json(row['state'])
+            state = games.MatchState.model_validate(row['state'])
             player = next((member for member in state.players.values() if secrets.compare_digest(member.token.encode(), x_room_token.encode())), None)
             games.check(player, '没有此对局的参赛凭据', 403)
             games.check(games.upload_eligible(state, player, game, row['solo'], row['phase']), '本局成绩不能上传')
@@ -192,11 +171,11 @@ def router(parse, bounds):
                             rounds=rounds, recorded_at=datetime.now(timezone.utc))
             updated = best is None or (prior is None and rank_key(board, result) < rank_key(board, Record(**best)))
             if updated:
-                conn.execute('INSERT OR REPLACE INTO game_records VALUES(?,?,?,?,?,?,?)',
-                    (board.id, nickname, result.correct, result.cells, result.deviation, result.rounds, result.recorded_at.isoformat()))
+                conn.execute('INSERT INTO game_records VALUES(?,?,?,?,?,?,?) ON CONFLICT(board,nickname) DO UPDATE SET correct=excluded.correct,cells=excluded.cells,deviation=excluded.deviation,rounds=excluded.rounds,recorded_at=excluded.recorded_at',
+                    (board.id, nickname, result.correct, result.cells, result.deviation, result.rounds, result.recorded_at))
             else:
                 result = Record(**best)
-            conn.execute('INSERT OR IGNORE INTO game_uploads VALUES(?,?,?)', (match_id, player.id, nickname))
+            conn.execute('INSERT INTO game_uploads VALUES(?,?,?) ON CONFLICT DO NOTHING', (match_id, player.id, nickname))
             return UploadResult(**result.model_dump(), updated=updated)
 
     return routes

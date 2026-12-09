@@ -1,12 +1,13 @@
 import json
-import random
 from collections import Counter
 from types import SimpleNamespace
 
 import pytest
+from psycopg import Binary
 from fastapi import HTTPException
 
 from app import db, face_draw, game_rooms, main, photo_draw, worker
+from app.database import jsonb
 from test_photo_draw import photo
 from test_workflows import client
 
@@ -19,20 +20,20 @@ def draw(last_group=None, last_face=None, **filters):
 def game_photo(conn, person=1, **kwargs):
     identifier = photo(conn, **kwargs)
     conn.execute('UPDATE faces SET person_id=?,candidates=? WHERE image_id=?',
-                 (person, json.dumps([{'person_id': person, 'score': .8}]), identifier))
+                 (person, jsonb([{'person_id': person, 'score': .8}]), identifier))
     return identifier
 
 
 def add_face(conn, image, person, score=.8):
-    return conn.execute("INSERT INTO faces(image_id,person_id,box,embedding,candidates) VALUES(?,?,'[1,2,3,4]',x'01',?)",
-                        (image, person, json.dumps([{'person_id': person, 'score': score}]))).lastrowid
+    return conn.execute("INSERT INTO faces(image_id,person_id,box,embedding,candidates) VALUES(?,?,ARRAY[1,2,3,4],?,?) RETURNING id",
+                        (image, person, Binary(b'\x01'), jsonb([{'person_id': person, 'score': score}]))).fetchone()[0]
 
 
 def seed(conn):
     conn.executemany('INSERT INTO people(id,name) VALUES(?,?)', [(index, f'人{index}') for index in range(1, 9)])
     identifier = photo(conn)
     ranked = [{'person_id': person, 'score': score} for person, score in [(5, .8), (8, .9), (3, .7), (4, .6), (1, .5)]]
-    conn.execute('UPDATE faces SET person_id=1,locked=1,candidates=? WHERE image_id=?', (json.dumps(ranked), identifier))
+    conn.execute('UPDATE faces SET person_id=1,locked=true,candidates=? WHERE image_id=?', (jsonb(ranked), identifier))
     return identifier
 
 
@@ -66,7 +67,7 @@ def test_keep_recognition_without_four_distinct_alternatives(client, monkeypatch
     with db.connect(True) as conn:
         seed(conn)
         ranked = [{'person_id': person, 'score': .8} for person in [1, 2, 2, 3, 4]]
-        conn.execute('UPDATE faces SET candidates=?', (json.dumps(ranked),))
+        conn.execute('UPDATE faces SET candidates=?', (jsonb(ranked),))
     choices = draw(people='1,2,3,4')['choices']
     assert {choice['id'] for choice in choices} == {1, 2, 3, 4}
 
@@ -90,7 +91,7 @@ def test_filters_rotation_and_empty(client):
     second = draw(last_face=first['face']['id'], publishers='x:alice')
     assert second['image_id'] == target and first['face']['id'] != second['face']['id']
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET ignored=1 WHERE person_id IS NOT NULL')
+        conn.execute('UPDATE faces SET ignored=true WHERE person_id IS NOT NULL')
     with pytest.raises(HTTPException) as empty:
         draw(include_no_faces=True)
     assert empty.value.status_code == 404
@@ -120,8 +121,7 @@ def test_person_then_group_are_uniform(client, filters):
                 add_face(conn, group, 2)
     scope = main.game_scope(game_rooms.GameFilters(**filters))
     with db.connect() as conn:
-        rng = random.Random(426)
-        conn.create_function('random', 0, lambda: rng.getrandbits(63))
+        conn.execute('SELECT setseed(0.426)')
         draws = Counter(tuple(face_draw.first_candidate(conn, scope, None))[:2] for _ in range(2000))
     assert set(draws) == {(1, group) for group in common} | {(2, group) for group in common[:2]}
     for (person, _), count in draws.items():
@@ -206,7 +206,7 @@ def test_only_previous_group_prefers_another_face_of_same_person(client):
         alternate = add_face(conn, group, 1)
     assert draw(group, previous)['face']['id'] == alternate
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET ignored=1 WHERE id=?', (alternate,))
+        conn.execute('UPDATE faces SET ignored=true WHERE id=?', (alternate,))
     assert draw(group, previous)['face']['id'] == previous
 
 
@@ -255,26 +255,6 @@ def test_redetected_manual_face_enters_game_after_matching(client, monkeypatch):
         assert worker.step()
     face = draw()['face']
     assert (face['id'], face['person_id'], face['locked'], face['box']) == (face_id, 1, True, detected_box)
-
-
-def test_game_score_backfill(client):
-    with db.connect(True) as conn:
-        target = seed(conn)
-        add_face(conn, target, 1, .2)
-        add_face(conn, target, 2, .1)
-    with db.connect() as conn:
-        conn.execute('DROP INDEX public_game_people')
-        conn.execute('DROP TRIGGER dirty_game_score')
-        conn.execute('ALTER TABLE public_group_people DROP COLUMN game_score')
-        conn.execute('UPDATE schema_version SET version=17')
-    db.init()
-    with db.connect() as conn:
-        assert dict(conn.execute('SELECT person_id,game_score FROM public_group_people')) == {1: .5, 2: .1}
-    with db.connect(True) as conn:
-        conn.execute("UPDATE faces SET embedding=x'' WHERE person_id=1")
-    with pytest.raises(HTTPException) as empty:
-        draw()
-    assert empty.value.status_code == 404
 
 
 @pytest.mark.parametrize('not_face', [True, False])

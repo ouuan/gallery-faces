@@ -4,6 +4,8 @@ import json
 import re
 from urllib.parse import urlparse
 
+from .database import jsonb
+
 
 def validate_url(value):
     try:
@@ -165,25 +167,21 @@ def publisher_blocked(db, meta):
             return False
         author = post['author']
     row = db.execute('SELECT blocked FROM publisher_rules WHERE platform=? AND username=?',
-                     (meta['platform'], author)).fetchone()
+                     (meta['platform'], author.lower())).fetchone()
     if not row:
         return False
-    blocked = json.loads(row[0])
+    blocked = row[0]
     return 'all' in blocked or not set(blocked).isdisjoint(meta.get('discovery', ()))
 
 
 def save_source(db, image_id, meta):
-    coauthors = (
-        json.dumps(meta["coauthors"], ensure_ascii=False, separators=(",", ":"))
-        if meta.get("coauthors") is not None
-        else None
-    )
+    coauthors = jsonb(meta["coauthors"]) if meta.get("coauthors") is not None else None
     db.execute(
         "INSERT INTO posts(platform,post_key,author,author_name,published_at,url,post_text,collected_account,coauthors) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(platform,post_key) DO UPDATE SET author=COALESCE(excluded.author,posts.author), author_name=CASE WHEN lower(excluded.author)<>lower(posts.author) THEN excluded.author_name ELSE COALESCE(excluded.author_name,posts.author_name) END, published_at=COALESCE(excluded.published_at,posts.published_at),url=COALESCE(excluded.url,posts.url),post_text=COALESCE(NULLIF(excluded.post_text,''),posts.post_text),coauthors=COALESCE(excluded.coauthors,posts.coauthors)",
         tuple(meta[k] for k in ("platform", "key", "author", "author_name", "date", "url", "text", "collected")) + (coauthors,),
     )
     post_id = db.execute("SELECT id FROM posts WHERE platform=? AND post_key=?", (meta["platform"], meta["key"])).fetchone()[0]
-    db.execute("INSERT OR IGNORE INTO sources(image_id,post_id,media_key) VALUES(?,?,?)", (image_id, post_id, meta["media"]))
+    db.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,?) ON CONFLICT DO NOTHING", (image_id, post_id, meta["media"]))
 
 
 def in_date_range(meta, start=None, end=None):

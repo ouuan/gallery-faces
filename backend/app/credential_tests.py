@@ -10,6 +10,7 @@ from urllib.parse import urljoin, urlsplit
 import requests
 
 from . import db
+from .database import json as pg_json
 from .download_accounts import Credentials, PLATFORMS, TABLES, mask, pause_account, rate_limited, snapshot
 
 
@@ -153,10 +154,10 @@ def disable_if_invalid(platform, directory, credentials):
     if reason in ACCOUNT_FAILURES:
         message = f'下载账号已自动停用（{reason}）'
         with db.connect(True) as conn:
-            changed = conn.execute('''UPDATE download_accounts SET enabled=0, tested_at=unixepoch(),
-                test_id=NULL, test_result=? WHERE id=? AND platform=? AND enabled AND cookies=?
-                AND (SELECT url FROM download_proxies WHERE id=download_accounts.proxy_id) IS ?''',
-                (json.dumps({platform: result | {'message': message}}), credentials.account_id, platform,
+            changed = conn.execute('''UPDATE download_accounts SET enabled=false, tested_at=statement_timestamp(),
+                test_id=NULL, test_result=? WHERE id=? AND platform=? AND enabled=true AND cookies=?
+                AND (SELECT url FROM download_proxies WHERE id=download_accounts.proxy_id) IS NOT DISTINCT FROM ?''',
+                (pg_json({platform: result | {'message': message}}), credentials.account_id, platform,
                  credentials.cookies, credentials.proxy))
             if changed.rowcount:
                 return message
@@ -164,7 +165,7 @@ def disable_if_invalid(platform, directory, credentials):
 
 
 def execute_test(task):
-    payload = json.loads(task['payload'])
+    payload = task['payload']
     kind, identifier = payload['kind'], payload['id']
     authenticated = kind == 'accounts'
     with db.connect() as conn:
@@ -187,8 +188,8 @@ def execute_test(task):
     with db.connect(True) as conn:
         if authenticated and hint:
             conn.execute('UPDATE download_accounts SET hint=? WHERE id=? AND test_id=?', (hint, identifier, task['id']))
-        changed = conn.execute(f'UPDATE {TABLES[kind]} SET tested_at=unixepoch(),test_result=? WHERE id=? AND test_id=?',
-                     (json.dumps(results), identifier, task['id']))
+        changed = conn.execute(f'UPDATE {TABLES[kind]} SET tested_at=statement_timestamp(),test_result=? WHERE id=? AND test_id=?',
+                     (pg_json(results), identifier, task['id']))
         if changed.rowcount and authenticated and results[platform]['message'] == '平台限流':
             pause_account(conn, identifier, rate_limit=True)
 

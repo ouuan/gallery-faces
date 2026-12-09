@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import db as storage
+from .database import json as pg_json, jsonb
 
 
 Platform = Literal['x', 'instagram']
@@ -82,7 +83,7 @@ LIST = '''WITH counts AS (
         AND NOT EXISTS(SELECT 1 FROM counts c WHERE c.account=lower(r.username))
 ), matched AS (
     SELECT *,EXISTS(SELECT 1 FROM accounts a WHERE a.platform=:platform AND lower(a.username)=lower(p.username)) AS linked
-    FROM publishers p WHERE instr(lower(username),lower(:search)) OR instr(lower(label),lower(:search))
+    FROM publishers p WHERE strpos(lower(username),lower(:search))>0 OR strpos(lower(label),lower(:search))>0
 ), visible AS (SELECT * FROM matched WHERE NOT linked OR blocked IS NOT NULL) '''
 
 
@@ -95,7 +96,7 @@ def account(db, platform, username):
         raise HTTPException(404, '发布者不存在，请刷新列表')
     linked = db.execute('SELECT 1 FROM accounts WHERE platform=? AND lower(username)=lower(?) LIMIT 1',
                         (platform, username)).fetchone()
-    return row or rule, json.loads(rule['blocked']) if rule else [], bool(linked)
+    return row or rule, rule['blocked'] if rule else [], bool(linked)
 
 
 def save_rule(db, platform, row, blocked):
@@ -103,8 +104,8 @@ def save_rule(db, platform, row, blocked):
     if blocked != ['all'] and (set(blocked).difference(choices) or len(set(blocked)) != len(blocked)):
         raise HTTPException(422, '请选择当前平台的来源；全部来源不能与其他来源同时选择')
     if blocked:
-        db.execute('INSERT OR REPLACE INTO publisher_rules VALUES(?,?,?,?)',
-                   (platform, row['username'], row['label'], json.dumps([key for key in ('all', *choices) if key in blocked])))
+        db.execute('INSERT INTO publisher_rules VALUES(?,?,?,?) ON CONFLICT(platform,username) DO UPDATE SET label=excluded.label,blocked=excluded.blocked',
+                   (platform, row['username'].lower(), row['label'], pg_json([key for key in ('all', *choices) if key in blocked])))
     else:
         db.execute('DELETE FROM publisher_rules WHERE platform=? AND username=?', (platform, row['username']))
 
@@ -112,7 +113,7 @@ def save_rule(db, platform, row, blocked):
 def scope(db, platform, usernames):
     rows = []
     rules = {}
-    db.execute('CREATE TEMP TABLE target_posts(id INTEGER PRIMARY KEY,post_key TEXT)')
+    db.execute('CREATE TEMP TABLE target_posts(id BIGINT PRIMARY KEY,post_key TEXT) ON COMMIT DROP')
     for username in sorted({name.lower() for name in usernames}):
         row, blocked, linked = account(db, platform, username)
         if linked:
@@ -123,7 +124,7 @@ def scope(db, platform, usernames):
         rows.append(row)
         rules[username] = blocked
     posts = db.execute('SELECT count(*) FROM target_posts').fetchone()[0]
-    db.execute('CREATE TEMP TABLE target_images(id INTEGER PRIMARY KEY,exclusive INTEGER NOT NULL)')
+    db.execute('CREATE TEMP TABLE target_images(id BIGINT PRIMARY KEY,exclusive BOOLEAN NOT NULL) ON COMMIT DROP')
     db.execute('''INSERT INTO target_images SELECT DISTINCT s.image_id,NOT EXISTS(
         SELECT 1 FROM sources other WHERE other.image_id=s.image_id AND other.post_id NOT IN (SELECT id FROM target_posts))
         FROM sources s WHERE s.post_id IN (SELECT id FROM target_posts)''')
@@ -144,17 +145,17 @@ def scope(db, platform, usernames):
 
 def clean_reviews(db, platform, images):
     exclusive = '(SELECT id FROM target_images WHERE exclusive)'
-    db.execute(f'''CREATE TEMP TABLE affected_snapshots AS SELECT batch,image_id FROM review_snapshots s
-        WHERE EXISTS(SELECT 1 FROM json_each(s.snapshot,'$.sources') source WHERE json_extract(source.value,'$.platform')=?
-        AND json_extract(source.value,'$.post_key') IN (SELECT post_key FROM target_posts)) OR
-        EXISTS(SELECT 1 FROM json_each(s.snapshot,'$.member_ids') member WHERE member.value IN {exclusive})''', (platform,))
+    db.execute(f'''CREATE TEMP TABLE affected_snapshots ON COMMIT DROP AS SELECT batch,image_id FROM review_snapshots s
+        WHERE EXISTS(SELECT 1 FROM jsonb_array_elements(s.snapshot->'sources') source WHERE (source.value->>'platform')=?
+        AND (source.value->>'post_key') IN (SELECT post_key FROM target_posts)) OR
+        EXISTS(SELECT 1 FROM jsonb_array_elements(s.snapshot->'member_ids') member WHERE (member.value::text)::bigint IN {exclusive})''', (platform,))
     batches = '(SELECT batch FROM affected_snapshots)'
     if db.execute(f"SELECT 1 FROM review_batches WHERE id IN {batches} AND status='building'").fetchone():
         raise HTTPException(409, '相关审核包正在生成，请等待完成后重试')
-    db.execute(f"UPDATE review_batches SET expires=0 WHERE id IN {batches} AND status='ready'")
-    db.execute(f'''CREATE TEMP TABLE target_suggestions AS SELECT id,attachment FROM review_suggestions
-        WHERE image_id IN {exclusive} OR ((batch,image_id) IN affected_snapshots AND json_extract(payload,'$.kind')='correct_source'
-        AND json_extract(payload,'$.post_id') IN (SELECT id FROM target_posts))''')
+    db.execute(f"UPDATE review_batches SET expires=statement_timestamp() WHERE id IN {batches} AND status='ready'")
+    db.execute(f'''CREATE TEMP TABLE target_suggestions ON COMMIT DROP AS SELECT id,attachment FROM review_suggestions
+        WHERE image_id IN {exclusive} OR ((batch,image_id) IN (SELECT batch,image_id FROM affected_snapshots) AND payload->>'kind'='correct_source'
+        AND ((payload->>'post_id')::bigint) IN (SELECT id FROM target_posts))''')
     db.execute('DELETE FROM review_result_keys WHERE suggestion IN (SELECT id FROM target_suggestions)')
     db.execute('DELETE FROM review_suggestions WHERE id IN (SELECT id FROM target_suggestions)')
     db.execute(f'DELETE FROM review_snapshots WHERE image_id IN {exclusive}')
@@ -165,15 +166,15 @@ def clean_reviews(db, platform, images):
         (SELECT attachment FROM review_suggestions WHERE attachment IS NOT NULL) AND digest NOT IN (SELECT attachment FROM review_detections)''')
     removed = {image['id'] for image in images}
     keys = {row[0] for row in db.execute('SELECT post_key FROM target_posts')}
-    for batch, image_id, raw in db.execute('SELECT * FROM review_snapshots WHERE (batch,image_id) IN affected_snapshots'):
-        snapshot = json.loads(raw)
+    for batch, image_id, raw in db.execute('SELECT * FROM review_snapshots WHERE (batch,image_id) IN (SELECT batch,image_id FROM affected_snapshots)'):
+        snapshot = raw
         snapshot['sources'] = [source for source in snapshot['sources']
                                if source['platform'] != platform or source['post_key'] not in keys]
         for field in ('member_ids', 'incomplete_image_ids'):
             snapshot[field] = [identifier for identifier in snapshot[field] if identifier not in removed]
         snapshot['members'] = [member for member in snapshot['members'] if member['id'] not in removed]
         snapshot['pending_feedback'] = [entry for entry in snapshot['pending_feedback'] if entry['image_id'] not in removed]
-        db.execute('UPDATE review_snapshots SET snapshot=? WHERE batch=? AND image_id=?', (json.dumps(snapshot), batch, image_id))
+        db.execute('UPDATE review_snapshots SET snapshot=? WHERE batch=? AND image_id=?', (jsonb(snapshot), batch, image_id))
 
 
 def purge(db, platform):
@@ -186,8 +187,6 @@ def purge(db, platform):
     images = db.execute(f'SELECT * FROM images WHERE id IN {exclusive}').fetchall()
     clean_reviews(db, platform, images)
     if images:
-        db.execute('''INSERT INTO private_config VALUES('purged_image_id',?) ON CONFLICT(key) DO UPDATE SET
-            value=max(CAST(private_config.value AS INTEGER),CAST(excluded.value AS INTEGER))''', (max(row['id'] for row in images),))
         originals = {row['sha256']: [] for row in images}
         for path in (storage.DATA / 'originals').iterdir():
             if path.stem in originals:
@@ -204,8 +203,8 @@ def purge(db, platform):
     db.execute(f'DELETE FROM sources WHERE post_id IN {posts}')
     db.execute(f'DELETE FROM posts WHERE id IN {posts}')
     db.execute(f'DELETE FROM images WHERE id IN {exclusive}')
-    db.execute('DELETE FROM daily_picks WHERE group_id IN dirty_groups AND NOT EXISTS(SELECT 1 FROM images WHERE group_id=daily_picks.group_id)')
-    db.execute('DELETE FROM duplicate_groups WHERE id IN dirty_groups AND NOT EXISTS(SELECT 1 FROM images WHERE group_id=duplicate_groups.id)')
+    db.execute('DELETE FROM daily_picks WHERE group_id IN (SELECT group_id FROM dirty_groups) AND NOT EXISTS(SELECT 1 FROM images WHERE group_id=daily_picks.group_id)')
+    db.execute('DELETE FROM duplicate_groups WHERE id IN (SELECT group_id FROM dirty_groups) AND NOT EXISTS(SELECT 1 FROM images WHERE group_id=duplicate_groups.id)')
 
 
 def install(app, admin):
@@ -220,10 +219,11 @@ def install(app, admin):
             posts, rules = db.execute(LIST + 'SELECT count(*) FILTER (WHERE posts>0), count(*) FILTER (WHERE posts=0) FROM visible', params).fetchone()
             total = posts if view == 'posts' else rules
             page = min(page, max(1, (total + page_size - 1) // page_size))
-            rows = db.execute(LIST + '''SELECT * FROM visible WHERE (posts>0)=:has_posts
+            post_filter = 'posts>0' if view == 'posts' else 'posts=0'
+            rows = db.execute(LIST + f'''SELECT * FROM visible WHERE {post_filter}
                 ORDER BY posts DESC,lower(label),lower(username) LIMIT :limit OFFSET :offset''',
-                              {**params, 'has_posts': view == 'posts', 'limit': page_size, 'offset': (page-1)*page_size})
-            return PublisherPage(items=[Publisher(**dict(row) | {'blocked': json.loads(row['blocked'] or '[]')}) for row in rows],
+                              {**params, 'limit': page_size, 'offset': (page-1)*page_size})
+            return PublisherPage(items=[Publisher(**dict(row) | {'blocked': row['blocked'] or []}) for row in rows],
                                  posts_count=posts, rules_count=rules, page=page, page_size=page_size)
 
     def update_rules(platform, usernames, blocked):

@@ -1,0 +1,106 @@
+services:
+  web:
+    build:
+      context: .
+      target: backend-dev
+    command: ["uv", "run", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+    environment:
+      PGHOST: postgres
+      PGPASSWORD: gallery-dev
+      ADMIN_PASSWORD: dev-password
+      COOKIE_SECURE: "false"
+      TZ: ${TZ:-UTC}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./backend/app:/app/app:ro
+      - ./data:/data
+      - ./imports:/imports:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+      start_interval: 2s
+
+  worker:
+    build:
+      context: .
+      target: backend-dev
+    command: ["python", "-m", "app.worker"]
+    environment:
+      PGHOST: postgres
+      PGPASSWORD: gallery-dev
+      WORKER_CONCURRENCY: "1"
+    volumes:
+      - ./backend/app:/app/app:ro
+      - ./data:/data
+      - ./imports:/imports:ro
+    depends_on:
+      web:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      target: frontend-dev
+    command: ["sh", "-c", "pnpm install --frozen-lockfile && pnpm run dev --host 0.0.0.0"]
+    environment:
+      API_PROXY_TARGET: http://web:8000
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - ./frontend:/frontend:ro
+      - ./frontend/node_modules:/frontend/node_modules
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:5173').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  backend-tests:
+    build:
+      context: .
+      target: backend-dev
+    command: ["uv", "run", "pytest"]
+    environment:
+      PGHOST: postgres
+      PGPASSWORD: gallery-dev
+      TEST_DATABASE_URL: postgresql://gallery:gallery-dev@postgres/gallery
+    volumes:
+      - ./backend/app:/app/app:ro
+      - ./backend/tests:/app/tests:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  frontend-tests:
+    build:
+      context: .
+      target: frontend-dev
+    command: ["pnpm", "run", "test"]
+    volumes:
+      - ./frontend:/frontend:ro
+      - ./frontend/node_modules:/frontend/node_modules
+    depends_on:
+      frontend:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: gallery
+      POSTGRES_USER: gallery
+      POSTGRES_PASSWORD: gallery-dev
+    volumes:
+      - ./data/postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "gallery", "-d", "gallery", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12

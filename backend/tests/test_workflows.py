@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from app import db, main, worker, importer
+from app.database import jsonb
+from postgres_fixture import postgres_schema
 
 
 @pytest.fixture
@@ -14,7 +16,7 @@ def client(tmp_path, monkeypatch):
         monkeypatch.setattr(module, "DATA", tmp_path)
     monkeypatch.setenv("ADMIN_PASSWORD", "test-password")
     monkeypatch.setenv("COOKIE_SECURE", "false")
-    with TestClient(main.app) as client:
+    with postgres_schema(), TestClient(main.app) as client:
         client.post("/api/v1/login", json={"password": "test-password"})
         client.headers["X-Gallery-Request"] = "1"
         yield client
@@ -22,10 +24,10 @@ def client(tmp_path, monkeypatch):
 
 def image(dbh, faces=True, date="2026-01-01T00:00:00Z", author="alice", group=None):
     group = (
-        group or dbh.execute("INSERT INTO duplicate_groups DEFAULT VALUES").lastrowid
+        group or dbh.execute("INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id").fetchone()[0]
     )
     i = dbh.execute(
-        "INSERT INTO images(sha256,filename,width,height,group_id,detection) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO images(sha256,filename,width,height,group_id,detection) VALUES(?,?,?,?,?,?) RETURNING id",
         (
             str(dbh.execute("SELECT count(*) FROM images").fetchone()[0]),
             "fixture.jpg",
@@ -34,9 +36,9 @@ def image(dbh, faces=True, date="2026-01-01T00:00:00Z", author="alice", group=No
             group,
             "done",
         ),
-    ).lastrowid
+    ).fetchone()[0]
     p = dbh.execute(
-        "INSERT INTO posts(platform,post_key,author,published_at,url,post_text) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO posts(platform,post_key,author,published_at,url,post_text) VALUES(?,?,?,?,?,?) RETURNING id",
         (
             "x",
             str(i),
@@ -45,7 +47,7 @@ def image(dbh, faces=True, date="2026-01-01T00:00:00Z", author="alice", group=No
             f"https://x.com/{author}/status/{i}",
             "hello\nworld 🐈",
         ),
-    ).lastrowid
+    ).fetchone()[0]
     dbh.execute(
         "INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,?)", (i, p, "1")
     )
@@ -54,7 +56,7 @@ def image(dbh, faces=True, date="2026-01-01T00:00:00Z", author="alice", group=No
             "INSERT INTO faces(image_id,box,embedding,model_version) VALUES(?,?,?,?)",
             (
                 i,
-                "[0,0,20,20]",
+                [0, 0, 20, 20],
                 np.array([1, 0] + [0] * 510, dtype="float32").tobytes(),
                 worker.MODEL_VERSION,
             ),
@@ -76,8 +78,8 @@ def test_detection_tracks_image_speed_even_without_faces(client, monkeypatch):
     with db.connect(True) as conn:
         target = image(conn, faces=False)
         task_id = conn.execute(
-            "INSERT INTO tasks(kind,image_id) VALUES('detect',?)", (target,)
-        ).lastrowid
+            "INSERT INTO tasks(kind,image_id) VALUES('detect',?) RETURNING id", (target,)
+        ).fetchone()[0]
 
     with db.connect(True) as conn:
         conn.execute("UPDATE settings SET value='0.35' WHERE key='detection_threshold'")
@@ -116,12 +118,12 @@ def test_rematch_tracks_face_progress_and_speed(client, monkeypatch, face_count)
         target = image(conn, faces=False)
         for _ in range(face_count):
             conn.execute(
-                "INSERT INTO faces(image_id,box,embedding,model_version) VALUES(?, '[0,0,20,20]', ?, ?)",
+                "INSERT INTO faces(image_id,box,embedding,model_version) VALUES(?, ARRAY[0,0,20,20], ?, ?)",
                 (target, np.array([1, 0] + [0] * 510, dtype="float32").tobytes(), worker.MODEL_VERSION),
             )
         task_id = conn.execute(
-            "INSERT INTO tasks(kind,image_id) VALUES('rematch',?)", (target,)
-        ).lastrowid
+            "INSERT INTO tasks(kind,image_id) VALUES('rematch',?) RETURNING id", (target,)
+        ).fetchone()[0]
     calls = 0
 
     def candidates(*_):
@@ -157,30 +159,30 @@ def test_redetect_refreshes_candidates_and_reconsiders_unlocked_labels(
     embedding = np.array([1, 0] + [0] * 510, dtype="float32").tobytes()
     with db.connect(True) as conn:
         target = image(conn, faces=False)
-        a = conn.execute("INSERT INTO people(name) VALUES('A')").lastrowid
-        b = conn.execute("INSERT INTO people(name) VALUES('B')").lastrowid
+        a = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        b = conn.execute("INSERT INTO people(name) VALUES('B') RETURNING id").fetchone()[0]
         if scores:
             for person, score in zip((a, b), scores):
                 feature = np.array([score, np.sqrt(1 - score ** 2)] + [0] * 510, dtype="float32").tobytes()
                 conn.execute("INSERT INTO reference_images(person_id,embedding,model_version) VALUES(?,?,?)",
                              (person, feature, worker.MODEL_VERSION))
-        old_candidates = json.dumps([{"person_id": a, "score": 0.123}])
-        states = [(a, 0, 0, embedding), (a, 1, 0, embedding),
-                  (None, 1, 0, embedding), (None, 1, 1, embedding),
-                  (a, 1, 0, None), (None, 0, 0, None)]
+        old_candidates = [{"person_id": a, "score": 0.123}]
+        states = [(a, False, False, embedding), (a, True, False, embedding),
+                  (None, True, False, embedding), (None, True, True, embedding),
+                  (a, True, False, None), (None, False, False, None)]
         ids = []
         for index, (person, locked, ignored, feature) in enumerate(states):
             ids.append(conn.execute(
-                "INSERT INTO faces(image_id,box,embedding,model_version,person_id,locked,ignored,candidates) VALUES(?,?,?,?,?,?,?,?)",
-                (target, json.dumps([index * 12, 0, 10, 10]), feature, worker.MODEL_VERSION,
-                 person, locked, ignored, old_candidates if feature else '[]'),
-            ).lastrowid)
+                "INSERT INTO faces(image_id,box,embedding,model_version,person_id,locked,ignored,candidates) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
+                (target, [index * 12, 0, 10, 10], feature, worker.MODEL_VERSION,
+                 person, locked, ignored, jsonb(old_candidates if feature else [])),
+            ).fetchone()[0])
     assert client.post('/api/v1/admin/images/actions', json={'action': 'redetect', 'ids': [target]}).status_code == 200
     # A reference change can queue a rematch behind detection. Its queue position
     # and unrelated payload must survive promotion to a complete refresh.
     with db.connect(True) as conn:
-        queued = conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?)",
-                              (target, '{"existing":true}')).lastrowid
+        queued = conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?) RETURNING id",
+                              (target, jsonb({'existing': True}))).fetchone()[0]
     monkeypatch.setattr(worker, "Vision", lambda: SimpleNamespace(
         detect=lambda *args, **kwargs: [([0, 0, 10, 10], embedding),
                                        ([49, 0, 10, 10], embedding),
@@ -190,7 +192,7 @@ def test_redetect_refreshes_candidates_and_reconsiders_unlocked_labels(
     with db.connect() as conn:
         queued_task = conn.execute("SELECT * FROM tasks WHERE kind='rematch'").fetchone()
         assert queued_task['id'] == queued
-        assert json.loads(queued_task['payload']) == {'existing': True, 'refresh_all': True}
+        assert queued_task['payload'] == {'existing': True, 'refresh_all': True}
     assert worker.step()
     faces = client.get(f'/api/v1/admin/images?state=all&image_id={target}').json()[0]['faces']
     by_id = {face['id']: face for face in faces}
@@ -205,7 +207,7 @@ def test_redetect_refreshes_candidates_and_reconsiders_unlocked_labels(
             assert [c['score'] for c in face['candidates']] == pytest.approx(list(reversed(scores)))
     ignored = by_id[ids[3]]
     assert (ignored['person_id'], ignored['locked'], ignored['ignored'], ignored['revision']) == (*states[3][:3], 0)
-    assert ignored['candidates'] == json.loads(old_candidates)
+    assert ignored['candidates'] == old_candidates
     for index, left, expected_person in ((4, 49, a), (5, 61, b if expected_match else None)):
         face = by_id[ids[index]]
         assert face['box'] == [left, 0, 10, 10] and face['has_embedding']
@@ -224,14 +226,14 @@ def test_manual_box_replacement_conflicts_and_boundary(client, replace_manual):
     with db.connect(True) as conn:
         target = image(conn, faces=False)
         def manual(left, ignored=False, embedding=None):
-            return conn.execute('INSERT INTO faces(image_id,box,locked,ignored,embedding) VALUES(?,?,1,?,?)',
-                                (target, json.dumps([left, 0, 10, 10]), ignored, embedding)).lastrowid
+            return conn.execute('INSERT INTO faces(image_id,box,locked,ignored,embedding) VALUES(?,?,true,?,?) RETURNING id',
+                                (target, [left, 0, 10, 10], ignored, embedding)).fetchone()[0]
         closest, nearby = manual(0, embedding=b''), manual(3)
         boundary, ignored, blocked = manual(20), manual(40, ignored=True), manual(60)
         automatic = manual(60, embedding=b'old')
         detections = [([left, 0, 10, 10], bytes([left])) for left in (4, 1, 25, 40, 60)]
         worker.store_detections(conn, target, detections, replace_manual=replace_manual)
-        faces = {row['id']: (json.loads(row['box'])[0], row['embedding'], row['revision'])
+        faces = {row['id']: (row['box'][0], row['embedding'], row['revision'])
                  for row in conn.execute('SELECT * FROM faces WHERE image_id=?', (target,))}
         assert faces.pop(closest) == ((1, b'\x01', 1) if replace_manual else (0, b'', 0))
         assert faces.pop(nearby) == ((4, b'\x04', 1) if replace_manual else (3, None, 0))
@@ -242,15 +244,15 @@ def test_manual_box_replacement_conflicts_and_boundary(client, replace_manual):
         assert list(faces.values()) == [(25, bytes([25]), 0)]
 
 
-@pytest.mark.parametrize('locked', [0, 1])
+@pytest.mark.parametrize('locked', [False, True])
 @pytest.mark.parametrize('change', ['reference', 'delete'])
 def test_full_refresh_reference_races_without_unknown_faces(client, monkeypatch, locked, change):
     with db.connect(True) as conn:
         target = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('A')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
         conn.execute('UPDATE faces SET person_id=?,locked=?', (person, locked))
         conn.execute('INSERT INTO reference_images(person_id,embedding,model_version) SELECT ?,embedding,model_version FROM faces', (person,))
-        conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?)", (target, '{"refresh_all":true}'))
+        conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?)", (target, jsonb({'refresh_all': True})))
     original = worker.candidates
     calls = []
 
@@ -271,7 +273,7 @@ def test_full_refresh_reference_races_without_unknown_faces(client, monkeypatch,
     assert len(calls) == 2
     with db.connect() as conn:
         face = conn.execute('SELECT * FROM faces').fetchone()
-        assert json.loads(face['candidates']) == []
+        assert face['candidates'] == []
         assert face['person_id'] == (person if locked and change == 'reference' else None)
         tasks = conn.execute('SELECT * FROM tasks').fetchall()
         assert len(tasks) == 1
@@ -282,10 +284,10 @@ def test_full_refresh_reference_races_without_unknown_faces(client, monkeypatch,
 def test_full_refresh_protects_concurrent_decisions_and_cancellation(client, monkeypatch, action):
     with db.connect(True) as conn:
         target = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('A')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
         conn.execute('UPDATE faces SET person_id=?', (person,))
         face_id = conn.execute('SELECT id FROM faces').fetchone()[0]
-        task_id = conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?)", (target, '{"refresh_all":true}')).lastrowid
+        task_id = conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?) RETURNING id", (target, jsonb({'refresh_all': True}))).fetchone()[0]
 
     def concurrent_change(*args):
         if action == 'cancel':
@@ -300,7 +302,7 @@ def test_full_refresh_protects_concurrent_decisions_and_cancellation(client, mon
     worker.step()
     with db.connect() as conn:
         face = conn.execute('SELECT * FROM faces').fetchone()
-        assert json.loads(face['candidates']) == []
+        assert face['candidates'] == []
         assert face['revision'] == (0 if action == 'cancel' else 1)
         assert face['person_id'] == (None if action == 'ignore' else person)
         assert face['locked'] == (action != 'cancel')
@@ -312,10 +314,10 @@ def test_full_refresh_protects_concurrent_decisions_and_cancellation(client, mon
 def test_full_refresh_survives_retry_and_recovery(client, status):
     with db.connect(True) as conn:
         target = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('A')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
         conn.execute('UPDATE faces SET person_id=?', (person,))
-        task_id = conn.execute("INSERT INTO tasks(kind,image_id,payload,status) VALUES('rematch',?,?,?)",
-                               (target, '{"refresh_all":true}', status)).lastrowid
+        task_id = conn.execute("INSERT INTO tasks(kind,image_id,payload,status) VALUES('rematch',?,?,?) RETURNING id",
+                               (target, jsonb({'refresh_all': True}), status)).fetchone()[0]
     if status == 'failed':
         assert client.post(f'/api/v1/admin/tasks/{task_id}/retry').status_code == 200
     else:
@@ -327,36 +329,36 @@ def test_full_refresh_survives_retry_and_recovery(client, status):
 
 
 @pytest.mark.parametrize('assigned,locked,old_score,new_score,changed', [
-    (False, 0, None, None, False),
-    (False, 0, 0.2, 0.2, False),
-    (False, 0, 0.2, 0.3, False),
-    (True, 0, 1.0, 1.0, False),
-    (False, 0, 1.0, 1.0, True),
-    (True, 0, None, None, True),
-    (False, 1, 1.0, 1.0, False),
-    (True, 1, 0.2, 0.2, False),
-    (True, 1, 0.2, 0.3, False),
+    (False, False, None, None, False),
+    (False, False, 0.2, 0.2, False),
+    (False, False, 0.2, 0.3, False),
+    (True, False, 1.0, 1.0, False),
+    (False, False, 1.0, 1.0, True),
+    (True, False, None, None, True),
+    (False, True, 1.0, 1.0, False),
+    (True, True, 0.2, 0.2, False),
+    (True, True, 0.2, 0.3, False),
 ])
 def test_rematch_revision_only_changes_with_assignment(
     client, monkeypatch, assigned, locked, old_score, new_score, changed
 ):
     with db.connect(True) as conn:
         target = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('A')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
         old_candidates = [] if old_score is None else [{'person_id': person, 'score': old_score}]
         result = [] if new_score is None else [{'person_id': person, 'score': new_score}]
         # JSON whitespace is not a change to the candidates themselves.
         conn.execute('UPDATE faces SET person_id=?,locked=?,candidates=?',
-                     (person if assigned else None, locked, json.dumps(old_candidates, indent=2)))
+                     (person if assigned else None, locked, jsonb(old_candidates)))
         face_id = conn.execute('SELECT id FROM faces').fetchone()[0]
         conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?)",
-                     (target, '{"refresh_all":true}'))
+                     (target, jsonb({'refresh_all': True})))
     monkeypatch.setattr(worker, 'candidates', lambda *_: result)
     assert worker.step()
     with db.connect() as conn:
         face = conn.execute('SELECT * FROM faces').fetchone()
         assert face['revision'] == int(changed)
-        assert json.loads(face['candidates']) == result
+        assert face['candidates'] == result
         expected_person = (person if assigned else None) if locked else (person if new_score == 1.0 else None)
         assert face['person_id'] == expected_person
         task = conn.execute('SELECT * FROM tasks').fetchone()
@@ -368,7 +370,7 @@ def test_rematch_revision_only_changes_with_assignment(
 def test_candidate_refresh_preserves_undo(client):
     with db.connect(True) as conn:
         target = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
         face_id = conn.execute('SELECT id FROM faces WHERE image_id=?', (target,)).fetchone()[0]
         conn.execute('INSERT INTO reference_images(person_id,embedding,model_version) '
                      'SELECT ?,embedding,model_version FROM faces WHERE id=?', (person, face_id))
@@ -381,14 +383,14 @@ def test_candidate_refresh_preserves_undo(client):
     assert client.post(endpoint + '/undo').status_code == 200
     with db.connect() as conn:
         face = conn.execute('SELECT * FROM faces WHERE id=?', (face_id,)).fetchone()
-        assert (face['person_id'], face['locked'], face['revision']) == (None, 0, 2)
-        assert [candidate['person_id'] for candidate in json.loads(face['candidates'])] == [person]
+        assert (face['person_id'], face['locked'], face['revision']) == (None, False, 2)
+        assert [candidate['person_id'] for candidate in face['candidates']] == [person]
 
 
 def test_reference_changes_only_rematch_unknown_faces(client):
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('A')").lastrowid
-        for assigned, locked in [(person, 0), (person, 1), (None, 1), (None, 0)]:
+        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        for assigned, locked in [(person, False), (person, True), (None, True), (None, False)]:
             target = image(conn)
             conn.execute('UPDATE faces SET person_id=?,locked=? WHERE image_id=?', (assigned, locked, target))
         conn.execute('INSERT INTO reference_images(person_id,embedding,model_version) SELECT ?,embedding,model_version FROM faces LIMIT 1', (person,))
@@ -466,8 +468,8 @@ def test_task_filters_reject_invalid_values(client, query):
 def test_retry_resets_task_statistics(client):
     with db.connect(True) as conn:
         task_id = conn.execute(
-            "INSERT INTO tasks(kind,status,done,total,speed) VALUES('import','failed',2,3,0.5)"
-        ).lastrowid
+            "INSERT INTO tasks(kind,status,done,total,speed) VALUES('import','failed',2,3,0.5) RETURNING id"
+        ).fetchone()[0]
     assert client.post(f"/api/v1/admin/tasks/{task_id}/retry").status_code == 200
     with db.connect() as conn:
         task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -570,8 +572,8 @@ def test_source_filters_and_all_same_image(client):
     with db.connect(True) as conn:
         first = image(conn, date="2025-12-31T16:00:00Z")
         second = image(conn, date="2026-01-03T00:00:00Z", author="bob", group=first)
-        a = conn.execute("INSERT INTO people(name) VALUES('A')").lastrowid
-        b = conn.execute("INSERT INTO people(name) VALUES('B')").lastrowid
+        a = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        b = conn.execute("INSERT INTO people(name) VALUES('B') RETURNING id").fetchone()[0]
         conn.execute("UPDATE faces SET person_id=? WHERE image_id=?", (a, first))
         conn.execute("UPDATE faces SET person_id=? WHERE image_id=?", (b, second))
     assert not client.get("/api/v1/gallery?publishers=x:alice&start=2026-01-02T16:00:00Z").json()[
@@ -604,13 +606,13 @@ def test_people_match_modes_across_gallery_posts_and_review(client):
         conn.execute("INSERT INTO people(id,name) VALUES(1,'A'),(2,'B'),(3,'C')")
         def photo(people):
             image_id = image(conn, faces=False)
-            conn.executemany("INSERT INTO faces(image_id,box,person_id) VALUES(?,'[0,0,20,20]',?)",
+            conn.executemany("INSERT INTO faces(image_id,box,person_id) VALUES(?,ARRAY[0,0,20,20],?)",
                              [(image_id, person) for person in people])
             return image_id
 
         pair = photo([1, 2])
         with_unknown = photo([1, 2, 2, None])
-        conn.execute("INSERT INTO faces(image_id,box,person_id,ignored) VALUES(?,'[0,0,20,20]',3,1)", (with_unknown,))
+        conn.execute("INSERT INTO faces(image_id,box,person_id,ignored) VALUES(?,ARRAY[0,0,20,20],3,true)", (with_unknown,))
         extra = photo([1, 2, 3])
         partial_extra = photo([1, 3])
         partial = photo([1, None])
@@ -637,7 +639,7 @@ def test_queue_dedup_preserves_position_and_manual_decisions(client, monkeypatch
     with db.connect(True) as conn:
         i = image(conn)
         image(conn, False)
-        person = conn.execute("INSERT INTO people(name) VALUES('A')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
         conn.execute(
             "INSERT INTO reference_images(person_id,embedding,model_version) VALUES(?,?,?)",
             (person, np.array([1, 0] + [0] * 510, dtype="float32").tobytes(), worker.MODEL_VERSION),
@@ -659,7 +661,7 @@ def test_queue_dedup_preserves_position_and_manual_decisions(client, monkeypatch
     def concurrent_edit(embedding, refs):
         with db.connect(True) as conn:
             conn.execute(
-                "UPDATE faces SET locked=1,revision=revision+1 WHERE id=?",
+                "UPDATE faces SET locked=true,revision=revision+1 WHERE id=?",
                 (face["id"],),
             )
             db.schedule_rematch(conn)
@@ -720,8 +722,8 @@ def test_review_undo_and_ignored_no_faces(client):
 def test_restore_deleted_face(client, keep_history):
     with db.connect(True) as conn:
         image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice')").lastrowid
-        conn.execute('UPDATE faces SET person_id=?,locked=1', (person,))
+        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
+        conn.execute('UPDATE faces SET person_id=?,locked=true', (person,))
         face = conn.execute('SELECT id FROM faces').fetchone()[0]
     endpoint = f'/api/v1/admin/faces/{face}'
     assert client.put(endpoint, json={'ignored': True, 'revision': 0}).status_code == 200
@@ -732,7 +734,7 @@ def test_restore_deleted_face(client, keep_history):
     assert client.post(endpoint + '/restore', json={'revision': 2}).status_code == 409
     with db.connect() as conn:
         row = conn.execute('SELECT ignored,person_id,locked,revision,box FROM faces WHERE id=?', (face,)).fetchone()
-        assert tuple(row) == (0, person if keep_history else None, int(keep_history), 2, '[0,0,20,20]')
+        assert tuple(row) == (False, person if keep_history else None, keep_history, 2, [0, 0, 20, 20])
 
 
 def test_stable_pagination(client):
@@ -810,7 +812,7 @@ def test_duplicate_split_memory_and_hidden_member(client):
     client.post("/api/v1/admin/duplicates", json={"a": a, "b": b, "action": "merge"})
     # A partially restored group may have both visible and trashed members.
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET hidden=1 WHERE id=?", (b,))
+        conn.execute("UPDATE images SET hidden=true WHERE id=?", (b,))
     detail = client.get(f"/api/v1/gallery/{a}").json()
     assert len(detail["sources"]) == 1 and detail["source_count"] == 1
 
@@ -908,7 +910,7 @@ def test_delete_person_cleans_labels_candidates_history_and_keeps_images(client)
     assert client.put(f'/api/v1/admin/faces/{b}', json={'revision': 1, 'person_id': other}).status_code == 200
     assert client.post(f'/api/v1/admin/people/{person}/references', json={'face_id': a}).status_code == 200
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET candidates=?', (json.dumps([{'person_id': person, 'score': 1}, {'person_id': other, 'score': .5}]),))
+        conn.execute('UPDATE faces SET candidates=?', (jsonb([{'person_id': person, 'score': 1}, {'person_id': other, 'score': .5}]),))
     assert client.delete(f'/api/v1/admin/people/{person}').status_code == 200
     with db.connect() as conn:
         assert conn.execute('SELECT count(*) FROM images').fetchone()[0] == 2
@@ -920,8 +922,8 @@ def test_delete_person_cleans_labels_candidates_history_and_keeps_images(client)
         assert (first['person_id'], first['locked'], first['ignored']) == (None, 0, 0)
         assert conn.execute('SELECT person_id FROM faces WHERE id=?', (b,)).fetchone()[0] == other
         for face in conn.execute('SELECT candidates FROM faces'):
-            assert json.loads(face[0]) == [{'person_id': other, 'score': .5}]
-        assert conn.execute("SELECT count(*) FROM review_history WHERE json_extract(before_json,'$.person_id')=?", (person,)).fetchone()[0] == 0
+            assert face[0] == [{'person_id': other, 'score': .5}]
+        assert conn.execute("SELECT count(*) FROM review_history WHERE ((before_json::jsonb->>'person_id')::bigint)=?", (person,)).fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM tasks WHERE kind='rematch'").fetchone()[0] == 1
     assert client.post(f'/api/v1/admin/faces/{b}/undo').status_code == 409
     assert client.get('/api/v1/groups').json()[0]['name'] == 'Keep group'
@@ -931,7 +933,7 @@ def test_delete_person_cleans_labels_candidates_history_and_keeps_images(client)
 def test_delete_person_during_rematch_discards_stale_identity(client, monkeypatch):
     with db.connect(True) as conn:
         image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('Delete')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('Delete') RETURNING id").fetchone()[0]
         conn.execute('INSERT INTO reference_images(person_id,embedding,model_version) VALUES(?,?,?)',
                      (person, np.array([1, 0] + [0] * 510, dtype='float32').tobytes(), worker.MODEL_VERSION))
         db.schedule_rematch(conn)
@@ -949,7 +951,7 @@ def test_delete_person_during_rematch_discards_stale_identity(client, monkeypatc
     worker.step()
     with db.connect() as conn:
         face = conn.execute('SELECT * FROM faces').fetchone()
-        assert face['person_id'] is None and json.loads(face['candidates']) == []
+        assert face['person_id'] is None and face['candidates'] == []
         assert conn.execute('SELECT status FROM tasks').fetchone()[0] == 'done'
 
 
@@ -1045,21 +1047,6 @@ def test_instagram_coauthor_keeps_primary_nickname_and_detail_authors(client, tm
     ]
 
 
-def test_nickname_schema_upgrade_preserves_existing_posts(client):
-    with db.connect(True) as conn:
-        image(conn)
-        conn.execute('DROP INDEX post_publisher')
-        conn.execute('ALTER TABLE posts DROP COLUMN author_name')
-        conn.execute('ALTER TABLE reference_images DROP COLUMN box')
-        conn.execute('UPDATE schema_version SET version=1')
-    db.init()
-    db.init()
-    with db.connect() as conn:
-        assert conn.execute('SELECT author,author_name FROM posts').fetchone()['author'] == 'alice'
-        assert 'coauthors' in {row[1] for row in conn.execute('PRAGMA table_info(posts)')}
-        assert [r[0] for r in conn.execute('SELECT version FROM schema_version')] == [26]
-
-
 def test_reference_avatars_crop_selected_face_and_recover_legacy_uploads(client, monkeypatch):
     import base64
     import io
@@ -1072,7 +1059,7 @@ def test_reference_avatars_crop_selected_face_and_recover_legacy_uploads(client,
     with db.connect(True) as conn:
         image(conn)
         face = conn.execute('SELECT id FROM faces').fetchone()[0]
-        conn.execute("UPDATE faces SET box='[50,10,20,30]' WHERE id=?", (face,))
+        conn.execute("UPDATE faces SET box=ARRAY[50,10,20,30] WHERE id=?", (face,))
     client.post(f'/api/v1/admin/people/{person}/references', json={'face_id': face})
     avatar = client.get('/api/v1/people').json()[0]['avatar_reference_id']
     crop_url = f'/api/v1/admin/references/{avatar}/crop'
@@ -1138,7 +1125,7 @@ def test_recycle_preserves_records_and_other_groups(client):
     assert keep.read_bytes() == b'keep me'
     with db.connect() as conn:
         assert {r[0] for r in conn.execute('SELECT id FROM images')} == {first, second, third}
-        assert {r[0] for r in conn.execute('SELECT id FROM images WHERE hidden=1')} == {first, second}
+        assert {r[0] for r in conn.execute('SELECT id FROM images WHERE hidden=true')} == {first, second}
         assert conn.execute('SELECT count(*) FROM people').fetchone()[0] == 1
         assert conn.execute('SELECT count(*) FROM reference_images').fetchone()[0] == 1
         assert conn.execute('SELECT count(*) FROM review_history').fetchone()[0] == 1
@@ -1146,12 +1133,11 @@ def test_recycle_preserves_records_and_other_groups(client):
         assert not conn.execute("SELECT 1 FROM tasks WHERE image_id=? AND status IN ('queued','running')", (first,)).fetchone()
         assert not conn.execute("SELECT 1 FROM tasks WHERE image_id=? AND status IN ('queued','running')", (second,)).fetchone()
         assert conn.execute('SELECT 1 FROM posts WHERE id=?', (first,)).fetchone()
-        assert not conn.execute('PRAGMA foreign_key_check').fetchall()
     assert client.get(f'/api/v1/admin/media/{first}').status_code == 404
     assert client.get(f'/api/v1/admin/faces/{face}/crop').status_code == 404
     assert recycle(client, [second, third]).status_code == 200
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM images WHERE hidden=0').fetchone()[0] == 0
+        assert conn.execute('SELECT count(*) FROM images WHERE hidden=false').fetchone()[0] == 0
         assert conn.execute('SELECT count(*) FROM posts').fetchone()[0] == 3
         assert conn.execute('SELECT count(*) FROM duplicate_groups').fetchone()[0] == 2
     assert not keep.exists()
@@ -1167,7 +1153,7 @@ def test_delete_images_is_atomic_and_blocks_running_work(client, monkeypatch):
     body['scope_token'] = client.post('/api/v1/admin/images/recycle-preview', json={'ids': body['ids']}).json()['scope_token']
     for kind, image_id in [('detect', first), ('rematch', second), ('import', None), ('download', None)]:
         with db.connect(True) as conn:
-            task = conn.execute("INSERT INTO tasks(kind,image_id,status) VALUES(?,?,'running')", (kind, image_id)).lastrowid
+            task = conn.execute("INSERT INTO tasks(kind,image_id,status) VALUES(?,?,'running') RETURNING id", (kind, image_id)).fetchone()[0]
         assert client.post('/api/v1/admin/images/actions', json=body).status_code == 409
         with db.connect(True) as conn:
             assert conn.execute('SELECT count(*) FROM images').fetchone()[0] == 2
@@ -1227,7 +1213,7 @@ def test_image_delete_rolls_back_on_reference_update_failure(client, monkeypatch
 
 def test_default_review_includes_all_unresolved_categories(client):
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('A')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
         unknown = image(conn)
         automatic = image(conn)
         no_faces = image(conn, False)
@@ -1242,10 +1228,10 @@ def test_default_review_includes_all_unresolved_categories(client):
         conn.execute("UPDATE images SET detection='failed' WHERE id=?", (failed,))
         conn.execute("UPDATE images SET detection='pending' WHERE id=?", (pending,))
         conn.execute('DELETE FROM sources WHERE image_id=?', (incomplete,))
-        conn.execute('UPDATE faces SET person_id=?,locked=1 WHERE image_id IN (?,?)', (person, confirmed, incomplete))
-        conn.execute('UPDATE faces SET locked=1 WHERE image_id=?', (skipped,))
-        conn.execute('UPDATE faces SET ignored=1,locked=1 WHERE image_id=?', (ignored,))
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (hidden,))
+        conn.execute('UPDATE faces SET person_id=?,locked=true WHERE image_id IN (?,?)', (person, confirmed, incomplete))
+        conn.execute('UPDATE faces SET locked=true WHERE image_id=?', (skipped,))
+        conn.execute('UPDATE faces SET ignored=true,locked=true WHERE image_id=?', (ignored,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (hidden,))
     expected = {unknown, automatic, no_faces, failed, pending, incomplete}
     assert {row['id'] for row in client.get('/api/v1/admin/images').json()} == expected
     assert {row['id'] for row in client.get('/api/v1/admin/images?state=review').json()} == expected
@@ -1306,7 +1292,7 @@ def test_edit_person_references_atomic(client):
         image(conn)
         image(conn)
         faces = [r[0] for r in conn.execute('SELECT id FROM faces ORDER BY id')]
-        conn.execute('UPDATE faces SET person_id=?,locked=1', (person,))
+        conn.execute('UPDATE faces SET person_id=?,locked=true', (person,))
     endpoint = f'/api/v1/admin/people/{person}'
     client.post(f'/api/v1/admin/people/{person}/references', json={'face_id': faces[0]})
     reference = client.get(endpoint + '/references').json()[0]['id']
@@ -1336,15 +1322,15 @@ def test_detection_upgrade_append_retry(client):
         target = image(conn, faces=False)
         first = db.schedule_detection(conn, target)
         assert db.schedule_detection(conn, target, 'highres') == first
-        assert json.loads(conn.execute('SELECT payload FROM tasks WHERE id=?', (first,)).fetchone()[0])['mode'] == 'highres'
-        conn.execute("UPDATE tasks SET payload='{}',status='running' WHERE id=?", (first,))
+        assert conn.execute('SELECT payload FROM tasks WHERE id=?', (first,)).fetchone()[0]['mode'] == 'highres'
+        conn.execute("UPDATE tasks SET payload='{}'::jsonb,status='running' WHERE id=?", (first,))
         second = db.schedule_detection(conn, target, 'highres')
         assert second != first
         assert db.schedule_detection(conn, target, 'highres') == second
         conn.execute("UPDATE tasks SET status='failed' WHERE id=?", (second,))
     assert client.post(f'/api/v1/admin/tasks/{second}/retry').status_code == 200
     with db.connect() as conn:
-        assert json.loads(conn.execute('SELECT payload FROM tasks WHERE id=?', (second,)).fetchone()[0])['mode'] == 'highres'
+        assert conn.execute('SELECT payload FROM tasks WHERE id=?', (second,)).fetchone()[0]['mode'] == 'highres'
     assert worker.claim(('detect',)) is None
 
 
@@ -1353,7 +1339,7 @@ def test_claim_prioritizes_publisher_avatars(client, kinds):
     with db.connect(True) as conn:
         conn.executemany('INSERT INTO tasks(kind,queue_rank_at) VALUES(?,?)', [('import', 2), ('download', 1)])
         conn.executemany("INSERT INTO tasks(kind,payload,queue_rank_at) VALUES('avatar',?,3)",
-                         [('{"username":"alice"}',), ('{"username":"bob"}',)])
+                         [(jsonb({'username': 'alice'}),), (jsonb({'username': 'bob'}),)])
         expected = [row[0] for row in conn.execute('SELECT id FROM tasks ORDER BY id')]
     imported, download, first_avatar, second_avatar = expected
     assert [worker.claim(*kinds)['id'] for _ in expected] == [first_avatar, second_avatar, download, imported]
@@ -1364,14 +1350,14 @@ def test_claim_prioritizes_manual_redetection_then_ordinary_rematches(client, ki
     with db.connect(True) as conn:
         first_image = image(conn)
         first_detect = db.schedule_detection(conn, first_image)
-        blocked = conn.execute("INSERT INTO tasks(kind,image_id) VALUES('rematch',?)", (first_image,)).lastrowid
+        blocked = conn.execute("INSERT INTO tasks(kind,image_id) VALUES('rematch',?) RETURNING id", (first_image,)).fetchone()[0]
         second_detect = db.schedule_detection(conn, image(conn))
-        ready = [conn.execute("INSERT INTO tasks(kind,image_id,tier) VALUES('rematch',?,'bulk')", (image(conn),)).lastrowid for _ in range(2)]
+        ready = [conn.execute("INSERT INTO tasks(kind,image_id,tier) VALUES('rematch',?,'bulk') RETURNING id", (image(conn),)).fetchone()[0] for _ in range(2)]
         target = image(conn)
         manual = db.schedule_detection(conn, target)
         assert db.schedule_detection(conn, target, 'highres') == manual
-        refresh = conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?)",
-                               (target, '{"refresh_all":true}')).lastrowid
+        refresh = conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?) RETURNING id",
+                               (target, jsonb({'refresh_all': True}))).fetchone()[0]
 
     assert worker.claim(*kinds)['id'] == manual
     with db.connect(True) as conn:
@@ -1445,7 +1431,7 @@ def test_cancel_detection_before_write(client, monkeypatch):
     def detect(*args, **kwargs):
         assert kwargs['mode'] == 'auto'
         with db.connect(True) as conn:
-            conn.execute('UPDATE tasks SET cancel_requested=1 WHERE id=?', (task_id,))
+            conn.execute('UPDATE tasks SET cancel_requested=true WHERE id=?', (task_id,))
         return []
     monkeypatch.setattr(worker, 'Vision', lambda: SimpleNamespace(detect=detect))
     worker.step()
@@ -1459,7 +1445,7 @@ def test_reject_old_face_and_staged_features(client):
         target = image(conn)
         conn.execute("UPDATE faces SET model_version='old'")
         face_id = conn.execute('SELECT id FROM faces').fetchone()[0]
-        person = conn.execute("INSERT INTO people(name) VALUES('A')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
         db.schedule_rematch(conn)
     assert client.post(f'/api/v1/admin/people/{person}/references', json={'face_id': face_id}).status_code == 400
     token = 'b' * 32
@@ -1476,12 +1462,12 @@ def test_recovery_preserves_payload_and_cancellation(client):
         a = db.schedule_detection(conn, first, 'highres')
         b = db.schedule_detection(conn, second)
         conn.execute("UPDATE tasks SET status='running'")
-        conn.execute('UPDATE tasks SET cancel_requested=1 WHERE id=?', (b,))
+        conn.execute('UPDATE tasks SET cancel_requested=true WHERE id=?', (b,))
     worker.recover_tasks()
     with db.connect() as conn:
         rows = {row['id']: row for row in conn.execute('SELECT * FROM tasks')}
         assert rows[a]['status'] == 'queued'
-        assert json.loads(rows[a]['payload'])['mode'] == 'highres'
+        assert rows[a]['payload']['mode'] == 'highres'
         assert rows[b]['status'] == 'cancelled'
 
 
@@ -1519,10 +1505,6 @@ def test_detection_threshold_settings_and_migration(client):
     assert client.put(endpoint, json=config).status_code == 200
     db.init()
     assert float(client.get(endpoint).json()["detection_threshold"]) == 1
-    with db.connect(True) as conn:
-        conn.execute("DELETE FROM settings WHERE key='detection_threshold'")
-    db.init()
-    assert float(client.get(endpoint).json()["detection_threshold"]) == 0.5
 
 def test_representative_original_size(client):
     with db.connect(True) as conn:
@@ -1532,29 +1514,12 @@ def test_representative_original_size(client):
         hidden = image(conn, group=group)
         conn.execute("UPDATE images SET width=2000,file_size=10 WHERE id=?", (first,))
         conn.execute("UPDATE images SET file_size=20 WHERE id=?", (second,))
-        conn.execute("UPDATE images SET file_size=100,hidden=1 WHERE id=?", (hidden,))
+        conn.execute("UPDATE images SET file_size=100,hidden=true WHERE id=?", (hidden,))
     assert client.get(f"/api/v1/gallery/{group}").json()["image_id"] == second
     with db.connect(True) as conn:
         conn.execute("UPDATE images SET file_size=20 WHERE id=?", (first,))
     assert client.get(f"/api/v1/gallery/{group}").json()["image_id"] == first
 
-
-def test_original_size_migration(client, caplog):
-    with db.connect(True) as conn:
-        first = image(conn)
-        image(conn)
-    with db.connect(True) as conn:
-        conn.execute('DROP TRIGGER dirty_images_update')
-        conn.execute('DROP INDEX image_public_group')
-        conn.execute('DROP INDEX image_review_group')
-        conn.execute("ALTER TABLE images DROP COLUMN file_size")
-        conn.execute("UPDATE schema_version SET version=5")
-    (db.DATA / "originals" / "0.png").write_bytes(b"original")
-    db.init()
-    db.init()
-    with db.connect() as conn:
-        assert [r[0] for r in conn.execute("SELECT file_size FROM images ORDER BY id")] == [8, 0]
-    assert "Original unavailable" in caplog.text
 
 def test_title_uses_representative_face_centers(client):
     with db.connect(True) as conn:
@@ -1564,14 +1529,14 @@ def test_title_uses_representative_face_centers(client):
         for name in ("wide", "left", "ignored", "other"):
             conn.execute("INSERT INTO people(name) VALUES(?)", (name,))
         for target, person, box, ignored in [
-            (first, 1, [0, 0, 100, 10], 0),
-            (first, 2, [20, 0, 10, 10], 0),
-            (first, 2, [90, 0, 10, 10], 0),
-            (first, 3, [0, 0, 1, 1], 1),
-            (second, 4, [0, 0, 1, 1], 0),
+            (first, 1, [0, 0, 100, 10], False),
+            (first, 2, [20, 0, 10, 10], False),
+            (first, 2, [90, 0, 10, 10], False),
+            (first, 3, [0, 0, 1, 1], True),
+            (second, 4, [0, 0, 1, 1], False),
         ]:
             conn.execute("INSERT INTO faces(image_id,person_id,box,ignored) VALUES(?,?,?,?)",
-                         (target, person, json.dumps(box), ignored))
+                         (target, person, box, ignored))
     detail = client.get(f"/api/v1/gallery/{group}").json()
     assert [p["name"] for p in detail["people"]] == ["left", "wide"]
     assert client.get("/api/v1/gallery").json()["items"][0]["people"] == detail["people"]
@@ -1584,7 +1549,7 @@ def test_detail_sources_dimensions(client):
         second = image(conn, group=group)
         hidden = image(conn, group=group)
         conn.execute("UPDATE images SET width=200 WHERE id=?", (second,))
-        conn.execute("UPDATE images SET hidden=1 WHERE id=?", (hidden,))
+        conn.execute("UPDATE images SET hidden=true WHERE id=?", (hidden,))
         conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,1,'extra')", (second,))
     detail = client.get(f"/api/v1/gallery/{group}?matched_post=2").json()
     assert [s["id"] for s in detail["sources"]] == [1, 2]
@@ -1655,7 +1620,7 @@ def test_duplicate_review_ranks_eligible_pairs_only(client):
     url = '/api/v1/admin/duplicates?decision=pending'
     assert [(row['a'], row['b']) for row in client.get(url).json()] == [(first, fourth)]
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (fourth,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (fourth,))
     assert [(row['a'], row['b']) for row in client.get(url).json()] == [(second, third)]
     assert client.post('/api/v1/admin/duplicates', json={'a': second, 'b': third, 'action': 'merge'}).status_code == 200
     assert client.get(url).json() == []
@@ -1693,17 +1658,6 @@ def test_duplicate_review_can_scope_to_an_image_group_and_review_counts_are_grou
     assert scoped(decision='separate')['total'] > 0
     assert client.post(url, json={'a': first, 'b': member, 'action': 'delete_a'}).is_success
     assert client.get(url, params={'image_id': first}).status_code == 409
-
-
-def test_duplicate_review_removes_legacy_threshold(client):
-    endpoint = '/api/v1/admin/settings'
-    with db.connect(True) as conn:
-        conn.execute("INSERT INTO settings VALUES('review_ssim_threshold','0.8')")
-    db.init()
-    config = client.get(endpoint).json()
-    assert 'review_ssim_threshold' not in config
-    assert client.put(endpoint, json={**config, 'ssim_threshold': .3}).is_success
-    assert float(client.get(endpoint).json()['ssim_threshold']) == .3
 
 
 def test_duplicate_review_score_order_and_status_filters(client):
@@ -1755,7 +1709,7 @@ def test_batch_face_edit_partial_failure_retry_and_undo(client):
         for _ in range(4):
             image(conn)
         ids = [row[0] for row in conn.execute("SELECT id FROM faces ORDER BY id")]
-        person = conn.execute("INSERT INTO people(name) VALUES('Batch')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('Batch') RETURNING id").fetchone()[0]
     edits = [{"id": id, "revision": 0, "person_id": person} for id in ids]
     edits[1]["revision"] = 1
     edits[2]["person_id"] = person + 100

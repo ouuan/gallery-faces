@@ -21,7 +21,7 @@ def test_download_deduplication(client):
     assert submit(['live or True']).status_code == 400
     unfiltered = submit([]).json()[0]
     with db.connect(True) as conn:
-        conn.execute("UPDATE tasks SET payload=json_remove(payload,'$.hashtags') WHERE id=?", (unfiltered['task_id'],))
+        conn.execute("UPDATE tasks SET payload=payload-'hashtags' WHERE id=?", (unfiltered['task_id'],))
     assert submit([]).json()[0] == {**unfiltered, 'status': 'duplicate'}
 
 
@@ -30,11 +30,11 @@ def test_monitor_snapshot_and_backfill(client, ready_accounts, monkeypatch):
     path = f"/api/v1/admin/monitors/{monitor['id']}"
     assert client.patch(path, json={'hashtags': ['摄影']}).status_code == 200
     assert client.get('/api/v1/admin/monitors').json()[0]['hashtags'] == ['摄影']
-    assert json.loads(get_task(monitor['task_id'])['payload'])['hashtags'] == ['live']
+    assert get_task(monitor['task_id'])['payload']['hashtags'] == ['live']
     run(monkeypatch)
     progress = monitors.listing()[0]['progress_at']
     backfill = monitors.batch(monitors.Batch(ids=[monitor['id']], action='backfill', start='2020-01-01T00:00:00Z'))[0]
-    assert json.loads(get_task(backfill['task_id'])['payload'])['hashtags'] == ['摄影']
+    assert get_task(backfill['task_id'])['payload']['hashtags'] == ['摄影']
     assert client.patch(path, json={'hashtags': []}).status_code == 200
     assert monitors.listing()[0]['progress_at'] == progress
     assert monitors.listing()[0]['hashtags'] == []

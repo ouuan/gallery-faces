@@ -465,7 +465,7 @@ def test_capacity_visibility_and_expiry(client, match):
         join(str(index))
     assert client.post(path + '/join', json={'nickname': '满'}).status_code == 409
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET ignored=1')
+        conn.execute('UPDATE faces SET ignored=true')
     assert act('start')['phase'] == 'waiting'
     now[0] += game_rooms.RETENTION + 1
     assert state()['detail'] == '房间不存在或已失效'
@@ -617,7 +617,7 @@ def test_unchanged_room_stays_available_while_database_writer_is_busy(match):
     saved = room.saved_seen.copy()
     now[0] += game_rooms.PRESENCE_CHECKPOINT_SECONDS
     with db.connect() as writer:
-        writer.execute('BEGIN IMMEDIATE')
+        writer.execute('SELECT id FROM game_matches WHERE id=? FOR UPDATE', (room.match_id,))
         assert state() == view and room.saved_seen == saved
     now[0] += 2
     assert state() == view and room.saved_seen[view['me']] == now[0]

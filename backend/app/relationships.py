@@ -29,9 +29,9 @@ class RelationshipGraph(BaseModel):
 def graph(db, people, match, source, args, include_no_faces):
     matches, values = gallery_matches(people, match, source, args, include_no_faces)
     # Match any eligible source, but credit every representative to its canonical post.
-    rows = db.execute(f'''SELECT g.first_post, group_concat(who.person_id)
+    rows = db.execute(f'''SELECT g.first_post, string_agg(who.person_id::text,',')
         FROM ({matches}) hit JOIN public_groups g ON g.group_id=hit.group_id
-        JOIN public_group_people who ON who.group_id=g.group_id GROUP BY who.group_id''', values)
+        JOIN public_group_people who ON who.group_id=g.group_id GROUP BY g.group_id''', values)
     people_counts = Counter()
     rosters = defaultdict(Counter)
     for post, roster in rows:

@@ -22,7 +22,7 @@ def photo(conn, **kwargs):
 
 def test_rotation_persistence_and_bytes(client, monkeypatch):
     day = '2026-11-01'
-    monkeypatch.setattr(photo_draw, 'local_day', lambda: day)
+    monkeypatch.setattr(photo_draw, 'local_day', lambda: date.fromisoformat(day))
     assert client.get(DAILY).status_code == 404
     with db.connect(True) as conn:
         first = photo(conn)
@@ -103,7 +103,7 @@ def test_unavailable_and_missing_media(client, monkeypatch):
     (db.DATA / 'images' / f'{first}.jpg').unlink()
     assert client.get(DAILY).json()['group_id'] == second
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (second,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (second,))
     assert client.get(DAILY + '/image').status_code == 404
 
 
@@ -131,8 +131,8 @@ def test_day_uses_local_midnight(monkeypatch):
             patch.setenv('TZ', 'Asia/Shanghai')
             time.tzset()
             instant = datetime(2026, 11, 21, 15, 59, 59, tzinfo=timezone.utc)
-            assert photo_draw.local_day() == '2026-11-21'
+            assert photo_draw.local_day() == date(2026, 11, 21)
             instant = instant.replace(hour=16, minute=0, second=0)
-            assert photo_draw.local_day() == '2026-11-22'
+            assert photo_draw.local_day() == date(2026, 11, 22)
     finally:
         time.tzset()

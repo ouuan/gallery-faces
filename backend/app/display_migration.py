@@ -5,7 +5,7 @@ from . import db as storage, importer, media_cache
 
 def migrate_one(identifier):
     with storage.connect() as db:
-        row = db.execute("SELECT * FROM images WHERE id=? AND hidden=0 AND display_mode='legacy'", (identifier,)).fetchone()
+        row = db.execute("SELECT * FROM images WHERE id=? AND hidden=false AND display_mode='legacy'", (identifier,)).fetchone()
         if not row:
             return
         original = media_cache.asset_path(row, 'original')
@@ -27,9 +27,9 @@ def migrate_one(identifier):
             importer.retire_display(db, row)
         if original and original != installed:
             storage.queue_file_cleanup(db, row, [original])
-        db.execute('''UPDATE images SET display_mode=?,image_sha256=?,original_filename=?,image_evicted=0,
-            original_used=CASE WHEN ? THEN original_used ELSE max(coalesce(original_used,0),coalesce(image_used,0)) END,
-            original_evicted=0,original_lost=0,original_failures=0,cache_retry_at=0 WHERE id=?''',
+        db.execute('''UPDATE images SET display_mode=?,image_sha256=?,original_filename=?,image_evicted=false,
+            original_used=CASE WHEN ?<>0 THEN original_used ELSE greatest(coalesce(original_used,0),coalesce(image_used,0)) END,
+            original_evicted=false,original_lost=false,original_failures=0,cache_retry_at=NULL WHERE id=?''',
                    (media.mode, media.display_hash, installed.name, frame, identifier))
 
 
@@ -38,7 +38,7 @@ def run(stop):
         after = 0
         while not stop.is_set():
             with storage.connect() as db:
-                ids = db.execute("SELECT id FROM images WHERE hidden=0 AND display_mode='legacy' AND id>? ORDER BY id LIMIT 100", (after,)).fetchall()
+                ids = db.execute("SELECT id FROM images WHERE hidden=false AND display_mode='legacy' AND id>? ORDER BY id LIMIT 100", (after,)).fetchall()
             if not ids:
                 break
             for identifier, in ids:

@@ -24,7 +24,7 @@ def verified_part(active, session, pathfmt, meta):
         row = db.execute('SELECT * FROM download_parts WHERE task_id=? AND media=?', (active.task_id, media)).fetchone()
         if not row:
             filename = f'partial-{active.task_id}-{uuid.uuid4().hex}'
-            db.execute('INSERT OR REPLACE INTO download_parts(task_id,media,filename) VALUES(?,?,?)', (active.task_id, media, filename))
+            db.execute('INSERT INTO download_parts(task_id,media,filename) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET media=excluded.media,filename=excluded.filename,validator=excluded.validator,resume_offset=excluded.resume_offset', (active.task_id, media, filename))
         else:
             filename = row['filename']
     saved = row['validator'] if row else None

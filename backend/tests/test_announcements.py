@@ -1,8 +1,8 @@
-import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app import db
 from test_workflows import client
@@ -47,9 +47,8 @@ def test_concurrent_replace_and_rollback(client):
     original = client.post(ADMIN, json=BODY).json()
     replace = f"{ADMIN}/{original['id']}/replace"
     with db.connect(True) as conn:
-        conn.execute("CREATE TRIGGER refuse_title BEFORE INSERT ON announcements WHEN NEW.title='失败' "
-                     "BEGIN SELECT RAISE(ABORT, 'test failure'); END")
-    with pytest.raises(sqlite3.IntegrityError, match='test failure'):
+        conn.execute("ALTER TABLE announcements ADD CONSTRAINT refuse_title CHECK (title <> '失败')")
+    with pytest.raises(IntegrityError, match='refuse_title'):
         client.post(replace, json={**BODY, 'title': '失败'})
     assert client.get(ADMIN).json() == [original]
     with ThreadPoolExecutor(max_workers=2) as pool:

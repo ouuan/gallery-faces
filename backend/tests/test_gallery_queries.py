@@ -1,5 +1,4 @@
 from contextlib import contextmanager
-import sqlite3
 
 import pytest
 
@@ -30,7 +29,7 @@ def test_gallery_reads_are_batched(client, monkeypatch):
     @contextmanager
     def traced_connect():
         with db.connect() as conn:
-            conn.set_trace_callback(statements.append)
+            conn.trace = statements.append
             yield conn
 
     monkeypatch.setattr(main, 'connect', traced_connect)
@@ -61,7 +60,7 @@ def test_filtered_source_tie_and_empty_cursor_page(client):
     assert page['items'][0]['source_count'] == 3
 
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (last,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (last,))
     after = client.get('/api/v1/gallery', params={**params, 'cursor': page['next_cursor']}).json()
     assert after == {'items': [], 'total': 1, 'next_cursor': None}
 
@@ -98,29 +97,20 @@ def test_post_identity_upgrade_and_filtered_aliases(client):
         first = image(conn, author='other')
         second = image(conn, author='selected')
         conn.execute("UPDATE posts SET url='https://twitter.com/alias/status/1/photo/1' WHERE id=?", (second,))
-        conn.execute('DROP TRIGGER post_embed_insert')
-        conn.execute('DROP TRIGGER post_embed_update')
-        conn.execute('DROP INDEX post_embed')
-        conn.execute('ALTER TABLE posts DROP COLUMN embed_id')
-        conn.execute('UPDATE schema_version SET version=10')
-    db.init()
-    db.init()
     def listing(**params):
         return [(row['id'], row['key']) for row in client.get('/api/v1/posts', params=params).json()['items']]
     assert listing() == [(first, 'x:1')]
     assert listing(publishers='x:selected') == [(second, 'x:1')]
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (first,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (first,))
     assert listing() == [(second, 'x:1')]
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=0 WHERE id=?', (first,))
+        conn.execute('UPDATE images SET hidden=false WHERE id=?', (first,))
         conn.execute("UPDATE posts SET platform='instagram',url='https://instagram.com/p/1/' WHERE id=?", (second,))
     assert listing() == [(second, 'instagram:1'), (first, 'x:1')]
     with db.connect(True) as conn:
         conn.execute("UPDATE posts SET url='https://x.com/profile' WHERE id=?", (second,))
     assert listing(sort='oldest') == [(first, 'x:1'), (second, f'instagram:record:{second}')]
-    with sqlite3.connect(db.DATA / 'gallery.sqlite3') as conn:
-        assert conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
 
 
 @pytest.mark.parametrize('sort', ['newest', 'oldest'])
@@ -148,7 +138,7 @@ def test_admin_page_reads_are_bounded(client, monkeypatch):
             group = conn.execute('SELECT group_id FROM images WHERE id=?', (first,)).fetchone()[0]
             second = image(conn, group=group)
             groups.append((first, second))
-            conn.execute('UPDATE images SET hidden=1 WHERE id=?', (image(conn),))
+            conn.execute('UPDATE images SET hidden=true WHERE id=?', (image(conn),))
             conn.execute('INSERT INTO people(name) VALUES(?)', (f'person{number}',))
         for index, (first, _) in enumerate(groups):
             conn.execute("INSERT INTO duplicate_decisions VALUES(?,?,'pending',1)", sorted((first, groups[index - 1][1])))
@@ -157,7 +147,7 @@ def test_admin_page_reads_are_bounded(client, monkeypatch):
     @contextmanager
     def traced_connect():
         with db.connect() as conn:
-            conn.set_trace_callback(statements.append)
+            conn.trace = statements.append
             yield conn
 
     monkeypatch.setattr(main, 'connect', traced_connect)
@@ -172,11 +162,6 @@ def test_admin_page_reads_are_bounded(client, monkeypatch):
             assert sum(sql.lstrip().upper().startswith(('SELECT', 'WITH')) for sql in statements) <= 10
             if path == '/admin/duplicates':
                 count = next(sql for sql in statements if sql.startswith('SELECT count(*) FROM ('))
-                with db.connect() as conn:
-                    plan = [row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + count)]
-                for alias in ('l', 'r'):
-                    assert all('INTEGER PRIMARY KEY' in step for step in plan
-                               if step.startswith((f'SCAN {alias} ', f'SEARCH {alias} ')))
     legacy = client.get('/api/v1/admin/duplicates').json()
     tail = client.get('/api/v1/admin/duplicates?page=99').json()
     assert tail['items'] == legacy[50:] and tail['page'] == 2

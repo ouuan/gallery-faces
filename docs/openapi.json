@@ -8121,7 +8121,8 @@
           "tested_at": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"
@@ -8160,7 +8161,15 @@
             "title": "Rate Limit Pause Minutes"
           },
           "paused_until": {
-            "type": "integer",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Paused Until"
           },
           "platform": {
@@ -9852,7 +9861,8 @@
           "expires": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"
@@ -11485,7 +11495,8 @@
           "tested_at": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"

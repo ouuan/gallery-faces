@@ -117,7 +117,7 @@ def test_download_uses_earliest_public_post_time(client, original):
     representative, _ = seed(group=group, size=200, original=original)
     with db.connect(True) as conn:
         hidden = image(conn, group=group, date="2020-01-01T00:00:00Z")
-        conn.execute("UPDATE images SET hidden=1 WHERE id=?", (hidden,))
+        conn.execute("UPDATE images SET hidden=true WHERE id=?", (hidden,))
         pending = image(conn, group=group, date="2021-01-01T00:00:00Z")
         conn.execute("UPDATE images SET detection='pending' WHERE id=?", (pending,))
         image(conn, group=group, date="2022-01-01T00:00:00Z", author=None)
@@ -139,7 +139,7 @@ def test_download_rechecks_visibility_and_missing_files(client, unavailable):
     url = client.post("/api/v1/gallery/downloads", json={"group_ids": [other_group, group]}).json()["download_url"]
     with db.connect(True) as conn:
         if unavailable == "hidden":
-            conn.execute("UPDATE images SET hidden=1 WHERE id=?", (identifier,))
+            conn.execute("UPDATE images SET hidden=true WHERE id=?", (identifier,))
         elif unavailable == "pending":
             conn.execute("UPDATE images SET detection='pending' WHERE id=?", (identifier,))
         elif unavailable == "source":

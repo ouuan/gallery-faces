@@ -5,6 +5,7 @@ import shutil
 import threading
 import time
 import zipfile
+from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,6 +22,7 @@ from .group_index import REVIEW_FLAGS
 from .importer import SUFFIXES
 from .representatives import complete_source_sql
 from .review_format import Identifier, Result
+from .database import jsonb
 
 PREFIX = '/api/v1/admin/review-packages'
 logger = logging.getLogger(__name__)
@@ -47,7 +49,7 @@ def cleanup(startup=False):
             for row in db.execute("SELECT id FROM review_batches WHERE status='ready'"):
                 if not (directory() / (row['id'] + '.zip')).is_file():
                     db.execute("UPDATE review_batches SET status='expired' WHERE id=?", (row['id'],))
-        for row in db.execute("SELECT id FROM review_batches WHERE status='ready' AND expires<=?", (time.time(),)):
+        for row in db.execute("SELECT id FROM review_batches WHERE status='ready' AND expires<=statement_timestamp()"):
             if row['id'] not in transfers:
                 (directory() / (row['id'] + '.zip')).unlink(missing_ok=True)
                 db.execute("UPDATE review_batches SET status='expired' WHERE id=?", (row['id'],))
@@ -72,7 +74,7 @@ def service():
         executor = pool
         from .review_results import run_import
         with storage.connect() as db:
-            for row in db.execute("SELECT id FROM review_imports WHERE status IN ('queued','running') ORDER BY rowid"):
+            for row in db.execute("SELECT id FROM review_imports WHERE status IN ('queued','running') ORDER BY insertion_order"):
                 pool.submit(run_import, row['id'])
         thread = threading.Thread(target=sweep, daemon=True)
         thread.start()
@@ -101,19 +103,19 @@ class Job(BaseModel):
     status: Literal['building', 'ready', 'downloaded', 'expired', 'failed']
     total: int
     done: int = 0
-    expires: float | None = None
+    expires: datetime | None = None
     error: str | None = None
 
 
 def snapshot(db, image_id):
     image = db.execute('SELECT id,group_id,width,height,sha256,detection,error FROM images WHERE id=?', (image_id,)).fetchone()
     faces = []
-    db.execute('INSERT OR IGNORE INTO review_face_identity(face_id) SELECT id FROM faces WHERE image_id=?', (image_id,))
+    db.execute('INSERT INTO review_face_identity(face_id) SELECT id FROM faces WHERE image_id=? ON CONFLICT DO NOTHING', (image_id,))
     for row in db.execute(
         'SELECT id,token,box,revision,person_id,locked,ignored,candidates,length(embedding)>0 AS has_feature FROM faces JOIN review_face_identity ON face_id=id WHERE image_id=? ORDER BY id',
         (image_id,),
     ):
-        faces.append(dict(row, box=json.loads(row['box']), candidates=json.loads(row['candidates'])))
+        faces.append(dict(row, box=row['box'], candidates=row['candidates']))
     rows, token = trash.scope(db, [image_id])
     members = [dict(id=row['id'], filename=row['filename'], already_trashed=bool(row['hidden'])) for row in rows]
     group = (image['group_id'],)
@@ -121,14 +123,14 @@ def snapshot(db, image_id):
     reasons = [flag for flag in REVIEW_FLAGS if flag not in ('review', 'repeated_person') and flags[flag]]
     if any(not face['ignored'] and not face['locked'] and face['person_id'] is not None for face in faces):
         reasons.append('unconfirmed_match')
-    incomplete = [row[0] for row in db.execute(f'''SELECT id FROM images i WHERE i.group_id=? AND i.hidden=0
+    incomplete = [row[0] for row in db.execute(f'''SELECT id FROM images i WHERE i.group_id=? AND i.hidden=false
         AND NOT {complete_source_sql('i')} ORDER BY id''', group)]
     feedback = [dict(row) for row in db.execute('''SELECT f.id,f.image_id,f.content,f.created_at,f.face_id,f.face_revision,
         f.original_name,f.suggested_person_id,f.suggested_name,f.not_face FROM images i
-        JOIN feedback f ON f.image_id=i.id WHERE i.group_id=? AND i.hidden=0 AND f.status='pending' ORDER BY f.id''', group)]
-    sources = [dict(row, coauthors=json.loads(row['coauthors'] or '[]')) for row in db.execute('''SELECT s.image_id,
+        JOIN feedback f ON f.image_id=i.id WHERE i.group_id=? AND i.hidden=false AND f.status='pending' ORDER BY f.id''', group)]
+    sources = [dict(row, coauthors=row['coauthors'] or []) for row in db.execute('''SELECT s.image_id,
         p.id,p.post_key,p.author,p.author_name,p.platform,p.coauthors,p.post_text,p.url,p.published_at FROM images i
-        JOIN sources s ON s.image_id=i.id JOIN posts p ON p.id=s.post_id WHERE i.group_id=? AND i.hidden=0
+        JOIN sources s ON s.image_id=i.id JOIN posts p ON p.id=s.post_id WHERE i.group_id=? AND i.hidden=false
         ORDER BY i.id,p.id''', group)]
     return dict(image, faces=faces, member_ids=[row['id'] for row in members], members=members, scope_token=token,
                 review_reasons=reasons, incomplete_image_ids=incomplete, pending_feedback=feedback, sources=sources)
@@ -143,7 +145,7 @@ def start(body):
     if not grouped:
         raise HTTPException(400, '回收站图片不能导出')
     if body.ids:
-        where += ' AND g.representative IN (SELECT value FROM json_each(?))'
+        where += ' AND g.representative IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb))'
         params.append(json.dumps(body.ids))
     batch = secrets.token_hex(16)
     with storage.connect(True) as db:
@@ -157,7 +159,7 @@ def start(body):
         )
         db.executemany(
             'INSERT INTO review_snapshots VALUES(?,?,?)',
-            ((batch, identifier, json.dumps(snapshot(db, identifier))) for identifier in ids),
+            ((batch, identifier, jsonb(snapshot(db, identifier))) for identifier in ids),
         )
         db.execute('INSERT INTO review_roster SELECT ?,id,id FROM people', (batch,))
         db.execute('INSERT INTO review_group_roster SELECT ?,id,id,name,name_ja FROM groups', (batch,))
@@ -172,7 +174,7 @@ def write_json(archive, name, value):
 def snapshot_rows(db, batch):
     after = 0
     while rows := db.execute('''SELECT s.image_id,s.snapshot,i.*
-        FROM review_snapshots s LEFT JOIN images i ON i.id=s.image_id AND i.hidden=0
+        FROM review_snapshots s LEFT JOIN images i ON i.id=s.image_id AND i.hidden=false
         WHERE s.batch=? AND s.image_id>? ORDER BY s.image_id LIMIT ?''', (batch, after, media_cache.RECOVERY_WORKERS)).fetchall():
         recoveries = [media_cache.prefetch(row, 'image') if row['id'] else None for row in rows]
         for row, recovery in zip(rows, recoveries):
@@ -211,8 +213,7 @@ def build(batch, instructions, selected_state):
             groups = db.execute('SELECT exported_id AS id,name,name_ja FROM review_group_roster WHERE batch=? ORDER BY exported_id', (batch,))
             write_json(archive, 'groups.json', [dict(row) for row in groups])
             images = []
-            for identifier, raw, recovery in snapshot_rows(db, batch):
-                item = json.loads(raw)
+            for identifier, item, recovery in snapshot_rows(db, batch):
                 item.pop('scope_token')
                 item.pop('sha256')
                 with MediaRead(background=True) as reads:
@@ -264,7 +265,7 @@ def build(batch, instructions, selected_state):
         partial.replace(partial.with_suffix('.zip'))
         with storage.connect(True) as db:
             db.execute(
-                "UPDATE review_batches SET done=total,status='ready',expires=? WHERE id=?", (time.time() + 3600, batch)
+                "UPDATE review_batches SET done=total,status='ready',expires=statement_timestamp()+interval '1 hour' WHERE id=?", (batch,)
             )
     except Exception:
         logger.exception('Review package generation failed: %s', batch)
@@ -331,7 +332,7 @@ def install(app, admin):
     def download_review(batch: str):
         with lock:
             job = export_status(batch)
-            if job['status'] != 'ready' or job['expires'] <= time.time():
+            if job['status'] != 'ready' or job['expires'] <= datetime.now(timezone.utc):
                 raise HTTPException(410, '审核包尚未就绪、已下载或已过期')
             if batch in transfers:
                 raise HTTPException(409, '该审核包正在下载')

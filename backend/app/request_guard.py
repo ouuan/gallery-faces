@@ -4,7 +4,7 @@ import hashlib
 import math
 import ipaddress
 import os
-import sqlite3
+from sqlalchemy.exc import SQLAlchemyError
 import time
 from collections import OrderedDict
 from contextvars import ContextVar
@@ -81,10 +81,10 @@ class RequestGuard:
                     token = cookies.get('session')
                     if token:
                         with connect() as db:
-                            authenticated = bool(db.execute('SELECT 1 FROM sessions WHERE token_hash=? AND expires>?', (hashlib.sha256(token.value.encode()).hexdigest(), time.time())).fetchone())
+                            authenticated = bool(db.execute('SELECT 1 FROM sessions WHERE token_hash=? AND expires>statement_timestamp()', (hashlib.sha256(token.value.encode()).hexdigest(),)).fetchone())
                 except HTTPException:
                     return await reject(503, "服务繁忙，请稍后重试")
-                except (ValueError, sqlite3.Error):
+                except (ValueError, SQLAlchemyError):
                     pass
                 if not authenticated:
                     return await reject(401, '请先登录管理员')

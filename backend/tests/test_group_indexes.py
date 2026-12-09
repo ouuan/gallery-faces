@@ -25,7 +25,7 @@ def test_incremental_indexes_follow_members_sources_faces_and_feedback(client):
         second = image(conn)
         third = image(conn, group=first)
         conn.execute("INSERT INTO people VALUES(1,'one',NULL)")
-        conn.execute('UPDATE faces SET person_id=1,locked=1')
+        conn.execute('UPDATE faces SET person_id=1,locked=true')
         conn.execute('UPDATE images SET file_size=100 WHERE id=?', (third,))
         conn.execute('UPDATE posts SET url=NULL WHERE id=?', (third,))
         conn.execute("INSERT INTO feedback(image_id,content) VALUES(?,'check')", (first,))
@@ -36,13 +36,13 @@ def test_incremental_indexes_follow_members_sources_faces_and_feedback(client):
     for sql, args in (
         ('UPDATE images SET group_id=? WHERE id=?', (second, third)),
         ('UPDATE sources SET image_id=? WHERE post_id=?', (third, first)),
-        ('UPDATE faces SET image_id=?,ignored=1 WHERE image_id=?', (first, third)),
+        ('UPDATE faces SET image_id=?,ignored=true WHERE image_id=?', (first, third)),
         ("UPDATE feedback SET image_id=?,status='resolved'", (second,)),
         ("UPDATE posts SET url='https://x.com/a/status/1',published_at='2000-01-01' WHERE id=?", (third,)),
         ('DELETE FROM people WHERE id=1', ()),
         ('UPDATE images SET group_id=? WHERE id=?', (first, third)),
-        ('UPDATE images SET hidden=1', ()),
-        ('UPDATE images SET hidden=0', ()),
+        ('UPDATE images SET hidden=true', ()),
+        ('UPDATE images SET hidden=false', ()),
         ('DELETE FROM sources WHERE image_id=?', (third,)),
     ):
         with db.connect(True) as conn:
@@ -58,7 +58,7 @@ def test_people_photo_counts_match_public_gallery_groups(client):
         image(conn)
         image(conn, author=None)
         conn.execute('UPDATE faces SET person_id=1')
-        conn.execute("INSERT INTO faces(image_id,box,person_id) VALUES(?,'[]',1)", (first,))
+        conn.execute("INSERT INTO faces(image_id,box,person_id) VALUES(?,ARRAY[]::double precision[],1)", (first,))
     people = client.get('/api/v1/people').json()
     for person, expected in zip(people, [2, 0], strict=True):
         gallery = client.get('/api/v1/gallery', params={'people': person['id']}).json()
@@ -74,9 +74,9 @@ def test_refresh_is_atomic_for_readers_and_savepoints(client, monkeypatch):
         assert len(contents(reader)['public_groups']) == 2
         with db.connect(True) as writer:
             writer.execute('SAVEPOINT edit')
-            writer.execute('UPDATE images SET hidden=1 WHERE id=?', (second,))
+            writer.execute('UPDATE images SET hidden=true WHERE id=?', (second,))
             writer.execute('ROLLBACK TO edit')
-            writer.execute('UPDATE images SET hidden=1 WHERE id=?', (first,))
+            writer.execute('UPDATE images SET hidden=true WHERE id=?', (first,))
             assert [row[0] for row in writer.execute('SELECT * FROM dirty_groups')] == [first]
         assert len(contents(reader)['public_groups']) == 2
     with db.connect() as conn:
@@ -90,74 +90,30 @@ def test_refresh_is_atomic_for_readers_and_savepoints(client, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(group_index, 'refresh', fail_after_refresh)
         with pytest.raises(RuntimeError, match='before commit'), db.connect(True) as conn:
-            conn.execute('UPDATE images SET hidden=0 WHERE id=?', (first,))
+            conn.execute('UPDATE images SET hidden=false WHERE id=?', (first,))
     with db.connect() as conn:
         assert conn.execute('SELECT hidden FROM images WHERE id=?', (first,)).fetchone()[0] == 1
     assert_matches_rebuild()
 
 
-def test_v14_migration_rolls_back_and_restarts_once(client, monkeypatch):
-    with db.connect(True) as conn:
-        image(conn)
-    with db.connect() as conn:
-        conn.execute('BEGIN IMMEDIATE')
-        for name, in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'dirty_*'").fetchall():
-            conn.execute(f'DROP TRIGGER {name}')
-        for table in contents(conn):
-            conn.execute(f'DROP TABLE {table}')
-        conn.execute('DROP TABLE dirty_groups')
-        conn.execute('UPDATE schema_version SET version=13')
-
-    def interrupt(conn):
-        assert conn.execute('SELECT count(*) FROM dirty_groups').fetchone()[0] == 1
-        raise RuntimeError('interrupted migration')
-
-    with monkeypatch.context() as patch:
-        patch.setattr(group_index, 'refresh', interrupt)
-        with pytest.raises(RuntimeError, match='interrupted migration'):
-            db.init()
-    with db.connect() as conn:
-        assert conn.execute('SELECT version FROM schema_version').fetchone()[0] == 13
-        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE name='dirty_groups'").fetchone()
-    db.init()
-    monkeypatch.setattr(group_index, 'install', lambda _: pytest.fail('unnecessary rebuild'))
-    db.init()
-    assert client.get('/api/v1/gallery').json()['total'] == 1
-
-
-@pytest.mark.parametrize('version', [16, 19])
-def test_repeated_person_filter_migration(client, version):
+def test_repeated_person_filter_uses_current_review_index(client):
     with db.connect(True) as conn:
         first = image(conn)
         pending = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('one')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('one') RETURNING id").fetchone()[0]
         conn.execute('UPDATE faces SET person_id=?', (person,))
-        conn.execute("INSERT INTO faces(image_id,box,person_id) VALUES(?,'[]',?)", (first, person))
-        conn.execute('UPDATE faces SET locked=1')
-        conn.execute("INSERT INTO faces(image_id,box,person_id) VALUES(?,'[]',?)", (pending, person))
-    with db.connect() as conn:
-        conn.execute('BEGIN IMMEDIATE')
-        if version == 16:
-            conn.execute('DROP INDEX review_group_repeated_person')
-            conn.execute('ALTER TABLE review_groups DROP COLUMN repeated_person')
-        else:
-            conn.execute('UPDATE review_groups SET repeated_person=1,review=1 WHERE representative=?', (first,))
-        conn.execute('UPDATE schema_version SET version=?', (version,))
-    db.init()
+        conn.execute("INSERT INTO faces(image_id,box,person_id) VALUES(?,ARRAY[]::double precision[],?)", (first, person))
+        conn.execute('UPDATE faces SET locked=true')
+        conn.execute("INSERT INTO faces(image_id,box,person_id) VALUES(?,ARRAY[]::double precision[],?)", (pending, person))
     assert [row['id'] for row in client.get('/api/v1/admin/images?state=repeated_person').json()] == [pending]
     assert [row['id'] for row in client.get('/api/v1/admin/images').json()] == [pending]
 
 
-def test_game_ineligible_filter_backfills_existing_representatives(client):
+def test_game_ineligible_filter_uses_current_review_index(client):
     with db.connect(True) as conn:
         target = image(conn)
         conn.execute("INSERT INTO people(name) VALUES('one')")
-        conn.execute('UPDATE faces SET person_id=1,locked=1')
-    with db.connect() as conn:
-        conn.execute('DROP INDEX review_game_score')
-        conn.execute('ALTER TABLE review_groups DROP COLUMN min_game_score')
-        conn.execute('UPDATE schema_version SET version=18')
-    db.init()
+        conn.execute('UPDATE faces SET person_id=1,locked=true')
     assert [row['id'] for row in client.get('/api/v1/admin/images?state=game_ineligible').json()] == [target]
     assert client.get('/api/v1/admin/images').json() == []
 
@@ -194,11 +150,11 @@ def test_bulk_rematch_preserves_running_and_queued_work(client):
         locked = image(conn)
         ignored = image(conn)
         empty = image(conn)
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (hidden,))
-        conn.execute('UPDATE faces SET locked=1 WHERE image_id=?', (locked,))
-        conn.execute('UPDATE faces SET ignored=1 WHERE image_id=?', (ignored,))
-        conn.execute("UPDATE faces SET embedding=x'' WHERE image_id=?", (empty,))
-        conn.execute("INSERT INTO faces(image_id,box,embedding) VALUES(?,'[]',x'01')", (first,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (hidden,))
+        conn.execute('UPDATE faces SET locked=true WHERE image_id=?', (locked,))
+        conn.execute('UPDATE faces SET ignored=true WHERE image_id=?', (ignored,))
+        conn.execute("UPDATE faces SET embedding=decode('','hex') WHERE image_id=?", (empty,))
+        conn.execute("INSERT INTO faces(image_id,box,embedding) VALUES(?,ARRAY[]::double precision[],decode('01','hex'))", (first,))
         for target, status in [(first, 'running'), (second, 'queued'), (finished, 'done')]:
             conn.execute("INSERT INTO tasks(kind,image_id,status,queue_rank_at,done,processed_version) VALUES('rematch',?,?,42,3,10)", (target, status))
         columns = 'id,image_id,status,queue_rank_at,done,processed_version'

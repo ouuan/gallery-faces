@@ -85,11 +85,11 @@ def latest_restore(db):
         sources = []
         totals = dict(restored=0, failed=0, space_skipped=0)
         if batch['legacy_task']:
-            legacy = json.loads(db.execute('SELECT result FROM tasks WHERE id=?', (batch['legacy_task'],)).fetchone()[0])
+            legacy = db.execute('SELECT result FROM tasks WHERE id=?', (batch['legacy_task'],)).fetchone()[0]
             totals.update({key: legacy.get(key, 0) for key in totals})
         for row in db.execute(f'''SELECT t.id,t.status,t.stage,t.result,t.error,s.source,{ACCOUNT_READY} AS ready
                 FROM restore_sources s JOIN tasks t ON t.id=s.task_id WHERE s.batch_id=? ORDER BY t.id''', (batch['id'],)):
-            result = json.loads(row['result'])
+            result = row['result']
             counts = {key: result.get(key, 0) for key in totals}
             for key, count in counts.items():
                 totals[key] += count
@@ -103,7 +103,7 @@ def latest_restore(db):
     task = db.execute("""SELECT id,status,result,error FROM tasks WHERE kind='restore' AND subtype='cache_restore'
         ORDER BY (status IN ('queued','running')) DESC,id DESC LIMIT 1""").fetchone()
     if task:
-        result = json.loads(task['result'])
+        result = task['result']
         return OriginalRestore(id=task['id'], status=task['status'], sources=[], restored=result.get('restored', 0),
                                failed=result.get('failed', 0), space_skipped=result.get('space_skipped', 0),
                                low_water=result.get('low_water', False), error=task['error'])
@@ -111,7 +111,7 @@ def latest_restore(db):
 
 def record(key, value):
     with storage.connect(True) as db:
-        db.execute('INSERT OR REPLACE INTO private_config VALUES(?,?)', ('media-cache:' + key, json.dumps(value)))
+        db.execute('INSERT INTO private_config VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ('media-cache:' + key, json.dumps(value)))
 
 
 def report_config(limits, min_idle):
@@ -121,8 +121,10 @@ def report_config(limits, min_idle):
 
 def count_activity(db, now, variant, *, hits=0, misses=0, recoveries=0):
     db.execute('''INSERT INTO media_cache_activity(minute,variant,hits,misses,recoveries) VALUES(?,?,?,?,?)
-                  ON CONFLICT(minute,variant) DO UPDATE SET hits=hits+excluded.hits, misses=misses+excluded.misses,
-                  recoveries=recoveries+excluded.recoveries''', (int(now // 60), variant, hits, misses, recoveries))
+                  ON CONFLICT(minute,variant) DO UPDATE SET hits=media_cache_activity.hits+excluded.hits,
+                  misses=media_cache_activity.misses+excluded.misses,
+                  recoveries=media_cache_activity.recoveries+excluded.recoveries''',
+                 (int(now // 60), variant, hits, misses, recoveries))
 
 
 def status() -> CacheStatus:
@@ -133,7 +135,7 @@ def status() -> CacheStatus:
     with storage.connect() as db:
         db.execute('BEGIN')
         restore = latest_restore(db)
-        reports = {key: json.loads(value) for key, value in db.execute("SELECT key,value FROM private_config WHERE key GLOB 'media-cache:*'")}
+        reports = {key: json.loads(value) for key, value in db.execute("SELECT key,value FROM private_config WHERE key LIKE 'media-cache:%'")}
         minute = int(time.time() // 60)
         for variant, folder in FOLDERS.items():
             hits, misses, recoveries = db.execute('''SELECT coalesce(sum(hits),0), coalesce(sum(misses),0), coalesce(sum(recoveries),0)
@@ -148,7 +150,7 @@ def status() -> CacheStatus:
             counts = Inventory(folder=folder, present=0, evicted=0, lost=0, missing=0, unknown=0)
             column = 'filename' if variant == 'image' else 'original_filename'
             owned = " AND display_mode!='original'" if variant == 'image' else ''
-            for name, evicted, lost in db.execute(f'SELECT {column},{variant}_evicted,original_lost FROM images WHERE hidden=0' + owned):
+            for name, evicted, lost in db.execute(f'SELECT {column},{variant}_evicted,original_lost FROM images WHERE hidden=false' + owned):
                 bucket = ('lost' if variant == 'original' and lost else 'unknown' if names is None else
                           'present' if name in names else 'evicted' if evicted else 'missing')
                 counts[bucket] += 1

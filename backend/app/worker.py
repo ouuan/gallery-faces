@@ -27,12 +27,13 @@ from .vision import (
 from .importer import EXTENSIONS, import_file, safe_directory
 from .download_round import KINDS as DOWNLOAD_KINDS, ROUND_SECONDS, EMPTY_RESULT, STALL_LIMIT, DownloadRound, RoundProgress, YieldRound, cleanup_ready, item_error_summary
 from .task_queue import COMPUTE, priority
+from .database import jsonb
 
 
 def rematch(task):
     started = time.monotonic()
-    refresh_all = json.loads(task.get("payload", "{}")).get("refresh_all", False)
-    scope = "faces.ignored=0" if refresh_all else unknown_sql()
+    refresh_all = task["payload"].get("refresh_all", False)
+    scope = "faces.ignored=false" if refresh_all else unknown_sql()
     eligible = f"{scope} AND embedding IS NOT NULL"
     if refresh_all:
         eligible += " AND length(embedding)>0"
@@ -70,7 +71,7 @@ def rematch(task):
                     "SELECT cancel_requested FROM tasks WHERE id=?", (task["id"],)
                 ).fetchone()[0]:
                     db.execute(
-                        "UPDATE tasks SET status='cancelled',finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),stage='已取消' WHERE id=?",
+                        "UPDATE tasks SET status='cancelled',finished_at=statement_timestamp(),stage='已取消' WHERE id=?",
                         (task["id"],),
                     )
                     return
@@ -86,11 +87,11 @@ def rematch(task):
                 # including the identity that will actually be saved for locked faces.
                 saved_person = face["person_id"] if face["locked"] else person
                 person_changed = saved_person != face["person_id"]
-                if not person_changed and json.loads(face["candidates"]) == result:
+                if not person_changed and face["candidates"] == result:
                     continue
                 db.execute(
                     f"UPDATE faces SET candidates=?,person_id=?,revision=revision+? WHERE id=? AND revision=? AND {eligible}",
-                    (json.dumps(result), saved_person, int(person_changed), face["id"], face["revision"]),
+                    (jsonb(result), saved_person, int(person_changed), face["id"], face["revision"]),
                 )
         with connect(True) as db:
             if db.execute(
@@ -108,7 +109,7 @@ def rematch(task):
             )
             if latest <= version or not remaining:
                 db.execute(
-                    "UPDATE tasks SET status='done',finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),stage='已完成' WHERE id=?",
+                    "UPDATE tasks SET status='done',finished_at=statement_timestamp(),stage='已完成' WHERE id=?",
                     (task["id"],),
                 )
                 return
@@ -127,11 +128,11 @@ def box_match(first, second):
 
 
 def store_detections(db, image_id, detections, *, replace_manual):
-    db.execute('''DELETE FROM faces WHERE image_id=? AND locked=0 AND person_id IS NULL AND ignored=0
+    db.execute('''DELETE FROM faces WHERE image_id=? AND locked=false AND person_id IS NULL AND ignored=false
         AND length(embedding)>0''', (image_id,))
     manual, protected = {}, []
     for face in db.execute('SELECT id,box,ignored,length(embedding) AS features FROM faces WHERE image_id=?', (image_id,)):
-        box = json.loads(face['box'])
+        box = face['box']
         if replace_manual and not face['ignored'] and not face['features']:
             manual[face['id']] = box
         else:
@@ -146,17 +147,17 @@ def store_detections(db, image_id, detections, *, replace_manual):
             continue
         box, embedding = pending.pop(index)
         del manual[face_id]
-        db.execute('''UPDATE faces SET box=?,embedding=?,model_version=?,candidates='[]',revision=revision+1
-            WHERE id=?''', (json.dumps(box), embedding, MODEL_VERSION, face_id))
+        db.execute('''UPDATE faces SET box=?,embedding=?,model_version=?,candidates='[]'::jsonb,revision=revision+1
+            WHERE id=?''', (box, embedding, MODEL_VERSION, face_id))
         adopted.append(box)
     db.executemany('INSERT INTO faces(image_id,box,embedding,model_version) VALUES(?,?,?,?)',
-                   ((image_id, json.dumps(box), embedding, MODEL_VERSION) for box, embedding in pending.values()
+                   ((image_id, box, embedding, MODEL_VERSION) for box, embedding in pending.values()
                     if not any(box_match(box, old) for old in adopted)))
 
 
 def detect(task):
     started = time.monotonic()
-    mode = json.loads(task["payload"]).get("mode", "auto")
+    mode = task["payload"].get("mode", "auto")
     with connect() as db:
         row = db.execute(
             "SELECT * FROM images WHERE id=?", (task["image_id"],)
@@ -176,7 +177,7 @@ def detect(task):
         )
         version = int(settings(db)["reference_version"])
         scope = (
-            "ignored=0 AND embedding IS NOT NULL AND length(embedding)>0"
+            "ignored=false AND embedding IS NOT NULL AND length(embedding)>0"
             if mode == "highres"
             else f"{unknown_sql()} AND embedding IS NOT NULL AND length(embedding)>0"
         )
@@ -195,7 +196,7 @@ def detect(task):
             # Detection and matching are serialized per image. Upgrade any queued
             # rematch in place so deduplication cannot lose the full refresh request.
             db.execute(
-                "UPDATE tasks SET payload=json_set(payload,'$.refresh_all',json('true')),target_version=? WHERE kind='rematch' AND image_id=? AND status='queued'",
+                "UPDATE tasks SET payload=jsonb_set(payload,'{refresh_all}','true'::jsonb),target_version=? WHERE kind='rematch' AND image_id=? AND status='queued'",
                 (version, row["id"]),
             )
         db.execute(
@@ -335,7 +336,7 @@ def download_media(task, payload, attempt, restore_id=None, *, reserve=None):
 
 
 def _import_task(task, attempt=None):
-    payload = json.loads(task["payload"])
+    payload = task["payload"]
     if task['kind'] in DOWNLOAD_KINDS:
         download_media(task, payload, attempt)
         return
@@ -350,8 +351,8 @@ def _import_task(task, attempt=None):
     errors = []
     with connect(True) as db:
         db.execute(
-            "UPDATE tasks SET stage='导入图片',total=?,done=0,result=json_patch(?,result) WHERE id=?",
-            (len(paths), json.dumps(EMPTY_RESULT), task["id"]),
+            "UPDATE tasks SET stage='导入图片',total=?,done=0,result=? || result WHERE id=?",
+            (len(paths), jsonb(EMPTY_RESULT), task["id"]),
         )
     for index, path in enumerate(paths):
         if cancelled(task["id"]):
@@ -398,21 +399,21 @@ def restore_task(task):
     with connect() as db:
         row = db.execute("SELECT * FROM images WHERE id=?", (task["image_id"],)).fetchone()
         locations = [r[0] for r in db.execute("SELECT path FROM import_locations WHERE image_id=? ORDER BY path", (task["image_id"],))]
-        urls = [r[0] for r in db.execute("SELECT DISTINCT p.url FROM sources s JOIN posts p ON p.id=s.post_id WHERE s.image_id=? AND p.url IS NOT NULL ORDER BY p.id", (task["image_id"],))]
+        urls = [r[0] for r in db.execute("SELECT p.url FROM sources s JOIN posts p ON p.id=s.post_id WHERE s.image_id=? AND p.url IS NOT NULL GROUP BY p.url ORDER BY min(p.id)", (task["image_id"],))]
     if not row:
         raise ValueError("图片记录不存在")
     if not row["hidden"]:
         with connect(True) as db:
-            db.execute("UPDATE tasks SET status='done',stage='已恢复',finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?", (task["id"],))
+        db.execute("UPDATE tasks SET status='done',stage='已恢复',finished_at=statement_timestamp() WHERE id=?", (task["id"],))
         return
     with connect(True) as db:
         db.execute("UPDATE tasks SET stage='查找原文件',total=1 WHERE id=?", (task["id"],))
-        db.execute('INSERT OR IGNORE INTO pending_restore_checks VALUES(?)', (row['id'],))
+        db.execute('INSERT INTO pending_restore_checks VALUES(?) ON CONFLICT DO NOTHING', (row['id'],))
     try:
         for path in (DATA / "originals").glob(row["sha256"] + ".*"):
             if restore_file(task, path):
                 return
-        payload = json.loads(task["payload"])
+        payload = task["payload"]
         directory = safe_directory(payload["directory"]) if payload.get("directory") is not None else None
         candidates = ((importer.IMPORT / path).resolve() for path in locations)
         if directory is not None:
@@ -474,17 +475,17 @@ def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor"
         elif compute.isdisjoint(kinds):
             scope, tie_break = f'NOT ({COMPUTE})', 't.queue_rank_at,t.id'
         else:
-            scope, tie_break = '1', "(t.kind='rematch') DESC,CASE WHEN t.kind NOT IN ('detect','rematch') THEN t.queue_rank_at END,t.id"
-        eligible = f"""(t.download_platform IS NOT NULL OR t.download_after<=unixepoch()) AND {download_accounts.ACCOUNT_READY}
-            AND (t.kind NOT IN ('detect','rematch') OR EXISTS(SELECT 1 FROM images i WHERE i.id=t.image_id AND i.hidden=0))
+            scope, tie_break = 'TRUE', "(t.kind='rematch') DESC,CASE WHEN t.kind NOT IN ('detect','rematch') THEN t.queue_rank_at END,t.id"
+        eligible = f"""(t.download_platform IS NOT NULL OR t.download_after IS NULL OR t.download_after<=statement_timestamp()) AND {download_accounts.ACCOUNT_READY}
+            AND (t.kind NOT IN ('detect','rematch') OR EXISTS(SELECT 1 FROM images i WHERE i.id=t.image_id AND i.hidden=false))
             AND NOT EXISTS (SELECT 1 FROM tasks prior WHERE prior.image_id=t.image_id
                 AND prior.status IN ('queued','running') AND prior.id<t.id)
             AND NOT EXISTS (SELECT 1 FROM tasks running WHERE running.image_id=t.image_id AND running.status='running')"""
         task = db.execute(f"""SELECT t.* FROM tasks t WHERE t.status='queued' AND {scope}
             AND t.kind IN ({placeholders}) AND {eligible}
-            ORDER BY {priority('t.tier')},{tie_break} LIMIT 1""", kinds).fetchone()
+            ORDER BY {priority('t.tier')},{tie_break} LIMIT 1 FOR UPDATE OF t SKIP LOCKED""", kinds).fetchone()
         if task and 'rematch' in kinds and task['tier'] != 'avatar':
-            prerequisite = db.execute(f"""SELECT t.* FROM tasks d CROSS JOIN tasks t ON t.image_id=d.image_id
+            prerequisite = db.execute(f"""SELECT t.* FROM tasks d JOIN tasks t ON t.image_id=d.image_id
                 WHERE d.kind='detect' AND d.tier='single' AND d.subtype='highres' AND d.status='queued'
                 AND t.kind='rematch' AND t.tier='maintenance' AND t.status='queued' AND t.id<d.id
                 AND {eligible} ORDER BY t.id LIMIT 1""").fetchone()
@@ -502,17 +503,17 @@ def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor"
                     task['_account_error'] = str(error)
             task['rounds'] += 1
             task['_deadline'] = time.monotonic() + ROUND_SECONDS
-            db.execute("""UPDATE tasks SET status='running',rounds=?,round_started_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+            db.execute("""UPDATE tasks SET status='running',rounds=?,round_started_at=statement_timestamp(),
                 runtime_seconds=CASE WHEN rounds=0 OR stage='等待重试' THEN 0 ELSE runtime_seconds END,
-                started_at=CASE WHEN rounds=0 OR stage='等待重试' THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE started_at END,
+                started_at=CASE WHEN rounds=0 OR stage='等待重试' THEN statement_timestamp() ELSE started_at END,
                 finished_at=NULL,stage=CASE WHEN subtype='cache_restore' THEN '恢复缓存原图' ELSE '下载并导入' END,speed=0,
                 done=CASE WHEN rounds=0 THEN 0 ELSE done END,total=0,
-                result=CASE WHEN rounds=0 OR result='{}' THEN ? ELSE result END WHERE id=?""",
-                       (task['rounds'], json.dumps(EMPTY_RESULT), task['id']))
+                result=CASE WHEN rounds=0 OR result='{}'::jsonb THEN ? ELSE result END WHERE id=?""",
+                       (task['rounds'], jsonb(EMPTY_RESULT), task['id']))
             task['_progress'] = RoundProgress.read(db, task['id'])
             return task
         db.execute(
-            "UPDATE tasks SET status='running',runtime_seconds=CASE WHEN started_at IS NULL THEN 0 ELSE runtime_seconds END,started_at=coalesce(started_at,strftime('%Y-%m-%dT%H:%M:%SZ','now')),finished_at=NULL,stage=?,done=0,speed=0,total=CASE WHEN kind='detect' THEN 1 ELSE 0 END WHERE id=?",
+            "UPDATE tasks SET status='running',runtime_seconds=CASE WHEN started_at IS NULL THEN 0 ELSE runtime_seconds END,started_at=coalesce(started_at,statement_timestamp()),finished_at=NULL,stage=?,done=0,speed=0,total=CASE WHEN kind='detect' THEN 1 ELSE 0 END WHERE id=?",
             ("检测人脸" if task["kind"] == "detect" else "开始处理", task["id"]),
         )
         return task
@@ -526,15 +527,15 @@ def step():
     return True
 
 
-def requeue_round(db, task_id, after=0):
+def requeue_round(db, task_id, after=None):
     db.execute("""UPDATE tasks SET status='queued',finished_at=NULL,stage=?,download_after=?,speed=0
-        WHERE id=? AND status='running' AND cancel_requested=0""",
-        ('等待下载账号恢复' if after else '等待下一轮', after, task_id))
+        WHERE id=? AND status='running' AND cancel_requested=false""",
+        ('等待下载账号恢复' if after is not None else '等待下一轮', after, task_id))
 
 
 def execute_download(task):
     status, error = 'done', None
-    wait_until = 0
+    wait_until = None
     try:
         if cancelled(task['id']):
             raise DetectionCancelled()
@@ -554,15 +555,16 @@ def execute_download(task):
                          (task['id'], task['rounds'])).fetchone()
         if not row:
             return
-        round_pause = 0
+        round_pause = None
         for identifier in task.get('_round_accounts', ()):
             until = download_accounts.pause_account(db, identifier)
-            round_pause = max(round_pause, until or 0)
+            if until is not None:
+                round_pause = max(round_pause, until) if round_pause is not None else until
         if row['cancel_requested']:
             status, error = 'cancelled', None
         if status == 'queued':
-            if wait_until:
-                requeue_round(db, task['id'], max(wait_until, round_pause))
+            if wait_until is not None:
+                requeue_round(db, task['id'], max(wait_until, round_pause) if round_pause is not None else wait_until)
                 return
             progress = RoundProgress.read(db, task['id'])
             stalled = 0 if progress.advanced_from(task['_progress']) else task['stalled_rounds'] + 1
@@ -575,7 +577,7 @@ def execute_download(task):
             status = 'failed'
         stage = {'done': '已完成', 'cancelled': '已取消', 'failed': '处理失败'}[status]
         db.execute("""UPDATE tasks SET status=?,stage=?,error=?,total=CASE WHEN ?='done' THEN done ELSE total END,
-            finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?""", (status, stage, error, status, task['id']))
+            finished_at=statement_timestamp() WHERE id=?""", (status, stage, error, status, task['id']))
         if task['kind'] == 'monitor':
             from .monitors import finish
             finish(db, task)
@@ -598,7 +600,7 @@ def execute(task):
             return True
         elif task['kind'] == 'avatar':
             from .publisher_avatars import refresh
-            refresh(json.loads(task['payload']), task['id'])
+            refresh(task['payload'], task['id'])
         elif task['kind'] == 'credential_test':
             from .credential_tests import execute_test
             execute_test(task)
@@ -606,17 +608,17 @@ def execute(task):
             import_task(task)
         with connect(True) as db:
             db.execute(
-                "UPDATE tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'done' END,finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),stage=CASE WHEN cancel_requested THEN '已取消' ELSE '已完成' END WHERE id=?",
+                "UPDATE tasks SET status=CASE WHEN cancel_requested=true THEN 'cancelled' ELSE 'done' END,finished_at=statement_timestamp(),stage=CASE WHEN cancel_requested=true THEN '已取消' ELSE '已完成' END WHERE id=?",
                 (task["id"],),
             )
     except download_accounts.AccountPaused as paused:
         with connect(True) as db:
             requeue_round(db, task['id'], paused.until)
-            db.execute("UPDATE tasks SET status='cancelled',stage='已取消',finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=? AND cancel_requested", (task['id'],))
+            db.execute("UPDATE tasks SET status='cancelled',stage='已取消',finished_at=statement_timestamp() WHERE id=? AND cancel_requested=true", (task['id'],))
     except DetectionCancelled:
         with connect(True) as db:
             db.execute(
-                "UPDATE tasks SET status='cancelled',finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),stage='已取消' WHERE id=?",
+                "UPDATE tasks SET status='cancelled',finished_at=statement_timestamp(),stage='已取消' WHERE id=?",
                 (task["id"],),
             )
     except Exception as error:
@@ -625,7 +627,7 @@ def execute(task):
                 str(error) if isinstance(error, ValueError) else type(error).__name__
             )
             db.execute(
-                "UPDATE tasks SET status='failed',finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),stage='处理失败',error=? WHERE id=?",
+                "UPDATE tasks SET status='failed',finished_at=statement_timestamp(),stage='处理失败',error=? WHERE id=?",
                 (message, task["id"]),
             )
             if task["kind"] == "detect":
@@ -642,7 +644,7 @@ def restore_originals_round(task):
     if not limits:
         raise ValueError('未配置缓存低水位，不能批量恢复原图')
     low = limits[0]
-    payload = json.loads(task['payload'])
+    payload = task['payload']
     batch = payload['batch_id']
     source = payload['source']
     task['_restore_batch'] = batch
@@ -654,7 +656,7 @@ def restore_originals_round(task):
             raise YieldRound()
         if cache.free_bytes(DATA / 'originals') <= low:
             with connect(True) as db:
-                db.execute("UPDATE tasks SET result=json_set(result,'$.low_water',1) WHERE id=?", (task['id'],))
+                db.execute("UPDATE tasks SET result=jsonb_set(result,'{low_water}','true'::jsonb) WHERE id=?", (task['id'],))
                 restore_batches.finish_empty(db, batch, low_water=True)
             return
         with connect() as db:
@@ -683,8 +685,8 @@ def main():
     parser.add_argument("--install-models", action="store_true")
     args = parser.parse_args()
     init()
+    install_models()
     if args.install_models:
-        install_models()
         return
     # Exactly one worker owns recovery and dispatch. OS lock also protects accidental duplicate workers.
     import fcntl
@@ -757,10 +759,10 @@ def cleanup_asset_temporaries():
 def recover_tasks():
     with connect(True) as db:
         db.execute("UPDATE tasks SET runtime_seconds=NULL WHERE status='running'")
-        for row in db.execute("SELECT id FROM tasks WHERE (kind IN ('download','monitor') OR subtype='cache_restore') AND status='running' AND cancel_requested=0").fetchall():
+        for row in db.execute("SELECT id FROM tasks WHERE (kind IN ('download','monitor') OR subtype='cache_restore') AND status='running' AND cancel_requested=false").fetchall():
             requeue_round(db, row['id'])
         db.execute(
-            "UPDATE tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'queued' END,stage=CASE WHEN cancel_requested THEN '已取消' ELSE '等待处理' END,finished_at=CASE WHEN cancel_requested THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE NULL END WHERE status='running'"
+            "UPDATE tasks SET status=CASE WHEN cancel_requested=true THEN 'cancelled' ELSE 'queued' END,stage=CASE WHEN cancel_requested=true THEN '已取消' ELSE '等待处理' END,finished_at=CASE WHEN cancel_requested=true THEN statement_timestamp() ELSE NULL END WHERE status='running'"
         )
 
 

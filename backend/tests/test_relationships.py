@@ -15,7 +15,7 @@ def test_relationships_and_gallery_intersections(client):
             if post is not None:
                 conn.execute('UPDATE sources SET post_id=?,media_key=? WHERE image_id=?', (post, str(item), item))
             for member in members:
-                conn.execute('INSERT INTO faces(image_id,box,person_id) VALUES(?,?,?)', (item, '[0,0,5,5]', member))
+                conn.execute('INSERT INTO faces(image_id,box,person_id) VALUES(?,?,?)', (item, [0, 0, 5, 5], member))
             return item
 
         first = photo([1, 2, 2])

@@ -128,7 +128,7 @@ def test_shared_recovery(client, tmp_path, monkeypatch):
     monkeypatch.setattr(importer, 'IMPORT', tmp_path)
     row = imported(source)
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET original_evicted=1 WHERE id=?', (row['id'],))
+        conn.execute('UPDATE images SET original_evicted=true WHERE id=?', (row['id'],))
         row = media_cache.active(conn, row['id'])
     media_cache.asset_path(row, 'original').unlink()
     started, release = threading.Event(), threading.Event()

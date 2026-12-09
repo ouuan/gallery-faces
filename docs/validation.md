@@ -17,7 +17,7 @@ With one CPU and eight concurrent requests, all 24 requests finished in each of 
 
 ## Face-game selection
 
-Run `PYTHONPATH=backend backend/.venv/bin/python scripts/validation/face_game_queries.py` from the repository root. It checks candidate person/group pairs against gallery eligibility and compares first-pick SQL with the former group-first draw under 22 filter combinations. It uses a temporary synthetic database, not gallery media. Timings exclude opening connections, media access, revalidation, and drawing answer choices.
+With `TEST_DATABASE_URL` pointing to a disposable PostgreSQL 18 database, run `PYTHONPATH=backend:backend/tests backend/.venv/bin/python scripts/validation/face_game_queries.py` from the repository root. It checks candidate person/group pairs against gallery eligibility and compares first-pick SQL with the former group-first draw under 22 filter combinations. It creates a temporary schema and synthetic metadata, not gallery media. Timings exclude opening connections, media access, revalidation, and drawing answer choices.
 
 With 50,000 images and 500 people (nine-run local medians), default selection went from 15.8 to 0.4 ms, a broad date range from 127.6 to 54.1 ms, and any of 450 people from 31.5 to 0.4 ms. The largest measured regression was the 450-person subset filter, from 48.3 to 59.4 ms; mixed publishers went from 11.4 to 14.8 ms. Unit tests separately exercise the two-stage distribution on an unbalanced library, avoiding the previous group, and retrying after missing or changed media.
 
@@ -26,7 +26,7 @@ With 50,000 images and 500 people (nine-run local medians), default selection we
 From the repository root, with backend development dependencies installed, run:
 
 ```sh
-PYTHONPATH=backend backend/.venv/bin/python scripts/validation/library_queries.py
+TEST_DATABASE_URL=postgresql://gallery:test@localhost/gallery PYTHONPATH=backend:backend/tests backend/.venv/bin/python scripts/validation/library_queries.py
 ```
 
 This builds temporary 10,000- and 50,000-image databases, including duplicate groups, reference faces, and trashed images. It measures complete in-process HTTP responses (three-run medians), then traces business SQL reads separately and reports uncompressed response bytes. It includes cursor pages, a sparse publisher and a dataset with every post at the same timestamp. No image processing, network, or existing gallery data is involved. Use `--sizes` and `--repeats` to change the workload. Regression tests assert response equivalence and bounded SQL counts, not hardware-dependent timings.

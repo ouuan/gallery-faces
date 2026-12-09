@@ -1,10 +1,10 @@
-"""Persistent publisher scheduling; mutations hold BEGIN IMMEDIATE transactions."""
-import json
+"""Persistent publisher scheduling; mutations use row locks and transactions."""
 from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 from .db import connect
+from .database import jsonb
 from .download_accounts import retry_bindings
 from .hashtags import Hashtags
 from .security import download_url
@@ -22,22 +22,22 @@ def monitor_scope(platform, options):
 
 def saved_scope(row):
     defaults = monitor_scope(row['platform'], None)
-    return defaults | json.loads(row['scope'])
+    return defaults | row['scope']
 
 def now():
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+    return datetime.now(timezone.utc).replace(microsecond=0)
 
 def instant(value):
     try:
         date = datetime.fromisoformat(value.replace('Z', '+00:00'))
         if date.tzinfo is None or 'T' not in value:
             raise ValueError()
-        return date.astimezone(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+        return date.astimezone(timezone.utc).replace(microsecond=0)
     except (ValueError, OverflowError):
         raise HTTPException(400, '请选择带时区的日期时间；旧日期链接请重新选择') from None
 
 def active(db, mid):
-    return db.execute("SELECT * FROM tasks WHERE kind='monitor' AND json_extract(payload,'$.monitor_id')=? AND status IN ('queued','running')", (mid,)).fetchone()
+    return db.execute("SELECT * FROM tasks WHERE kind='monitor' AND ((payload->>'monitor_id')::bigint)=? AND status IN ('queued','running')", (mid,)).fetchone()
 
 def enqueue(db, mid, start=None, end=None, retry=None, trigger='monitor_now', tier=None):
     row = db.execute('SELECT * FROM monitors WHERE id=?', (mid,)).fetchone()
@@ -49,37 +49,37 @@ def enqueue(db, mid, start=None, end=None, retry=None, trigger='monitor_now', ti
             raise HTTPException(409, '已有活动任务，本项未提交；任务结束后重试')
         return old['id']
     if retry:
-        payload = json.loads(retry['payload'])
+        payload = retry['payload']
         if payload.get('generation') != row['generation']:
             raise HTTPException(409, '监控起点已更改，请立刻更新')
     else:
-        lower = start or row['start_at']
+        lower = start or row['start_at'].isoformat().replace('+00:00', 'Z')
         if not start and row['progress_at']:
-            overlap = (datetime.fromisoformat(row['progress_at'].replace('Z', '+00:00')) - timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
+            overlap = (row['progress_at'] - timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
             lower = max(lower, overlap)
         payload = dict(monitor_id=mid, generation=row['generation'], trigger=trigger, mode='backfill' if start else 'incremental', start=lower, end=end or now(),
-                       hashtags=json.loads(row['hashtags']),
+                       hashtags=row['hashtags'],
                        scope=saved_scope(row),
                        url=f"https://{'x.com' if row['platform'] == 'x' else 'www.instagram.com'}/{row['username']}/")
-    task_id = db.execute("INSERT INTO tasks(kind,payload,tier) VALUES('monitor',?,?)", (json.dumps(payload), retry['tier'] if retry else tier)).lastrowid
+    task_id = db.execute("INSERT INTO tasks(kind,payload,tier) VALUES('monitor',?,?) RETURNING id", (jsonb(payload), retry['tier'] if retry else tier)).fetchone()[0]
     if retry:
         retry_bindings(db, retry['id'], task_id)
     return task_id
 
 def cancel(db, mid):
-    db.execute("UPDATE tasks SET cancel_requested=1,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,stage=CASE WHEN status='queued' THEN '已取消' ELSE stage END,finished_at=CASE WHEN status='queued' THEN ? ELSE finished_at END WHERE kind='monitor' AND json_extract(payload,'$.monitor_id')=? AND status IN ('queued','running')", (now(), mid))
+    db.execute("UPDATE tasks SET cancel_requested=true,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,stage=CASE WHEN status='queued' THEN '已取消' ELSE stage END,finished_at=CASE WHEN status='queued' THEN ? ELSE finished_at END WHERE kind='monitor' AND ((payload->>'monitor_id')::bigint)=? AND status IN ('queued','running')", (now(), mid))
 
 def finish(db, task):
-    payload = json.loads(task['payload'])
+    payload = task['payload']
     current = db.execute('SELECT * FROM tasks WHERE id=?', (task['id'],)).fetchone()
     completed = now()
     row = db.execute('SELECT * FROM monitors WHERE id=? AND generation=?', (payload['monitor_id'], payload['generation'])).fetchone()
     if not row:
         return
-    due = (datetime.fromisoformat(completed.replace('Z', '+00:00')) + timedelta(minutes=row['interval_minutes'])).isoformat().replace('+00:00', 'Z')
+    due = completed + timedelta(minutes=row['interval_minutes'])
     db.execute('UPDATE monitors SET last_checked_at=?,last_task_id=?,next_check_at=? WHERE id=?', (completed, task['id'], due if payload['mode'] == 'incremental' else row['next_check_at'], row['id']))
     if current['status'] == 'done' and payload['mode'] == 'incremental':
-        db.execute('UPDATE monitors SET progress_at=max(coalesce(progress_at,start_at),?) WHERE id=?', (payload['end'], row['id']))
+        db.execute('UPDATE monitors SET progress_at=greatest(coalesce(progress_at,start_at),?) WHERE id=?', (payload['end'], row['id']))
 
 def schedule_due():
     with connect(True) as db:
@@ -142,10 +142,10 @@ class Monitor(BaseModel):
     nickname: str | None
     interval_minutes: int
     paused: int
-    start_at: str
-    progress_at: str | None
-    next_check_at: str
-    last_checked_at: str | None
+    start_at: datetime
+    progress_at: datetime | None
+    next_check_at: datetime
+    last_checked_at: datetime | None
     last_task_id: int | None
     generation: int
     last_status: str | None
@@ -158,12 +158,12 @@ def listing() -> list[Monitor]:
         rows = db.execute('''SELECT m.*, t.status AS last_status, t.result AS last_result, t.error AS last_error,
             coalesce(m.list_title, (SELECT trim(author_name) FROM posts WHERE platform=m.platform AND lower(author)=m.username
                       AND trim(author_name)<>'' ORDER BY id DESC LIMIT 1),
-                     (SELECT group_concat(person.name,'、') FROM accounts JOIN people person ON person.id=accounts.person_id
+                     (SELECT string_agg(person.name,'、') FROM accounts JOIN people person ON person.id=accounts.person_id
                       WHERE accounts.platform=m.platform AND lower(accounts.username)=m.username)) AS nickname,
-            (SELECT id FROM tasks WHERE kind='monitor' AND json_extract(payload,'$.monitor_id')=m.id
+            (SELECT id FROM tasks WHERE kind='monitor' AND ((payload->>'monitor_id')::bigint)=m.id
              AND status IN ('queued','running')) AS active_task_id
             FROM monitors m LEFT JOIN tasks t ON t.id=m.last_task_id ORDER BY m.id DESC''')
-        return [{**row, 'hashtags': json.loads(row['hashtags']), 'scope': saved_scope(row)} for row in rows]
+        return [{**row, 'hashtags': row['hashtags'], 'scope': saved_scope(row)} for row in rows]
 
 def candidates(q: str = '') -> list[Candidate]:
     with connect() as db:
@@ -198,9 +198,9 @@ def create(body: Create) -> Created:
     if start > timestamp:
         raise HTTPException(400, '起始时间不能晚于当前时间')
     with connect(True) as db:
-        if db.execute('SELECT 1 FROM monitors WHERE platform=? AND username=? COLLATE NOCASE', (body.platform, username)).fetchone():
+        if db.execute('SELECT 1 FROM monitors WHERE platform=? AND username=?', (body.platform, username)).fetchone():
             raise HTTPException(409, '该发布者已在监控列表中')
-        mid = db.execute('INSERT INTO monitors(platform,username,interval_minutes,start_at,next_check_at,hashtags,scope) VALUES(?,?,?,?,?,?,?)', (body.platform, username, body.interval_minutes, start, timestamp, json.dumps(body.hashtags), json.dumps(monitor_scope(body.platform, body.scope)))).lastrowid
+        mid = db.execute('INSERT INTO monitors(platform,username,interval_minutes,start_at,next_check_at,hashtags,scope) VALUES(?,?,?,?,?,?,?) RETURNING id', (body.platform, username, body.interval_minutes, start, timestamp, jsonb(body.hashtags), jsonb(monitor_scope(body.platform, body.scope)))).fetchone()[0]
         tid = enqueue(db, mid, end=timestamp, trigger='monitor_initial', tier='scheduled' if start == timestamp else 'bulk')
     return {'id': mid, 'task_id': tid}
 
@@ -210,11 +210,11 @@ def edit(monitor_id: int, body: Edit):
         if not row:
             raise HTTPException(404, '监控不存在')
         if body.scope is not None:
-            db.execute('UPDATE monitors SET scope=? WHERE id=?', (json.dumps(monitor_scope(row['platform'], body.scope)), monitor_id))
+            db.execute('UPDATE monitors SET scope=? WHERE id=?', (jsonb(monitor_scope(row['platform'], body.scope)), monitor_id))
         if body.paused is False:
             raise HTTPException(400, '请选择恢复方式')
         if body.hashtags is not None:
-            db.execute('UPDATE monitors SET hashtags=? WHERE id=?', (json.dumps(body.hashtags), monitor_id))
+            db.execute('UPDATE monitors SET hashtags=? WHERE id=?', (jsonb(body.hashtags), monitor_id))
         if body.interval_minutes is not None:
             db.execute('UPDATE monitors SET interval_minutes=? WHERE id=?', (body.interval_minutes, monitor_id))
         if body.paused:
@@ -263,7 +263,7 @@ def batch_scope(body: Batch):
             raise HTTPException(422, '只能批量修改同一平台的抓取范围')
         if rows:
             scope = monitor_scope(rows[0]['platform'], body.scope)
-            db.execute(f'UPDATE monitors SET scope=? WHERE id IN ({placeholders})', [json.dumps(scope), *ids])
+            db.execute(f'UPDATE monitors SET scope=? WHERE id IN ({placeholders})', [jsonb(scope), *ids])
     found = {row['id'] for row in rows}
     return [dict(id=mid, status='updated') if mid in found else dict(id=mid, status='error', error='监控不存在') for mid in ids]
 

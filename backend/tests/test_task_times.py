@@ -59,7 +59,7 @@ def test_round_start_advances_independently(client, ready_accounts):
     worker.claim()
     first = '2020-01-01T00:00:00Z'
     with db.connect(True) as conn:
-        conn.execute("UPDATE tasks SET started_at=?,round_started_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','-2 minutes') WHERE id=?", (first, task_id))
+        conn.execute("UPDATE tasks SET started_at=?,round_started_at=to_char(statement_timestamp() AT TIME ZONE 'UTC' - interval '2 minutes','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') WHERE id=?", (first, task_id))
         worker.requeue_round(conn, task_id)
     paused = record(client)
     assert 120 <= paused['elapsed_seconds'] <= 121
@@ -88,20 +88,3 @@ def test_recovery_times(client, ready_accounts, cancel):
     worker.recover_tasks()
     assert record(client)["status"] == ("cancelled" if cancel else "queued")
     assert bool(record(client)["finished_at"]) == cancel
-
-
-def test_task_time_migration_keeps_unknown_history(client):
-    with db.connect(True) as conn:
-        conn.execute('DROP TRIGGER task_runtime')
-        conn.execute('ALTER TABLE tasks DROP COLUMN runtime_seconds')
-        conn.execute("ALTER TABLE tasks DROP COLUMN finished_at")
-        conn.execute("ALTER TABLE tasks DROP COLUMN started_at")
-        conn.execute("ALTER TABLE tasks DROP COLUMN round_started_at")
-        conn.execute("INSERT INTO tasks(kind,status) VALUES('download','done')")
-    db.init()
-    db.init()
-    assert record(client)["status"] == "done"
-    assert record(client)["started_at"] is None
-    assert record(client)["round_started_at"] is None
-    assert record(client)["elapsed_seconds"] is None
-    assert record(client)["finished_at"] is None

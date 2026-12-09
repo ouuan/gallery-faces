@@ -7,7 +7,7 @@ from .db import connect
 from .group_index import GAME_FACE_SCORE, GAME_THRESHOLD
 from .list_queries import matching_groups
 
-ELIGIBLE_FACE = f'f.ignored=0 AND {GAME_FACE_SCORE} >= {GAME_THRESHOLD}'
+ELIGIBLE_FACE = f'f.ignored=false AND {GAME_FACE_SCORE} >= {GAME_THRESHOLD}'
 
 
 def group_query(filters, group_id=None):
@@ -31,8 +31,8 @@ def pair_query(filters, last_group):
     groups, args = group_query(filters)
     selected, match = filters[:2]
     sql = f'''WITH hits AS MATERIALIZED ({groups}) SELECT who.person_id,hit.group_id
-        FROM hits hit CROSS JOIN public_group_people who ON who.group_id=hit.group_id
-        WHERE hit.group_id IS NOT ? AND who.game_score >= {GAME_THRESHOLD}'''
+        FROM hits hit JOIN public_group_people who ON who.group_id=hit.group_id
+        WHERE hit.group_id IS DISTINCT FROM ? AND who.game_score >= {GAME_THRESHOLD}'''
     args.append(last_group)
     if selected and match in ('any', 'all'):
         # Probe the group index once per hit, not once per selected person per hit.
@@ -46,8 +46,8 @@ def first_candidate(db, filters, last_group):
     if not source and (not selected or match == 'any'):
         scope = 'id IN (' + ','.join('?' for _ in selected) + ') AND ' if selected else ''
         chosen = db.execute(f'''WITH eligible AS MATERIALIZED (SELECT id FROM people WHERE {scope}
-            (SELECT 1 FROM public_group_people who WHERE who.person_id=people.id AND who.group_id IS NOT ?
-             AND who.game_score >= {GAME_THRESHOLD} LIMIT 1))
+            EXISTS(SELECT 1 FROM public_group_people who WHERE who.person_id=people.id AND who.group_id IS DISTINCT FROM ?
+             AND who.game_score >= {GAME_THRESHOLD}))
             SELECT id FROM eligible ORDER BY random() LIMIT 1''', [*selected, last_group]).fetchone()
         if not chosen:
             return None
@@ -56,11 +56,11 @@ def first_candidate(db, filters, last_group):
     else:
         pairs, args = pair_query(filters, last_group)
         return db.execute(f'''WITH pool AS MATERIALIZED ({pairs}), chosen AS MATERIALIZED (
-            SELECT DISTINCT person_id FROM pool ORDER BY random() LIMIT 1), picked AS (
-            SELECT person_id,group_id FROM chosen CROSS JOIN pool USING(person_id) ORDER BY random() LIMIT 1)
+            SELECT person_id FROM pool GROUP BY person_id ORDER BY random() LIMIT 1), picked AS (
+            SELECT person_id,group_id FROM chosen JOIN pool USING(person_id) ORDER BY random() LIMIT 1)
             SELECT person_id,group_id,representative FROM picked JOIN public_groups USING(group_id)''', args).fetchone()
     return db.execute(f'''SELECT ?,group_id,representative FROM (SELECT group_id FROM ({groups})
-        WHERE group_id IS NOT ? ORDER BY random() LIMIT 1) picked JOIN public_groups USING(group_id)''',
+        WHERE group_id IS DISTINCT FROM ? ORDER BY random() LIMIT 1) picked JOIN public_groups USING(group_id)''',
         [person, *args, last_group]).fetchone()
 
 
@@ -100,6 +100,6 @@ def candidates(filters, last_group, last_face):
         with connect() as db:
             previous = db.execute(f'''SELECT f.person_id,g.group_id,g.representative FROM ({groups}) hit
                 JOIN public_groups g USING(group_id) JOIN faces f ON f.image_id=g.representative
-                WHERE {ELIGIBLE_FACE} AND f.person_id IS NOT NULL{scope} GROUP BY f.person_id
-                ORDER BY min(f.id IS ?),random()''', [*args, *selected, last_face]).fetchall()
+                WHERE {ELIGIBLE_FACE} AND f.person_id IS NOT NULL{scope} GROUP BY f.person_id,g.group_id,g.representative
+                ORDER BY bool_or(f.id IS NOT DISTINCT FROM ?),random()''', [*args, *selected, last_face]).fetchall()
         yield from previous

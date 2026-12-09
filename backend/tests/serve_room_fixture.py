@@ -8,9 +8,11 @@ from tempfile import TemporaryDirectory
 import uvicorn
 from PIL import Image, ImageDraw
 
+from postgres_fixture import postgres_schema
+
 
 def serve(port=0):
-    with TemporaryDirectory(dir='/tmp/gallery-faces', prefix='room-') as directory:
+    with postgres_schema(), TemporaryDirectory(dir='/tmp/gallery-faces', prefix='room-') as directory:
         os.environ.update(DATA_DIR=directory, IMPORT_DIR=str(Path(directory) / 'imports'), ADMIN_PASSWORD='test-password',
                           REQUEST_RATE_PER_SECOND='50')
         from app import db, game_rooms
@@ -25,7 +27,7 @@ def serve(port=0):
             images = [identifier]
             if os.environ.get('FIXTURE_DATE_RANGE') == '1':
                 images.append(game_photo(conn, date='2026-01-10T12:00:00Z'))
-            conn.execute("UPDATE faces SET box='[10,10,40,30]'")
+            conn.execute("UPDATE faces SET box=ARRAY[10,10,40,30]")
         image = Image.new('RGB', (100, 100), '#dfdfdf')
         ImageDraw.Draw(image).rectangle((10, 10, 49, 39), fill='#3167aa')
         for identifier in images:

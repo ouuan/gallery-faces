@@ -2,6 +2,7 @@ import asyncio
 import stat
 from types import SimpleNamespace
 import pytest
+from app.database import jsonb
 from app.security import download_url, cookie_bytes, public_user, public_post, save_cookie
 from app.request_guard import RequestGuard, client_key
 from test_workflows import client
@@ -123,7 +124,7 @@ def test_download_attempt_cleanup(client, monkeypatch):
     monkeypatch.setattr(worker, '_import_task', attempt)
     for _ in range(2):
         with pytest.raises(ValueError):
-            worker.import_task({'id': 1, 'kind': 'download', 'payload': json.dumps({'url': 'https://x.com/a'})})
+            worker.import_task({'id': 1, 'kind': 'download', 'payload': {'url': 'https://x.com/a'}})
     assert paths[0] != paths[1] and all(not p.exists() for p in paths)
 
 
@@ -345,9 +346,9 @@ except ValueError:
     monkeypatch.setattr(worker.subprocess, 'Popen', download)
     with db.connect(True) as conn:
         task_id = conn.execute(
-            "INSERT INTO tasks(kind,payload) VALUES('download',?)",
-            (json.dumps({'url': 'https://x.com/alice'}),),
-        ).lastrowid
+            "INSERT INTO tasks(kind,payload) VALUES('download',?) RETURNING id",
+            (jsonb({'url': 'https://x.com/alice'}),),
+        ).fetchone()[0]
     worker.step()
     with db.connect() as conn:
         task = conn.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()

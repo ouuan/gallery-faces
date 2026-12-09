@@ -3,6 +3,7 @@ import json
 import pytest
 
 from app import db, importer, review_packages, worker
+from app.database import jsonb
 from app.download_round import DownloadRound
 from app.metadata import metadata, publisher_blocked
 from test_restart_recovery import RAW, source
@@ -55,7 +56,7 @@ def test_purge_preserves_shared_images_and_other_group_members(client, tmp_path)
         conn.execute('INSERT INTO sources(image_id,post_id,media_key) VALUES(?,1,?)', (shared, 'shared'))
         conn.execute("INSERT INTO people(id,name) VALUES(1,'共享图参考')")
         conn.execute('INSERT INTO reference_images(person_id,image_id,embedding,model_version) VALUES(1,?,?,?)', (shared, b'feature', worker.MODEL_VERSION))
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (exclusive,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (exclusive,))
         conn.execute("INSERT INTO duplicate_decisions VALUES(?,?, 'different',0.1)", (exclusive, shared))
     assets = [tmp_path / 'images' / filename, tmp_path / 'thumbs' / (digest + '.webp')]
     assert all(path.exists() for path in assets)
@@ -68,7 +69,6 @@ def test_purge_preserves_shared_images_and_other_group_members(client, tmp_path)
         assert [row[0] for row in conn.execute('SELECT author FROM posts')] == ['Other']
         assert conn.execute('SELECT representative FROM review_groups').fetchone()[0] == shared
         assert conn.execute('SELECT image_id FROM reference_images').fetchone()[0] == shared
-        assert not conn.execute('PRAGMA foreign_key_check').fetchall()
     assert path.exists() and not list((tmp_path / 'originals').glob(digest + '.*'))
     assert all(not path.exists() for path in assets)
     listing = client.get(ROOT, params={'platform': 'x', 'view': 'rules'}).json()
@@ -86,11 +86,11 @@ def test_purge_scrubs_shared_review_snapshot_and_invalidates_package(client, tmp
     with db.connect(True) as conn:
         snap = review_packages.snapshot(conn, kept)
         conn.execute("INSERT INTO review_batches(id,status,instructions,total,expires) VALUES('batch','ready','',1,9999999999)")
-        conn.execute("INSERT INTO review_snapshots VALUES('batch',?,?)", (kept, json.dumps(snap)))
+        conn.execute("INSERT INTO review_snapshots VALUES('batch',?,?)", (kept, jsonb(snap)))
     assert purge(client, preview(client)['scope_token'], []).status_code == 200
     assert client.get('/api/v1/admin/review-packages/exports/batch/download').status_code == 410
     with db.connect() as conn:
-        retained = json.loads(conn.execute('SELECT snapshot FROM review_snapshots').fetchone()[0])
+        retained = conn.execute('SELECT snapshot FROM review_snapshots').fetchone()[0]
         assert [post['author'] for post in retained['sources']] == ['other']
         assert retained['member_ids'] == [kept]
     assert importer.import_file(source(tmp_path), RAW) > removed
@@ -102,7 +102,7 @@ def test_reference_scope_and_task_conflict_roll_back_rule(client):
         conn.execute("INSERT INTO people(id,name) VALUES(1,'参考人物')")
     original = preview(client)
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (identifier,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (identifier,))
         conn.execute('INSERT INTO reference_images(person_id,image_id,face_id,embedding,model_version) VALUES(1,?,1,?,?)', (identifier, b'feature', worker.MODEL_VERSION))
     occupied = preview(client)
     assert occupied['references'] == [{'image_id': identifier, 'person': '参考人物', 'reference_id': 1}]
@@ -156,7 +156,7 @@ def test_batch_purge_checks_combined_scope_and_preserves_individual_rules(client
     with db.connect() as conn:
         assert [row['id'] for row in conn.execute('SELECT id FROM images')] == [shared]
         assert [row['author'] for row in conn.execute('SELECT author FROM posts')] == ['carol']
-        assert [tuple(row) for row in conn.execute('SELECT username,blocked FROM publisher_rules')] == [('alice', '["quoted"]')]
+        assert [tuple(row) for row in conn.execute('SELECT username,blocked FROM publisher_rules')] == [('alice', ['quoted'])]
 
 
 @pytest.mark.parametrize(('platform', 'blocked', 'hit', 'allowed'), [
@@ -186,7 +186,7 @@ def test_round_rechecks_staging_without_poisoning_an_allowed_path(client, ready_
     assert not active.skip(quoted)
     active.stage(source(tmp_path), quoted, tmp_path)
     with db.connect(True) as conn:
-        conn.execute("INSERT INTO publisher_rules VALUES('x','ALICE','Alice','[\"quoted\"]')")
+        conn.execute("INSERT INTO publisher_rules VALUES('x','alice','Alice','[\"quoted\"]')")
     active.resume()
     assert active.skip(quoted)
     direct = metadata(RAW, '')

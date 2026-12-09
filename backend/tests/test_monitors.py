@@ -83,7 +83,7 @@ def test_success_overlap_backfill_and_failure(client, ready_accounts, monkeypatc
     monkeypatch.setattr(monitors, 'now', lambda: '2026-01-03T00:00:00Z')
     monitors.schedule_due()
     tid = monitors.listing()[0]['active_task_id']
-    assert json.loads(get_task(tid)['payload'])['start'] == '2026-01-01T23:55:00Z'
+    assert get_task(tid)['payload']['start'] == '2026-01-01T23:55:00Z'
     run(monkeypatch, failure=True)
     assert monitors.listing()[0]['progress_at'] == row['progress_at']
     result = monitors.batch(monitors.Batch(ids=[item['id']], action='backfill', start='2025-01-01T00:00:00Z'))[0]
@@ -132,7 +132,7 @@ def test_partial_batch_retry_and_recovery(client, ready_accounts, monkeypatch):
     response = client.post(f"/api/v1/admin/tasks/{task['id']}/retry",json={})
     assert response.status_code == 200
     child = response.json()['task_id']
-    assert json.loads(get_task(child)['payload']) == json.loads(task['payload'])
+    assert get_task(child)['payload'] == task['payload']
     assert response.json()['task'] == {'id': task['id'], 'retry_info': {'count': 1, 'task_ids': [child]}}
     assert client.post(f"/api/v1/admin/tasks/{task['id']}/retry",json={}).status_code == 409
     original, = client.get('/api/v1/admin/tasks?kind=monitor&status=failed').json()['items']
@@ -160,7 +160,7 @@ def test_validation_candidates_interval_and_source_roundtrip(client):
     assert monitors.listing()[0]['interval_minutes'] == 5
     with db.connect(True) as conn:
         photo = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('人物甲')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('人物甲') RETURNING id").fetchone()[0]
         conn.execute("INSERT INTO accounts(person_id,platform,username) VALUES(?,'x','ALICE')",(person,))
         post = conn.execute('SELECT post_id FROM sources WHERE image_id=?',(photo,)).fetchone()[0]
     candidates = client.get('/api/v1/admin/publisher-candidates?q=alice').json()
@@ -197,7 +197,7 @@ def test_batch_pause_resume_respects_task_state(client, ready_accounts, monkeypa
     resumed = client.post(path, json=body).json()
     assert [row['status'] for row in resumed] == ['error', 'error', 'resumed']
     assert resumed[0]['error'] == '请等待活动任务结束后恢复'
-    payload = json.loads(get_task(resumed[2]['task_id'])['payload'])
+    payload = get_task(resumed[2]['task_id'])['payload']
     assert payload['start'] == {'catch_up': original_start, 'new': timestamp, 'start': body['start']}[mode]
     assert {row['id']: row['paused'] for row in monitors.listing()} == {
         running['id']: 1, queued['id']: 0, untouched['id']: 0,
@@ -249,22 +249,22 @@ def test_batch_scope_only_changes_selected_monitors(client, platform, scope):
     assert [(row['id'], row['status']) for row in response.json()] == [(ids[0], 'updated'), (ids[1], 'updated'), (999, 'error')]
     assert monitors.listing() == [row | {'scope': scope} if row['id'] in ids else row for row in before]
     for target in targets:
-        assert json.loads(get_task(target['task_id'])['payload'])['scope'] != scope
+        assert get_task(target['task_id'])['payload']['scope'] != scope
 
 
 @pytest.mark.parametrize('host', ['x.com', 'twitter.com', 'www.twitter.com'])
 def test_list_monitor_canonicalization_and_scheduling(client, ready_accounts, monkeypatch, host):
     item = create(client, username=f'https://{host}/i/lists/123456/?s=20')
     assert monitors.listing()[0]['username'] == 'i/lists/123456'
-    assert json.loads(get_task(item['task_id'])['payload'])['url'] == 'https://x.com/i/lists/123456/'
+    assert get_task(item['task_id'])['payload']['url'] == 'https://x.com/i/lists/123456/'
     assert client.post('/api/v1/admin/monitors', json={'platform': 'x', 'username': 'i/lists/123456'}).status_code == 409
     run(monkeypatch)
     result = monitors.batch(monitors.Batch(ids=[item['id']], action='backfill', start='2020-01-01T00:00:00Z'))[0]
-    assert json.loads(get_task(result['task_id'])['payload'])['url'] == 'https://x.com/i/lists/123456/'
+    assert get_task(result['task_id'])['payload']['url'] == 'https://x.com/i/lists/123456/'
     run(monkeypatch)
     monitors.edit(item['id'], monitors.Edit(paused=True))
     resumed = monitors.resume(item['id'], monitors.Resume())
-    assert json.loads(get_task(resumed['task_id'])['payload'])['url'] == 'https://x.com/i/lists/123456/'
+    assert get_task(resumed['task_id'])['payload']['url'] == 'https://x.com/i/lists/123456/'
 
 
 @pytest.mark.parametrize('platform,username', [('instagram', 'i/lists/123'), ('x', 'i/lists/abc'), ('x', 'https://x.com/i/lists/123/members'), ('x', 'https://evil.com/i/lists/123'), ('x', 'https://x.com/alice/status/123')])

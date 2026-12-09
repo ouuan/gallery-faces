@@ -1,39 +1,51 @@
-"""Run only with web and worker stopped; archive the entire persistent volume."""
+"""Back up or restore the Compose database and media together while writers are stopped."""
 
 import argparse
-import sqlite3
+import subprocess
 import tarfile
+import tempfile
 from pathlib import Path
 
-parser = argparse.ArgumentParser()
-parser.add_argument("action", choices=["backup", "restore"])
-parser.add_argument("archive", type=Path)
-parser.add_argument("--data", type=Path, required=True)
-args = parser.parse_args()
-if args.action == "backup":
-    with sqlite3.connect(args.data / "gallery.sqlite3") as db:
-        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise SystemExit("Database integrity check failed")
-        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    with tarfile.open(args.archive, "w:gz") as archive:
-        archive.add(args.data, arcname="data")
-else:
-    if args.data.exists() and any(args.data.iterdir()):
-        raise SystemExit("Restore destination must be empty")
-    args.data.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(args.archive, "r:gz") as archive:
-        for member in archive.getmembers():
-            path = Path(member.name)
-            if (
-                path.parts[0] != "data"
-                or ".." in path.parts
-                or member.issym()
-                or member.islnk()
-            ):
-                raise SystemExit("Unsafe archive")
-            member.name = str(Path(*path.parts[1:]))
-            if member.name != ".":
-                archive.extract(member, args.data, filter="data")
-    with sqlite3.connect(args.data / "gallery.sqlite3") as db:
-        if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-            raise SystemExit("Restored database failed integrity check")
+
+def compose(*args, **kwargs):
+    return subprocess.run(['docker', 'compose', *args], check=True, **kwargs)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['backup', 'restore'])
+    parser.add_argument('archive', type=Path)
+    args = parser.parse_args()
+    if compose('ps', '--status', 'running', '--services', 'web', 'worker', capture_output=True).stdout.strip():
+        raise SystemExit('Stop web and worker first')
+    postgres = ('exec', '-T', 'postgres')
+    media = ('run', '--rm', '--no-deps', '-T', 'web', 'python', '-m', 'app.backup_files')
+    with tempfile.TemporaryDirectory(prefix='gallery-backup-') as directory:
+        dump = Path(directory) / 'database.dump'
+        assets = Path(directory) / 'media.tar'
+        if args.action == 'backup':
+            with dump.open('wb') as output:
+                compose(*postgres, 'pg_dump', '-Fc', '-U', 'gallery', 'gallery', stdout=output)
+            with assets.open('wb') as output:
+                compose(*media, 'export', stdout=output)
+            with tarfile.open(args.archive, 'x') as archive:
+                for path in (dump, assets):
+                    archive.add(path, arcname=path.name)
+            return
+        with tarfile.open(args.archive, 'r:') as archive:
+            if sorted(archive.getnames()) != ['database.dump', 'media.tar'] or not all(item.isfile() for item in archive):
+                raise SystemExit('Expected a Gallery Faces PostgreSQL backup')
+            archive.extractall(directory, filter='data')
+        tables = compose(*postgres, 'psql', '-U', 'gallery', '-d', 'gallery', '-Atc',
+                         "SELECT count(*) FROM pg_tables WHERE schemaname=current_schema()", capture_output=True)
+        if tables.stdout.strip() != b'0':
+            raise SystemExit('Restore requires an empty database')
+        with assets.open('rb') as source:
+            compose(*media, 'restore', stdin=source)
+        with dump.open('rb') as source:
+            compose(*postgres, 'pg_restore', '--single-transaction', '--no-owner', '--no-privileges',
+                    '-U', 'gallery', '-d', 'gallery', stdin=source)
+
+
+if __name__ == '__main__':
+    main()

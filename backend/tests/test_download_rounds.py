@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from app import db, worker
+from app.database import jsonb
 from app.download_part import verified_part
 from app.download_round import DownloadRound, EMPTY_RESULT, STALL_LIMIT, YieldRound, cleanup_ready
 from app.metadata import metadata
@@ -95,7 +96,7 @@ die()
         assert active.cursor == ('next-page' if at == 'cursor' else None)
     with db.connect() as conn:
         row = conn.execute('SELECT done,result FROM tasks WHERE id=?', (identifier,)).fetchone()
-        assert row['done'] == json.loads(row['result'])['imported'] == 1
+        assert row['done'] == row['result']['imported'] == 1
         assert conn.execute("SELECT count(*) FROM tasks WHERE kind='detect'").fetchone()[0] == 1
         assert conn.execute('SELECT count(*) FROM sources').fetchone()[0] == 1
     assert not list((tmp_path / 'downloads').iterdir())
@@ -180,7 +181,7 @@ def test_stalled_transfer_bound_and_retry(client, ready_accounts, monkeypatch, m
     def transfer(task):
         with db.connect(True) as conn:
             offset = path.stat().st_size if mode == 'resumed' and path.exists() else 0
-            conn.execute('INSERT OR REPLACE INTO download_parts VALUES(?,?,?,?,?)',
+            conn.execute('INSERT INTO download_parts VALUES(?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET media=excluded.media,filename=excluded.filename,validator=excluded.validator,resume_offset=excluded.resume_offset',
                          (identifier, 'media', path.name, None if mode == 'no-etag' else 'etag', offset))
             path.write_bytes(b'x' * task['rounds'])
         raise YieldRound()
@@ -204,17 +205,17 @@ def test_stalled_transfer_bound_and_retry(client, ready_accounts, monkeypatch, m
 def test_legacy_counters_reset_only_on_first_claim(client, ready_accounts):
     identifier = enqueue(client)
     with db.connect(True) as conn:
-        conn.execute('UPDATE tasks SET done=7,total=9,result=? WHERE id=?', (json.dumps({'imported': 7}), identifier))
+        conn.execute('UPDATE tasks SET done=7,total=9,result=? WHERE id=?', (jsonb({'imported': 7}), identifier))
     worker.claim(('download',))
     with db.connect() as conn:
         row = conn.execute('SELECT * FROM tasks WHERE id=?', (identifier,)).fetchone()
-        assert (row['done'], row['total'], json.loads(row['result'])) == (0, 0, EMPTY_RESULT)
+        assert (row['done'], row['total'], row['result']) == (0, 0, EMPTY_RESULT)
 
 
 @pytest.mark.parametrize('status', ['done', 'cancelled', 'failed'])
 def test_terminal_monitor_releases_items(client, status):
     with db.connect(True) as conn:
-        task_id = conn.execute("INSERT INTO tasks(kind) VALUES('monitor')").lastrowid
+        task_id = conn.execute("INSERT INTO tasks(kind) VALUES('monitor') RETURNING id").fetchone()[0]
         conn.execute("INSERT INTO download_items VALUES(?,'x','123','1',NULL)", (task_id,))
         conn.execute('UPDATE tasks SET status=? WHERE id=?', (status, task_id))
         assert not conn.execute('SELECT 1 FROM download_items WHERE task_id=?', (task_id,)).fetchone()
@@ -320,5 +321,5 @@ raise SystemExit(main())
     with db.connect() as conn:
         task = conn.execute('SELECT * FROM tasks WHERE id=?', (identifier,)).fetchone()
         assert (task['status'], task['error']) == ('failed', '账号非公开或无法确认公开状态')
-        assert task['done'] == json.loads(task['result'])['imported'] == 1
+        assert task['done'] == task['result']['imported'] == 1
         assert [row[0] for row in conn.execute('SELECT post_key FROM posts')] == ['123']

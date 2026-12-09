@@ -47,7 +47,7 @@ def test_recycle_duplicate_pair_without_deciding(client, tmp_path, monkeypatch, 
     assert response.status_code == 200 and response.json()['ids'] == selected
     assert client.get(url).json() == []
     with db.connect() as conn:
-        assert [row[0] for row in conn.execute('SELECT id FROM images WHERE hidden=1 ORDER BY id')] == selected
+        assert [row[0] for row in conn.execute('SELECT id FROM images WHERE hidden=true ORDER BY id')] == selected
         assert conn.execute('SELECT hidden FROM images WHERE id=?', (third,)).fetchone()[0] == 0
         assert conn.execute('SELECT id,group_id FROM images ORDER BY id').fetchall() == original_groups
         assert conn.execute('SELECT decision FROM duplicate_decisions').fetchone()[0] == 'pending'
@@ -94,7 +94,7 @@ def test_group_running_member_blocks_entire_recycle(client):
         conn.execute("INSERT INTO tasks(kind,image_id,status) VALUES('detect',?,'running')", (second,))
     assert recycle(client, [first]).status_code == 409
     with db.connect() as conn:
-        assert conn.execute("SELECT count(*) FROM images WHERE hidden=1").fetchone()[0] == 0
+        assert conn.execute("SELECT count(*) FROM images WHERE hidden=true").fetchone()[0] == 0
 
 
 def test_reimport_never_resurrects_and_remembers_new_source(client, tmp_path, monkeypatch):
@@ -123,7 +123,7 @@ def test_skip_before_media_request_and_restore_only_target(client, monkeypatch, 
     with db.connect(True) as conn:
         existing = image(conn)
         trashed = image(conn)
-        conn.execute("UPDATE images SET hidden=1 WHERE id=?", (trashed,))
+        conn.execute("UPDATE images SET hidden=true WHERE id=?", (trashed,))
         conn.execute("UPDATE posts SET platform=?", ("x" if platform == "twitter" else platform,))
     calls = []
     monkeypatch.setattr(DownloadJob, "handle_url", lambda self, url, raw: calls.append(raw["num"]))
@@ -153,7 +153,7 @@ def test_restore_local_retains_identity_reviews_and_references(client, tmp_path,
     person = client.post("/api/v1/admin/people", json={"name": "Alice"}).json()["id"]
     with db.connect(True) as conn:
         conn.execute("UPDATE images SET group_id=(SELECT group_id FROM images WHERE id=?) WHERE id=?", (identifier, other))
-        conn.execute("INSERT INTO faces(image_id,box,person_id,locked,embedding,model_version) VALUES(?, '[0,0,10,10]', ?,1,?,?)", (identifier, person, bytes(2048), worker.MODEL_VERSION))
+        conn.execute("INSERT INTO faces(image_id,box,person_id,locked,embedding,model_version) VALUES(?, ARRAY[0,0,10,10], ?,true,?,?)", (identifier, person, bytes(2048), worker.MODEL_VERSION))
         face = conn.execute("SELECT id FROM faces WHERE image_id=?", (identifier,)).fetchone()[0]
         conn.execute("INSERT INTO reference_images(person_id,image_id,face_id,embedding,model_version) VALUES(?,?,?,?,?)", (person, identifier, face, bytes(2048), worker.MODEL_VERSION))
         conn.execute("INSERT INTO review_history(face_id,before_json,after_revision) VALUES(?,'{}',0)", (face,))
@@ -173,7 +173,6 @@ def test_restore_local_retains_identity_reviews_and_references(client, tmp_path,
         assert conn.execute("SELECT hidden FROM images WHERE id=?", (other,)).fetchone()[0] == 1
         assert conn.execute("SELECT person_id,locked FROM faces WHERE id=?", (face,)).fetchone()[:] == (person, 1)
         assert conn.execute("SELECT count(*) FROM review_history").fetchone()[0] == 1
-        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
     assert path.exists()
     assert client.get(f"/api/v1/admin/media/{identifier}").status_code == 200
 
@@ -229,13 +228,12 @@ def test_cancel_duplicate_restore_and_late_cleanup(client, tmp_path, monkeypatch
         assert conn.execute("SELECT count(*) FROM pending_file_deletions").fetchone()[0] == 0
 
 
-def test_migration_only_existing_hidden_members_and_idempotent(client, tmp_path, monkeypatch):
+def test_hidden_members_recover_and_cleanup_idempotently(client, tmp_path, monkeypatch):
     first, _, _ = photo(tmp_path, monkeypatch)
     second, _, _ = photo(tmp_path, monkeypatch, "2", "blue")
     with db.connect(True) as conn:
         conn.execute("UPDATE images SET group_id=(SELECT group_id FROM images WHERE id=?) WHERE id=?", (first, second))
-        conn.execute("UPDATE images SET hidden=1 WHERE id=?", (first,))
-        conn.execute("UPDATE schema_version SET version=8")
+        conn.execute("UPDATE images SET hidden=true WHERE id=?", (first,))
     db.init()
     db.cleanup_deleted_files()
     db.init()
@@ -262,7 +260,7 @@ def test_download_skip_updates_metadata_and_zero_files_is_success(client, ready_
     with db.connect() as conn:
         task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         assert task["status"] == "done"
-        assert json.loads(task["result"]) == {"imported": 0, "skipped_existing": 1, "skipped_trashed": 0}
+        assert task["result"] == {"imported": 0, "skipped_existing": 1, "skipped_trashed": 0}
         assert conn.execute("SELECT post_text FROM posts").fetchone()[0] == "updated caption"
 
 
@@ -320,13 +318,12 @@ def test_cleanup_serializes_with_restore_commit(client, tmp_path, monkeypatch):
     assert not (db.DATA / "images" / row["filename"]).exists()
 
 
-def test_upgrade_checks_untracked_restores_once(client, tmp_path, monkeypatch):
+def test_startup_checks_untracked_restores_once(client, tmp_path, monkeypatch):
     identifier, path, _ = photo(tmp_path, monkeypatch)
     other, _, _ = photo(tmp_path, monkeypatch, '2', 'blue')
     _, active, _ = photo(tmp_path, monkeypatch, '3', 'green')
     assert recycle(client, [identifier, other]).status_code == 200
     with db.connect(True) as conn:
-        conn.execute('UPDATE schema_version SET version=15')
         row = conn.execute("SELECT * FROM images WHERE id=?", (identifier,)).fetchone()
     # Simulate a process exit after writing files but before committing activation.
     with importer.prepare_media(path, row['sha256']) as prepared, db.connect(True):
@@ -359,7 +356,7 @@ def test_missing_group_member_prevents_automatic_merge(client, monkeypatch):
         second = image(conn)
         missing = image(conn, group=second)
         conn.execute("UPDATE images SET phash='0'")
-        conn.execute("UPDATE images SET hidden=1,filename='missing.jpg' WHERE id=?", (missing,))
+        conn.execute("UPDATE images SET hidden=true,filename='missing.jpg' WHERE id=?", (missing,))
     Image.new('RGB', (100, 100), 'red').save(db.DATA / 'images' / 'fixture.jpg')
     importer.deduplicate(first)
     with db.connect() as conn:

@@ -15,7 +15,7 @@ def representative_sql(group, *, public=False):
     """Arguments are internal SQL expressions, never request values."""
     eligible = " AND r.detection='done' AND " + complete_source_sql("r") if public else ""
     return (
-        f"(SELECT r.id FROM images r WHERE r.group_id={group} AND r.hidden=0{eligible} "
+        f"(SELECT r.id FROM images r WHERE r.group_id={group} AND r.hidden=false{eligible} "
         "ORDER BY r.file_size DESC,r.id ASC LIMIT 1)"
     )
 

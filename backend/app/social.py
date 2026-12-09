@@ -44,11 +44,11 @@ def find_post(db, key):
 def picture_rows(db, seeds, conditions=(), args=(), *, include_trashed=False):
     where = ' AND ' + ' AND '.join(conditions) if conditions else ''
     join = 'LEFT JOIN' if include_trashed else 'JOIN'
-    eligible = '(member.hidden=1 OR g.representative IS NOT NULL)' if include_trashed else 'member.hidden=0'
-    rows = db.execute(f'''WITH seeds AS (SELECT p.* FROM json_each(?) seed JOIN posts p ON p.id=seed.value),
+    eligible = '(member.hidden=true OR g.representative IS NOT NULL)' if include_trashed else 'member.hidden=false'
+    rows = db.execute(f'''WITH seeds AS (SELECT p.* FROM jsonb_array_elements_text(?::jsonb) seed JOIN posts p ON p.id=seed.value::bigint),
         aliases(root,id) AS (SELECT id,id FROM seeds WHERE embed_id IS NULL UNION ALL
             SELECT s.id,p.id FROM seeds s JOIN posts p ON p.platform=s.platform AND p.embed_id=s.embed_id),
-        pictures AS (SELECT a.root,CASE WHEN member.hidden=1 THEN member.id ELSE g.representative END AS selected_id,
+        pictures AS (SELECT a.root,CASE WHEN member.hidden=true THEN member.id ELSE g.representative END AS selected_id,
             min(s.id) position FROM aliases a
             JOIN posts p ON p.id=a.id JOIN sources s ON s.post_id=p.id JOIN images member ON member.id=s.image_id
             {join} public_groups g ON g.group_id=member.group_id WHERE {eligible} AND member.detection='done'
@@ -69,9 +69,9 @@ def hydrate(db, post_ids, media_urls, gallery_labels, people=(), match='any', so
         return []
     seeds = json.dumps(post_ids)
     posts = {}
-    for row in db.execute('SELECT p.* FROM json_each(?) seed JOIN posts p ON p.id=seed.value', (seeds,)):
+    for row in db.execute('SELECT p.* FROM jsonb_array_elements_text(?::jsonb) seed JOIN posts p ON p.id=seed.value::bigint', (seeds,)):
         posts[row['id']] = {name: row[name] for name in ('id', 'platform', 'url', 'author', 'author_name', 'published_at', 'post_text')}
-        posts[row['id']].update(key=post_key(row), coauthors=json.loads(row['coauthors'] or '[]'), images=[])
+        posts[row['id']].update(key=post_key(row), coauthors=row['coauthors'] or [], images=[])
     conditions, bindings = [], list(args)
     if source:
         conditions.append(source)
@@ -112,7 +112,7 @@ def render_feed(title, origin, params, posts):
         author = '@' + post['author'].lstrip('@')
         label = f"{post['author_name']} ({author})" if post['author_name'] else author
         text(item, 'title', label + ' 的帖子')
-        stamp = datetime.fromisoformat(post['published_at']).astimezone(timezone.utc)
+        stamp = post['published_at'].astimezone(timezone.utc)
         text(item, 'pubDate', format_datetime(stamp, usegmt=True))
         publisher = origin + '/?' + urlencode({'publishers': post['platform'] + ':' + post['author']})
         content = [f'<p><a href="{escape(publisher)}">{escape(label)}</a></p>']

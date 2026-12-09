@@ -1,10 +1,12 @@
 import json
 from typing import Annotated, Literal
+from datetime import datetime
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from . import db, download_accounts as accounts
+from .database import jsonb
 from .security import cookie_bytes
 
 
@@ -28,7 +30,7 @@ class Entry(BaseModel):
     id: int
     alias: str
     hint: str | None
-    tested_at: int | None
+    tested_at: datetime | None
     test_status: str | None
     test_result: dict[str, TestResult]
 
@@ -36,7 +38,7 @@ class Entry(BaseModel):
 class DownloadAccount(Entry):
     round_pause_minutes: PauseMinutes
     rate_limit_pause_minutes: PauseMinutes
-    paused_until: int
+    paused_until: datetime | None
     platform: Platform
     enabled: bool
     proxy_id: int | None
@@ -77,7 +79,7 @@ def save_account(conn, identifier, form):
         if not cookies:
             raise HTTPException(400, '请上传或粘贴 Cookie')
         return conn.execute('''INSERT INTO download_accounts(platform,alias,enabled,proxy_id,cookies,round_pause_minutes,rate_limit_pause_minutes)
-            VALUES(?,?,coalesce(?,1),?,?,coalesce(?,1),coalesce(?,15))''', form).lastrowid
+            VALUES(?,?,coalesce(?,true),?,?,coalesce(?,1),coalesce(?,15)) RETURNING id''', form).fetchone()[0]
     previous = accounts.lookup(conn, 'accounts', identifier)
     if previous['platform'] != platform:
         raise HTTPException(400, '账号平台不可更改')
@@ -122,7 +124,7 @@ def routes(admin):
             raise HTTPException(422, '请填写至少一项暂停时长')
         with db.connect(True) as conn:
             updated = conn.execute('''UPDATE download_accounts SET round_pause_minutes=coalesce(?,round_pause_minutes),
-                rate_limit_pause_minutes=coalesce(?,rate_limit_pause_minutes) WHERE id IN (SELECT value FROM json_each(?))''',
+                rate_limit_pause_minutes=coalesce(?,rate_limit_pause_minutes) WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb))''',
                 (body.round_pause_minutes, body.rate_limit_pause_minutes, json.dumps(sorted(body.ids))))
             if updated.rowcount != len(body.ids):
                 raise HTTPException(404, '所选账号已变更，请刷新列表')
@@ -138,8 +140,8 @@ def routes(admin):
         if len(url) > 2048:
             raise HTTPException(400, '代理地址过长')
         with db.connect(True) as conn:
-            return {'id': conn.execute('INSERT INTO download_proxies(alias,url,hint) VALUES(?,?,?)',
-                                       (alias_value(alias), url, accounts.proxy_hint(url))).lastrowid}
+            return {'id': conn.execute('INSERT INTO download_proxies(alias,url,hint) VALUES(?,?,?) RETURNING id',
+                                       (alias_value(alias), url, accounts.proxy_hint(url))).fetchone()[0]}
 
     @router.put('/proxies/{identifier}')
     def update_proxy(identifier: int, alias: str = Form(), url: str | None = Form(None)):
@@ -168,8 +170,8 @@ def routes(admin):
             record = accounts.lookup(conn, kind, identifier)
             if conn.execute("SELECT 1 FROM tasks WHERE id=? AND status IN ('queued','running')", (record['test_id'],)).fetchone():
                 return {'task_id': record['test_id']}
-            payload = json.dumps({'kind': kind, 'id': identifier})
-            task_id = conn.execute("INSERT INTO tasks(kind,payload,tier) VALUES('credential_test',?,'single')", (payload,)).lastrowid
+            payload = {'kind': kind, 'id': identifier}
+            task_id = conn.execute("INSERT INTO tasks(kind,payload,tier) VALUES('credential_test',?,'single') RETURNING id", (jsonb(payload),)).fetchone()[0]
             conn.execute(f'UPDATE {accounts.TABLES[kind]} SET test_id=? WHERE id=?', (task_id, identifier))
             return {'task_id': task_id}
 

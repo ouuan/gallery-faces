@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from . import db as storage
 from .metadata import publisher_blocked, save_source, source_image
 from .feed_scope import feeds
+from .database import json as pg_json, jsonb
 
 
 ROUND_SECONDS = 300
@@ -70,19 +71,24 @@ class DownloadRound:
         self.processed = 0
         with storage.connect() as db:
             row = self.owner(db)
-            self.payload = json.loads(row['payload'])
+            self.payload = row['payload']
             saved = db.execute('SELECT cursor FROM download_cursors WHERE task_id=?', (task_id,)).fetchone()
         self.cursor = saved[0] if saved else None
         self.feeds = feeds(self.payload)
         self.feed_index = 0
         if self.cursor and len(self.feeds) > 1:
-            self.feed_index, self.cursor = json.loads(self.cursor)
+            try:
+                self.feed_index, self.cursor = json.loads(self.cursor)
+            except json.JSONDecodeError:
+                self.feed_index = 0
+            if self.feed_index > 0 and urlsplit(self.payload['url']).hostname in ('x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'):
+                self.cursor = None
         self.started_from_cursor = False
         self.advanced = False
         self.saw_item = False
 
     def owner(self, db):
-        row = db.execute("SELECT payload,tier FROM tasks WHERE id=? AND rounds=? AND status='running' AND cancel_requested=0",
+        row = db.execute("SELECT payload,tier FROM tasks WHERE id=? AND rounds=? AND status='running' AND cancel_requested=false",
                          (self.task_id, self.number)).fetchone()
         if not row:
             raise ValueError('下载轮次已结束')
@@ -96,7 +102,7 @@ class DownloadRound:
             cursor = json.dumps([self.feed_index, cursor])
         self.owner(db)
         if cursor:
-            db.execute('INSERT OR REPLACE INTO download_cursors VALUES(?,?)', (self.task_id, cursor))
+            db.execute('INSERT INTO download_cursors VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET cursor=excluded.cursor', (self.task_id, cursor))
         else:
             db.execute('DELETE FROM download_cursors WHERE task_id=?', (self.task_id,))
         self.advanced = True
@@ -115,11 +121,10 @@ class DownloadRound:
 
     def record(self, db, meta, image_id, outcome):
         db.execute('INSERT INTO download_items VALUES(?,?,?,?,?)', (*self.identity(meta), image_id))
-        field = '$.' + outcome
         self.processed += 1
         speed = self.processed / max(0.01, time.monotonic() - self.started)
-        db.execute('UPDATE tasks SET done=done+1,speed=?,result=json_set(result,?,coalesce(json_extract(result,?),0)+1) WHERE id=?',
-                   (speed, field, field, self.task_id))
+        db.execute('UPDATE tasks SET done=done+1,speed=?,result=jsonb_set(result,ARRAY[?],to_jsonb(coalesce((result->>?)::bigint,0)+1)) WHERE id=?',
+                   (speed, outcome, outcome, self.task_id))
 
     def skip(self, meta):
         self.saw_item = True
@@ -130,9 +135,10 @@ class DownloadRound:
             self.owner(db)
             if publisher_blocked(db, meta):
                 return True
-            if db.execute('''SELECT 1 FROM download_items WHERE (task_id,platform,post_key,media)=(?1,?2,?3,?4)
-                UNION ALL SELECT 1 FROM download_item_errors WHERE (task_id,platform,post_key,media)=(?1,?2,?3,?4) LIMIT 1''',
-                          self.identity(meta)).fetchone():
+            identity = self.identity(meta)
+            if db.execute('''SELECT 1 FROM download_items WHERE (task_id,platform,post_key,media)=(?,?,?,?)
+                UNION ALL SELECT 1 FROM download_item_errors WHERE (task_id,platform,post_key,media)=(?,?,?,?) LIMIT 1''',
+                          identity + identity).fetchone():
                 return True
             known = source_image(db, meta)
             if known:
@@ -158,7 +164,7 @@ class DownloadRound:
                 os.fsync(descriptor)
             finally:
                 os.close(descriptor)
-            db.execute('INSERT INTO download_ready VALUES(?,?,?)', (self.task_id, filename, json.dumps(meta)))
+            db.execute('INSERT INTO download_ready VALUES(?,?,?)', (self.task_id, filename, pg_json(meta)))
             db.execute('DELETE FROM download_parts WHERE task_id=?', (self.task_id,))
 
     def import_ready(self):
@@ -171,7 +177,7 @@ class DownloadRound:
             if not row:
                 return
             path = storage.DATA / 'downloads' / row['filename']
-            meta = json.loads(row['meta'])
+            meta = row['meta']
         errors = (ValueError, OSError, SyntaxError, EOFError, Image.DecompressionBombError)
         with ExitStack() as stack:
             preparation_error = None

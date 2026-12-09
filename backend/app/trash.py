@@ -4,6 +4,7 @@ import json
 
 from fastapi import HTTPException
 from . import db as storage
+from .database import jsonb
 from . import thumbnails
 
 
@@ -83,9 +84,9 @@ def recycle_rows(db, rows):
     changed = [r for r in rows if not r["hidden"]]
     references_changed = has_references(db, [row["id"] for row in changed])
     for row in rows:
-        db.execute("UPDATE tasks SET status='cancelled',stage='已取消',cancel_requested=1,finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE image_id=? AND status='queued'", (row["id"],))
+        db.execute("UPDATE tasks SET status='cancelled',stage='已取消',cancel_requested=true,finished_at=statement_timestamp() WHERE image_id=? AND status='queued'", (row["id"],))
     for row in changed:
-        db.execute("UPDATE images SET hidden=1,trashed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (row["id"],))
+        db.execute("UPDATE images SET hidden=true,trashed_at=statement_timestamp() WHERE id=?", (row["id"],))
         storage.queue_image_cleanup(db, row)
     if references_changed:
         storage.schedule_rematch(db)
@@ -109,9 +110,9 @@ def enqueue_restore(ids, directory=None):
                 continue
             active = db.execute("SELECT id FROM tasks WHERE image_id=? AND kind='restore' AND status IN ('queued','running')", (row["id"],)).fetchone()
             task_id = active[0] if active else db.execute(
-                "INSERT INTO tasks(kind,image_id,payload,tier) VALUES('restore',?,?,?)",
-                (row["id"], json.dumps({"directory": directory}), 'single' if len(rows) == 1 else 'bulk'),
-            ).lastrowid
+                "INSERT INTO tasks(kind,image_id,payload,tier) VALUES('restore',?,?,?) RETURNING id",
+                (row["id"], jsonb({"directory": directory}), 'single' if len(rows) == 1 else 'bulk'),
+            ).fetchone()[0]
             tasks.append({"image_id": row["id"], "task_id": task_id})
         return {"ok": True, "tasks": tasks}
 
@@ -126,6 +127,7 @@ def restore_file(task, path):
     if not path.is_file() or storage.file_hash(path) != row['sha256']:
         return False
     with prepare_media(path, row['sha256'], refresh=True, calculate_phash=False) as media, storage.connect(True) as db:
+        db.execute('LOCK TABLE pending_file_deletions IN SHARE ROW EXCLUSIVE MODE')
         current = db.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone()
         if not current or current["cancel_requested"] or current["status"] != "running":
             raise DetectionCancelled()
@@ -138,7 +140,7 @@ def restore_file(task, path):
         media.publish()
         filename, original, mode = media.filename, media.original, media.mode
         db.execute(
-            "UPDATE images SET hidden=0,trashed_at=NULL,display_mode=?,image_evicted=0,original_evicted=0,cache_retry_at=0,original_failures=0,original_lost=0,image_used=unixepoch(),original_used=unixepoch(),filename=?,width=?,height=?,original_filename=?,image_sha256=?,file_size=? WHERE id=?",
+            "UPDATE images SET hidden=false,trashed_at=NULL,display_mode=?,image_evicted=false,original_evicted=false,cache_retry_at=NULL,original_failures=0,original_lost=false,image_used=extract(epoch FROM statement_timestamp()),original_used=extract(epoch FROM statement_timestamp()),filename=?,width=?,height=?,original_filename=?,image_sha256=?,file_size=? WHERE id=?",
             (mode, filename, media.width, media.height, original.name, media.display_hash, media.size, row["id"]),
         )
         db.execute('DELETE FROM pending_file_deletions WHERE path=?', (str(original.relative_to(storage.DATA)),))
@@ -152,5 +154,5 @@ def restore_file(task, path):
             storage.schedule_rematch(db)
         # Commit completion with activation: a late cancellation cannot report a
         # successful restore as cancelled, or let a retry reapply old intent.
-        db.execute("UPDATE tasks SET status='done',stage='已恢复',done=1,total=1,finished_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?", (task["id"],))
+        db.execute("UPDATE tasks SET status='done',stage='已恢复',done=1,total=1,finished_at=statement_timestamp() WHERE id=?", (task["id"],))
     return True

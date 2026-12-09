@@ -7,6 +7,7 @@ import pytest
 import requests
 
 from app import credential_tests, db, download_accounts, worker
+from app.database import jsonb
 from test_workflows import client
 
 
@@ -79,7 +80,7 @@ def test_use_per_task_round_robin_and_retry(client):
     create(client, 'x', 'B', 'auth_token=second')
     create(client, 'instagram', 'IG', 'sessionid=instagram')
     with db.connect(True) as conn:
-        ids = [conn.execute("INSERT INTO tasks(kind) VALUES('download')").lastrowid for _ in range(10)]
+        ids = [conn.execute("INSERT INTO tasks(kind) VALUES('download') RETURNING id").fetchone()[0] for _ in range(10)]
     def select(identifier):
         return download_accounts.select_credentials('x', identifier).cookies
     with ThreadPoolExecutor(max_workers=4) as executor:
@@ -101,7 +102,7 @@ def test_first_available_account_serves_queue_head(client, monkeypatch):
     first = create(client, 'x', 'A', 'auth_token=first')
     second = create(client, 'x', 'B', 'auth_token=second')
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=unixepoch()+3600')
+        conn.execute('UPDATE download_accounts SET paused_until=trunc(extract(epoch FROM statement_timestamp()))::bigint+3600')
     urls = ['https://x.com/' + name for name in ('alice', 'bob', 'carol', 'dave')]
     ids = [row['task_id'] for row in client.post(ADMIN + '/import', json={'urls': urls}).json()]
     ordered = list(reversed(client.get(ADMIN + '/tasks').json()['items']))
@@ -116,7 +117,7 @@ def test_first_available_account_serves_queue_head(client, monkeypatch):
         assert task['id'] == expected and task['rounds'] == 1 and task['_credentials'].account_id == second
         worker.execute(task)
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET enabled=0 WHERE id=?', (second,))
+        conn.execute('UPDATE download_accounts SET enabled=false WHERE id=?', (second,))
     worker.recover_tasks()
     assert worker.claim() is None
     with db.connect(True) as conn:
@@ -132,9 +133,9 @@ def test_first_available_account_serves_queue_head(client, monkeypatch):
 def test_unbound_monitor_waits_before_its_first_round(client):
     account = create(client, 'x', 'A', 'auth_token=first')
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=unixepoch()+3600')
-        task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?)',
-                               ('monitor', json.dumps({'url': 'https://x.com/alice'}))).lastrowid
+        conn.execute('UPDATE download_accounts SET paused_until=trunc(extract(epoch FROM statement_timestamp()))::bigint+3600')
+        task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?) RETURNING id',
+                               ('monitor', jsonb({'url': 'https://x.com/alice'}))).fetchone()[0]
     assert worker.claim() is None
     row, = client.get(ADMIN + '/tasks').json()['items']
     assert row['download_accounts'] == [] and row['stage'] == '等待可用下载账号'
@@ -154,8 +155,8 @@ def test_download_failure_checks_only_the_bound_account(client, monkeypatch, rea
     first = create(client, 'x', 'A', 'auth_token=shared', proxy_id=proxy)
     other = create(client, 'x', 'B', 'auth_token=shared', proxy_id=proxy)
     with db.connect(True) as conn:
-        task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?)',
-                               ('download', json.dumps({'url': 'https://x.com/alice'}))).lastrowid
+        task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?) RETURNING id',
+                               ('download', jsonb({'url': 'https://x.com/alice'}))).fetchone()[0]
     process = MagicMock(returncode=16)
     process.poll.return_value = 16
     monkeypatch.setattr(worker.subprocess, 'Popen', lambda *args, **kwargs: process)
@@ -214,8 +215,8 @@ def test_round_pauses_and_resumes_account(client, monkeypatch, result, minutes):
     if result == 'yield':
         assert client.put(ADMIN + f'/accounts/{account}', data=dict(platform='x', alias='A', round_pause_minutes=2)).status_code == 200
     with db.connect(True) as conn:
-        task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?)',
-                               ('download', json.dumps({'url': 'https://x.com/alice'}))).lastrowid
+        task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?) RETURNING id',
+                               ('download', jsonb({'url': 'https://x.com/alice'}))).fetchone()[0]
 
     def download(*args, env, **kwargs):
         if result == 'limited':
@@ -229,7 +230,7 @@ def test_round_pauses_and_resumes_account(client, monkeypatch, result, minutes):
     worker.execute(worker.claim(('download',)))
     with db.connect() as conn:
         status, after, stalled = conn.execute('SELECT status,download_after,stalled_rounds FROM tasks WHERE id=?', (task_id,)).fetchone()
-        until, now, enabled = conn.execute('SELECT paused_until,unixepoch(),enabled FROM download_accounts WHERE id=?', (account,)).fetchone()
+        until, now, enabled = conn.execute('SELECT paused_until,trunc(extract(epoch FROM statement_timestamp()))::bigint,enabled FROM download_accounts WHERE id=?', (account,)).fetchone()
     assert enabled and minutes * 60 - 2 <= until - now <= minutes * 60
     assert status == ('done' if result == 'done' else 'queued')
     assert after == (0 if result == 'done' else until)
@@ -243,7 +244,7 @@ def test_round_pauses_and_resumes_account(client, monkeypatch, result, minutes):
     with pytest.raises(download_accounts.AccountPaused):
         download_accounts.select_credentials('x', task_id)
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=unixepoch() WHERE id=?', (account,))
+        conn.execute('UPDATE download_accounts SET paused_until=trunc(extract(epoch FROM statement_timestamp()))::bigint WHERE id=?', (account,))
     assert download_accounts.select_credentials('x', task_id).account_id == account
     if result != 'done':
         assert worker.claim(('download',))['id'] == task_id
@@ -279,7 +280,7 @@ def test_bulk_pause_settings_preserve_individual_values(client):
 
 def test_task_details_show_selected_accounts(client):
     with db.connect(True) as conn:
-        task_id = conn.execute("INSERT INTO tasks(kind) VALUES('download')").lastrowid
+        task_id = conn.execute("INSERT INTO tasks(kind) VALUES('download') RETURNING id").fetchone()[0]
 
     def accounts():
         items = client.get(ADMIN + '/tasks', params={'kind': 'download'}).json()['items']

@@ -14,11 +14,12 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from app import db, duplicate_index, importer, vision
+from postgres_fixture import postgres_schema
 
 
 def add_image(connection, path, group, size, digest):
     return connection.execute('''INSERT INTO images(sha256,filename,width,height,group_id,phash)
-        VALUES(?,?,?,?,?,?)''', (str(path), str(path), *size, group, digest)).lastrowid
+        VALUES(?,?,?,?,?,?) RETURNING id''', (str(path), str(path), *size, group, digest)).fetchone()[0]
 
 
 def seed_noise(count, words_per_image):
@@ -26,7 +27,7 @@ def seed_noise(count, words_per_image):
     word_rng = np.random.default_rng(924)
     for start in range(0, count, 250):
         with db.connect(True) as connection:
-            group = connection.execute('INSERT INTO duplicate_groups DEFAULT VALUES').lastrowid
+            group = connection.execute('INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id').fetchone()[0]
             for number in range(start, min(start + 250, count)):
                 identifier = add_image(connection, f'noise-{number}', group, (512, 512), f'{rng.getrandbits(64):016x}')
                 if words_per_image == 24:
@@ -71,7 +72,7 @@ def benchmark(directory, paths, labels, probes, noise, words_per_image):
         for path in paths:
             with Image.open(path) as image:
                 image = ImageOps.exif_transpose(image)
-                group = connection.execute('INSERT INTO duplicate_groups DEFAULT VALUES').lastrowid
+                group = connection.execute('INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id').fetchone()[0]
                 identifier = add_image(connection, path, group, image.size, vision.image_phash(image))
                 by_id[identifier], ids[path] = path, identifier
     with db.connect() as connection:
@@ -138,6 +139,7 @@ def main():
     if not paths or args.probes < 1 or args.noise < 0 or not 1 <= args.noise_words <= 1152 or (args.generate and args.labels):
         parser.error('Supply photos, positive probes, and at most one label source')
     with ExitStack() as stack:
+        stack.enter_context(postgres_schema())
         root = Path('/tmp/gallery-faces')
         root.mkdir(exist_ok=True)
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=root)))

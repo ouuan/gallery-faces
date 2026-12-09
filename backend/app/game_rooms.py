@@ -1,7 +1,6 @@
 import asyncio
 import random
 import secrets
-import sqlite3
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -11,9 +10,11 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator
+from sqlalchemy.exc import DBAPIError
 from starlette.concurrency import run_in_threadpool
 
 from . import db
+from .database import jsonb, lock_unavailable
 
 
 Nickname = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=24)]
@@ -1023,11 +1024,11 @@ def persist(room, *, heartbeat=False):
     pinned = {seat.result_match_id for seat in room.reviewers.values()}
     for expired in room.result_rooms.keys() - pinned:
         del room.result_rooms[expired]
-    state = MatchState.model_validate(room, from_attributes=True).model_dump_json()
+    state = MatchState.model_validate(room, from_attributes=True).model_dump(mode='json')
     with db.connect(wait=not heartbeat) as conn:
-        conn.execute('INSERT INTO game_matches VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
+        conn.execute('INSERT INTO game_matches(id,code,game,solo,phase,touched,state) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
                      'phase=excluded.phase,touched=excluded.touched,state=excluded.state',
-                     (room.match_id, room.code, room.game, room.solo, room.phase, room.touched, state))
+                     (room.match_id, room.code, room.game, room.solo, room.phase, room.touched, jsonb(state)))
     mark_checkpoint(room)
 
 
@@ -1043,8 +1044,8 @@ def checkpoint_poll(room, player):
     elif player.seen - room.saved_seen.get(player.id, 0) >= PRESENCE_CHECKPOINT_SECONDS and clock() >= room.retry_checkpoint_at:
         try:
             persist(room, heartbeat=True)
-        except sqlite3.OperationalError as error:
-            if getattr(error, 'sqlite_errorcode', 0) & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        except DBAPIError as error:
+            if not lock_unavailable(error):
                 raise
             room.retry_checkpoint_at = clock() + 2
 
@@ -1055,11 +1056,11 @@ def restore(code, room_type, draw, validate, match_id=None):
             row = conn.execute("SELECT * FROM game_matches WHERE code=? AND game=? AND id=? AND phase='finished'",
                                (code, room_type.game, match_id)).fetchone()
         else:
-            row = conn.execute('SELECT * FROM game_matches WHERE code=? AND game=? AND touched>? ORDER BY rowid DESC LIMIT 1',
+            row = conn.execute('SELECT * FROM game_matches WHERE code=? AND game=? AND touched>? ORDER BY insertion_order DESC LIMIT 1',
                                (code, room_type.game, clock() - RETENTION)).fetchone()
     if not row:
         return None
-    state = MatchState.model_validate_json(row['state'])
+    state = MatchState.model_validate(row['state'])
     setup = CreateRoom(nickname='恢复', settings=state.settings, filters=state.filters, solo=bool(row['solo']))
     room = room_type(code, setup, draw, validate)
     for key, value in state:
@@ -1074,10 +1075,10 @@ def restore(code, room_type, draw, validate, match_id=None):
 
 
 RETAINED_MATCH = '''(touched > :cutoff OR id IN (
-    SELECT json_extract(seat.value, '$.result_match_id') FROM json_each((
-        SELECT current.state FROM game_matches current WHERE current.code = game_matches.code AND current.touched > :cutoff
-        ORDER BY current.rowid DESC LIMIT 1
-    ), '$.reviewers') seat
+    SELECT seat.value->>'result_match_id' FROM jsonb_each((
+        SELECT current.state->'reviewers' FROM game_matches current WHERE current.code = game_matches.code AND current.touched > :cutoff
+        ORDER BY current.insertion_order DESC LIMIT 1
+    )) seat
 ))'''
 
 

@@ -8,7 +8,7 @@
 
 ## Docker Compose
 
-既有中文服务和 worker 保持原配置。额外启动日语服务：
+在生产部署目录（已将 `compose.prod.yml` 复制为 `compose.yml`）中，既有中文服务和 worker 保持原配置。额外启动日语服务：
 
 ```sh
 docker compose --profile ja build web-ja

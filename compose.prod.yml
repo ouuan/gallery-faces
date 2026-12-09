@@ -4,6 +4,8 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     environment:
+      PGHOST: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
       TZ: ${TZ:-UTC}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
@@ -18,11 +20,16 @@ services:
       - gallery-data:/data
       - ${IMPORT_PATH:-./imports}:/imports:ro
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 60s
+      start_interval: 3s
   web-ja:
     image: ghcr.io/ouuan/gallery-faces-ja
     profiles: [ja]
@@ -35,6 +42,8 @@ services:
     image: ghcr.io/ouuan/gallery-faces
     command: ["python", "-m", "app.worker"]
     environment:
+      PGHOST: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-auto}
       WORKER_IDLE_TIMEOUT_SECONDS: ${WORKER_IDLE_TIMEOUT_SECONDS:-300}
       MEDIA_CACHE_LOW_FREE_GIB: ${MEDIA_CACHE_LOW_FREE_GIB:-}
@@ -48,5 +57,20 @@ services:
     depends_on:
       web:
         condition: service_healthy
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: gallery
+      POSTGRES_USER: gallery
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "gallery", "-d", "gallery", "-h", "127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
 volumes:
   gallery-data:
+  postgres-data:

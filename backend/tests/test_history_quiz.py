@@ -18,7 +18,7 @@ def test_cropped_question_uses_matching_visible_faces_and_dates(client):
         target = seed(conn)
         add_face(conn, target, 2)
         ignored = add_face(conn, target, 2)
-        conn.execute("UPDATE faces SET ignored=1,box='[8,8,8,8]' WHERE id=?", (ignored,))
+        conn.execute("UPDATE faces SET ignored=true,box=ARRAY[8,8,8,8] WHERE id=?", (ignored,))
         photo(conn, faces=False, date='2020-01-01T12:00:00Z')
     for people in ('', '2'):
         question = main.draw_history_room_question(game_rooms.GameFilters(people=people, include_no_faces=True),

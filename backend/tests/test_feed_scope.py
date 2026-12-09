@@ -77,13 +77,11 @@ def test_effective_scope_dedup_and_checkpoint(client, ready_accounts):
     ({'quoted': True}, '[1,"quotes-page"]', [1, None]),
     ({'retweets': True}, '[1,"reposts-page"]', [1, None]),
 ])
-def test_upgrade_x_account_cursor(client, ready_accounts, options, saved, expected):
+def test_x_account_cursor_round_trip(client, ready_accounts, options, saved, expected):
     identifier = client.post('/api/v1/admin/import', json={'urls': ['https://x.com/alice'], 'scope': options}).json()[0]['task_id']
     task = worker.claim(('download',))
     with db.connect(True) as conn:
-        conn.execute('UPDATE schema_version SET version=14')
         conn.execute('INSERT INTO download_cursors VALUES(?,?)', (identifier, saved))
-    db.init()
     active = DownloadRound(identifier, task['rounds'])
     assert [active.feed_index, active.cursor] == expected
 
@@ -115,7 +113,7 @@ raise SystemExit(main())
         worker.execute(worker.claim(('download',)))
         row = get_task(identifier)
         assert (row['done'], row['status']) == (done, status), row['error']
-        assert json.loads(row['result'])['skipped_existing'] == done
+        assert row['result']['skipped_existing'] == done
 
 
 def test_instagram_worker_runs_each_selected_feed_once(client, ready_accounts, monkeypatch, tmp_path):
@@ -161,13 +159,13 @@ def test_monitor_scope_validation_snapshot_and_retry(client, ready_accounts, mon
     updated = {'stories': False, 'tagged': True}
     assert client.patch(current, json={'scope': updated}).status_code == 200
     assert client.get(endpoint).json()[0]['scope'] == updated
-    assert json.loads(get_task(item['task_id'])['payload'])['scope'] == defaults
+    assert get_task(item['task_id'])['payload']['scope'] == defaults
     run(monkeypatch, failure=True)
     retry = client.post(f"/api/v1/admin/tasks/{item['task_id']}/retry").json()['task_id']
-    assert json.loads(get_task(retry)['payload'])['scope'] == defaults
+    assert get_task(retry)['payload']['scope'] == defaults
     run(monkeypatch)
     task = client.post(endpoint + '/batch', json={'ids': [item['id']], 'action': 'backfill', 'start': '2025-01-01T00:00:00Z'}).json()[0]
-    assert json.loads(get_task(task['task_id'])['payload'])['scope'] == updated
+    assert get_task(task['task_id'])['payload']['scope'] == updated
 
 
 @pytest.fixture

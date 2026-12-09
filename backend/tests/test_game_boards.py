@@ -1,9 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 
 import pytest
 
 from app import db, game_boards, game_rooms, main
+from app.database import jsonb
 from test_face_game import seed
 from test_workflows import client
 
@@ -50,7 +51,7 @@ def test_only_effective_draw_filters_distinguish_boards(game):
 def test_face_board_ranks_by_correct_then_grid_cells_only():
     def record(correct, cells, rounds):
         return game_boards.Record(nickname='甲', correct=correct, cells=cells, rounds=rounds,
-                                  deviation=0, recorded_at=datetime.fromisoformat('2026-11-29'))
+                                  deviation=0, recorded_at=datetime.fromisoformat('2026-11-29').replace(tzinfo=timezone.utc))
     for grid in (False, True):
         board = game_boards.Board(id='test', game='face-game', settings=game_rooms.RoomSettings(grid=grid), filters=game_rooms.GameFilters())
         def rank(correct, cells, rounds):
@@ -99,7 +100,7 @@ def test_upload_atomic_best_and_time_survive_cleanup(client, monkeypatch):
     with db.connect() as conn:
         assert conn.execute('SELECT count(*) FROM game_matches').fetchone()[0] == 0
         record = conn.execute('SELECT * FROM game_records').fetchone()
-        assert record['correct'] == 1 and datetime.fromisoformat(record['recorded_at']) == datetime.fromisoformat(winners[0]['recorded_at'])
+        assert record['correct'] == 1 and record['recorded_at'] == datetime.fromisoformat(winners[0]['recorded_at'])
 
 
 def test_board_scopes_population_and_unrounded_history_ties(client):
@@ -109,9 +110,9 @@ def test_board_scopes_population_and_unrounded_history_ties(client):
     other = game_boards.board_for('history-quiz', game_boards.BoardRules(filters={'people': '1'}), main.parse_people_publishers, main.date_bounds)
     with db.connect(True) as conn:
         for board in [other, first]:
-            conn.execute('INSERT INTO game_boards VALUES(?,?,?,?)', (board.id, board.game, board.settings.model_dump_json(), board.filters.model_dump_json()))
+            conn.execute('INSERT INTO game_boards VALUES(?,?,?,?)', (board.id, board.game, jsonb(board.settings.model_dump()), jsonb(board.filters.model_dump())))
         for board, name, deviation, rounds, second in [(first, '甲', 20, 60, 10), (first, '乙', 1, 3, 21), (first, '丙', 34, 100, 1), (other, '甲', 1, 5, 10)]:
-            conn.execute('INSERT INTO game_records VALUES(?,?,0,0,?,?,?)', (board.id, name, deviation, rounds, f'2026-11-28T00:00:{second:02d}Z'))
+            conn.execute('INSERT INTO game_records VALUES(?,?,0,0,?,?,?)', (board.id, name, deviation, rounds, datetime(2026, 11, 28, 0, 0, second, tzinfo=timezone.utc)))
     records = client.post(base + 'current', json={}).json()['records']
     assert {item['nickname']: item['rank'] for item in records} == {'甲': 1, '乙': 1, '丙': 3}
     assert [board['members'] for board in client.post(base + 'list?scope=all', json={}).json()] == [3, 1]
@@ -139,41 +140,9 @@ def test_board_lists_sort_equal_populations_by_latest_record(client):
     rules = game_boards.BoardRules()
     with db.connect(True) as conn:
         for board, seconds in [('a', [10, 20]), ('b', [1, 30]), ('c', [40])]:
-            conn.execute('INSERT INTO game_boards VALUES(?,?,?,?)', (board, 'face-game', rules.settings.model_dump_json(), rules.filters.model_dump_json()))
+            conn.execute('INSERT INTO game_boards VALUES(?,?,?,?)', (board, 'face-game', jsonb(rules.settings.model_dump()), jsonb(rules.filters.model_dump())))
             for second in seconds:
                 conn.execute('INSERT INTO game_records VALUES(?,?,1,1,0,1,?)', (board, str(second), f'2026-11-28T00:00:{second:02d}Z'))
     for scope in ['filters', 'all']:
         boards = client.post(f'/api/v1/face-game/boards/list?scope={scope}', json={}).json()
         assert [board['id'] for board in boards] == ['b', 'a', 'c']
-
-
-@pytest.mark.parametrize('game', ['face-game', 'history-quiz'])
-def test_migrate_equivalent_boards_preserves_best_complete_record(client, game):
-    rules = game_boards.BoardRules(filters={'people': '1'})
-    board = game_boards.board_for(game, rules, main.parse_people_publishers, main.date_bounds)
-    legacy_filters = rules.filters.model_copy(update={'match': 'all', 'include_no_faces': True})
-    early = '2026-11-28T00:00:01Z'
-    late = '2026-11-28T00:00:02Z'
-    with db.connect(True) as conn:
-        game_boards.store_board(conn, board)
-        conn.execute('INSERT INTO game_boards VALUES(?,?,?,?)', ('legacy', game, board.settings.model_dump_json(), legacy_filters.model_dump_json()))
-        conn.executemany('INSERT INTO game_records VALUES(?,?,?,?,?,?,?)', [
-            (board.id, '甲', 2, 8, 8, 2, early), ('legacy', '甲', 2, 6, 6, 2, late),
-            (board.id, '乙', 2, 6, 9, 3, late), ('legacy', '乙', 2, 6, 12, 4, early),
-            (board.id, '丙', 1, 5, 5, 1, early), ('legacy', '丁', 1, 5, 5, 1, late)])
-        conn.execute('INSERT INTO game_matches VALUES(?,?,?,?,?,?,?)', ('match', 'room', game, 1, 'finished', game_rooms.clock(), '{}'))
-        conn.execute("INSERT INTO game_uploads VALUES('match',1,'乙')")
-        conn.execute('UPDATE schema_version SET version=20')
-    db.init()
-    with db.connect(True) as conn:
-        game_boards.merge_equivalent_boards(conn)
-        assert [row[0] for row in conn.execute('SELECT id FROM game_boards')] == [board.id]
-        assert tuple(conn.execute('SELECT * FROM game_uploads').fetchone()) == ('match', 1, '乙')
-        assert {row[0]: tuple(row)[1:] for row in conn.execute('SELECT nickname,correct,cells,deviation,rounds,recorded_at FROM game_records')} == {
-            '甲': (2, 6, 6, 2, late), '乙': (2, 6, 12, 4, early), '丙': (1, 5, 5, 1, early), '丁': (1, 5, 5, 1, late)}
-    base = f'/api/v1/{game}/boards/'
-    legacy = {'filters': legacy_filters.model_dump()}
-    current = client.post(base + 'current', json=legacy).json()
-    assert {item['nickname']: item['rank'] for item in current['records']} == {'甲': 1, '乙': 1, '丙': 3, '丁': 3}
-    assert current['board']['id'] == board.id and current['board']['members'] == 4
-    assert client.post(base + 'list', json=legacy).json() == [current['board'] | {'my_rank': None}]

@@ -8,8 +8,8 @@ def step():
     with storage.connect() as db:
         job = None
         for phase in (0, 1):
-            job = db.execute('''SELECT work.phase,images.* FROM duplicate_backfill work CROSS JOIN images ON images.id=work.image_id
-                WHERE phase=? AND retry_at<=unixepoch() ORDER BY retry_at,image_id LIMIT 1''', (phase,)).fetchone()
+            job = db.execute('''SELECT work.phase,images.* FROM duplicate_backfill work JOIN images ON images.id=work.image_id
+                WHERE phase=? AND (retry_at IS NULL OR retry_at<=statement_timestamp()) ORDER BY retry_at NULLS FIRST,image_id LIMIT 1''', (phase,)).fetchone()
             if job:
                 break
     if not job:
@@ -28,9 +28,9 @@ def step():
         complete = False
     with storage.connect(True) as db:
         if not complete:
-            db.execute('UPDATE duplicate_backfill SET retry_at=unixepoch()+3600 WHERE image_id=? AND phase=?', (identifier, phase))
+            db.execute("UPDATE duplicate_backfill SET retry_at=statement_timestamp()+interval '1 hour' WHERE image_id=? AND phase=?", (identifier, phase))
         elif phase == 0:
-            db.execute('UPDATE duplicate_backfill SET phase=1,retry_at=0 WHERE image_id=? AND phase=0', (identifier,))
+            db.execute('UPDATE duplicate_backfill SET phase=1,retry_at=NULL WHERE image_id=? AND phase=0', (identifier,))
         else:
             db.execute('DELETE FROM duplicate_backfill WHERE image_id=? AND phase=1', (identifier,))
             db.execute('DELETE FROM pending_deduplications WHERE image_id=?', (identifier,))

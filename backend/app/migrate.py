@@ -1,0 +1,161 @@
+"""Upgrade PostgreSQL or import a Gallery Faces SQLite v26 database."""
+
+import argparse
+import json
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from alembic import command
+from sqlalchemy import Boolean, Date, DateTime, func, inspect, select, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSON, JSONB
+
+from .database import Database, SCHEMA_LOCK, engine
+from .duplicate_index import unpack_words
+from .group_index import refresh
+from .migration_config import config
+from .schema import dirty_groups, duplicate_groups, metadata, settings
+
+
+GROUP_INDEXES = {
+    'dirty_groups', 'public_groups', 'public_group_people', 'public_group_posts',
+    'review_groups', 'review_group_people', 'review_group_posts',
+}
+LEGACY_INTERNAL_TABLES = {'schema_version', 'duplicate_postings', 'duplicate_postings_config',
+                          'duplicate_postings_data', 'duplicate_postings_idx'}
+INSERTION_ORDER = {'game_matches', 'review_imports'}
+ZERO_IS_UNSET = {'paused_until', 'retry_at', 'cache_retry_at', 'download_after', 'next_check'}
+
+
+def quote(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def import_sqlite(source, destination):
+    versions = source.execute('SELECT version FROM schema_version').fetchall()
+    if versions != [(26,)]:
+        raise ValueError(f'Expected SQLite schema version 26, got {versions!r}')
+    if source.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
+        raise ValueError('SQLite integrity check failed')
+    tables = {name for name, in source.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+    expected = set(metadata.tables) - GROUP_INDEXES
+    if missing := expected - tables:
+        raise ValueError(f'SQLite v26 is missing tables: {", ".join(sorted(missing))}')
+    if unknown := tables - set(metadata.tables) - LEGACY_INTERNAL_TABLES:
+        raise ValueError(f'Unrecognized SQLite tables: {", ".join(sorted(unknown))}')
+
+    historical_ids = dict(source.execute('SELECT name,seq FROM sqlite_sequence'))
+    purged = source.execute("SELECT value FROM private_config WHERE key='purged_image_id'").fetchone()
+    if purged:
+        historical_ids['images'] = max(int(purged[0]), historical_ids.get('images', 0))
+    destination.execute(settings.delete())
+    copied = {}
+    for table in reversed(metadata.sorted_tables):
+        destination.exec_driver_sql(f'ALTER TABLE {quote(table.name)} DISABLE TRIGGER USER')
+    for table in metadata.sorted_tables:
+        name = table.name
+        if name in GROUP_INDEXES:
+            continue
+        sqlite_columns = {row[1] for row in source.execute(f'PRAGMA table_info({quote(name)})')}
+        columns = [column.name for column in table.columns if column.name in sqlite_columns]
+        if set(columns) != sqlite_columns:
+            raise ValueError(f'Unrecognized SQLite columns in {name}: {sorted(sqlite_columns - set(columns))}')
+        projection = ','.join(map(quote, columns))
+        if name in INSERTION_ORDER:
+            projection += ',rowid'
+            columns.append('insertion_order')
+        rows = source.execute(f'SELECT {projection} FROM {quote(name)}')
+        count = 0
+        while batch := rows.fetchmany(1000):
+            records = [dict(zip(columns, row, strict=True)) for row in batch]
+            if name == 'settings':
+                records = [record for record in records if record['key'] != 'review_ssim_threshold']
+            if name == 'review_suggestions':
+                for record in records:
+                    if record['status'] == 'pending' and record['payload']:
+                        payload = json.loads(record['payload']) if isinstance(record['payload'], str) else record['payload']
+                        if payload.get('kind') == 'review_outcome':
+                            record['status'] = 'recorded'
+            for column in table.columns:
+                if isinstance(column.type, Date) and not isinstance(column.type, DateTime) and column.name in columns:
+                    for record in records:
+                        if isinstance(record[column.name], str):
+                            record[column.name] = date.fromisoformat(record[column.name])
+                if isinstance(column.type, DateTime) and column.name in columns:
+                    for record in records:
+                        if isinstance(record[column.name], str):
+                            value = datetime.fromisoformat(record[column.name].replace('Z', '+00:00'))
+                            record[column.name] = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+                        elif isinstance(record[column.name], (int, float)):
+                            record[column.name] = (None if record[column.name] == 0 and column.name in ZERO_IS_UNSET
+                                                   else datetime.fromtimestamp(record[column.name], timezone.utc))
+                if isinstance(column.type, Boolean) and column.name in columns:
+                    for record in records:
+                        record[column.name] = bool(record[column.name])
+                if isinstance(column.type, (JSON, JSONB)) and column.name in columns:
+                    for record in records:
+                        if isinstance(record[column.name], str):
+                            try:
+                                record[column.name] = json.loads(record[column.name])
+                            except json.JSONDecodeError as error:
+                                raise ValueError(f'Invalid JSON in SQLite {name}.{column.name}') from error
+                if isinstance(column.type, ARRAY) and column.name in columns and name != 'duplicate_word_lists':
+                    for record in records:
+                        if isinstance(record[column.name], str):
+                            record[column.name] = json.loads(record[column.name])
+            if name == 'duplicate_word_lists':
+                for record in records:
+                    record['words'] = unpack_words(record['packed'])
+            if name in ('publisher_rules', 'monitors'):
+                for record in records:
+                    record['username'] = record['username'].lower()
+            destination.execute(table.insert(), records)
+            count += len(records)
+        if count != destination.scalar(select(func.count()).select_from(table)):
+            raise RuntimeError(f'Row count mismatch in {name}')
+        copied[name] = count
+        for column in table.columns:
+            if column.identity is None:
+                continue
+            highest = max(destination.scalar(select(func.max(column))) or 0,
+                          historical_ids.get(name, 0) if column.name == 'id' else 0)
+            destination.execute(text('SELECT setval(pg_get_serial_sequence(:table_name,:column_name),:value,:used)'),
+                                {'table_name': name, 'column_name': column.name, 'value': max(highest, 1), 'used': highest >= 1})
+    for table in metadata.sorted_tables:
+        destination.exec_driver_sql(f'ALTER TABLE {quote(table.name)} ENABLE TRIGGER USER')
+    destination.execute(dirty_groups.insert().from_select(['group_id'], select(duplicate_groups.c.id)))
+    refresh(Database(destination))
+    return copied
+
+
+def upgrade():
+    with engine().begin() as connection:
+        connection.execute(select(func.pg_advisory_xact_lock(SCHEMA_LOCK)))
+        command.upgrade(config(connection), 'head')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    actions = parser.add_subparsers(dest='action', required=True)
+    actions.add_parser('upgrade', help='Apply PostgreSQL schema revisions')
+    importer = actions.add_parser('import-sqlite', help='Initialize an empty PostgreSQL database from SQLite v26')
+    importer.add_argument('source', type=Path)
+    args = parser.parse_args()
+    if args.action == 'upgrade':
+        upgrade()
+        return
+
+    with closing(sqlite3.connect(args.source.resolve().as_uri() + '?mode=ro', uri=True)) as source:
+        source.execute('BEGIN')
+        with engine().begin() as connection:
+            connection.execute(select(func.pg_advisory_xact_lock(SCHEMA_LOCK)))
+            if inspect(connection).get_table_names():
+                raise SystemExit('PostgreSQL destination must be empty')
+            command.upgrade(config(connection), 'head')
+            copied = import_sqlite(source, connection)
+    print(f'Imported {sum(copied.values())} rows across {len(copied)} tables.')
+
+
+if __name__ == '__main__':
+    main()

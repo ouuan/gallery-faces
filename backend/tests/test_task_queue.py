@@ -1,70 +1,13 @@
 import json
-import sqlite3
 from types import SimpleNamespace
 
-from app import db, importer, monitors, task_queue, worker
+from app import db, importer, monitors, worker
+from app.database import jsonb
 from app.download_round import DownloadRound
 from app.metadata import metadata
 from test_monitors import create, get_task
 from test_restart_recovery import RAW, source
 from test_workflows import client, image
-
-
-def test_backfill_recognizable_types_and_leave_legacy_monitor_unattributed():
-    with sqlite3.connect(':memory:') as conn:
-        conn.execute('CREATE TABLE tasks(id INTEGER PRIMARY KEY, kind, payload, image_id, rounds, status, queue_rank_at)')
-        conn.executemany("INSERT INTO tasks(kind,payload) VALUES(?,?)", [
-            ('monitor', '{"mode":"incremental"}'), ('monitor', '{"mode":"backfill"}'),
-            ('download', '{"url":"https://instagram.com/p/xyz"}'), ('detect', '{"mode":"highres"}'),
-            ('download', '{"url":"https://instagram.com/status/photos"}')])
-        task_queue.migrate(conn, set())
-        task_queue.migrate(conn, {'tier'})
-        assert conn.execute('SELECT subtype,tier FROM tasks ORDER BY id').fetchall() == [
-            ('monitor', 'bulk'), ('monitor_backfill', 'bulk'), ('post', 'single'), ('highres', 'single'), ('account', 'bulk')]
-
-
-def test_upgrade_active_manual_updates(client):
-    with db.connect(True) as conn:
-        conn.execute('DROP TRIGGER task_infer_tier')
-        conn.execute("""CREATE TRIGGER task_default_tier AFTER INSERT ON tasks WHEN NEW.tier IS NULL BEGIN
-            UPDATE tasks SET tier='bulk' WHERE id=NEW.id; END""")
-        payload = json.dumps({'mode': 'incremental', 'trigger': 'monitor_now'})
-        conn.executemany("INSERT INTO tasks(kind,payload,status) VALUES('monitor',?,?)",
-                         [(payload, status) for status in ('queued', 'running', 'done')])
-    db.init()
-    with db.connect(True) as conn:
-        conn.execute("INSERT INTO tasks(kind,payload) VALUES('monitor',?)", (payload,))
-        assert [row['tier'] for row in conn.execute("SELECT tier FROM tasks WHERE subtype='monitor_now' ORDER BY id")] == [
-            'scheduled', 'scheduled', 'bulk', 'scheduled']
-
-
-def test_upgrade_round_positions_and_retry_behind_running_work(client):
-    with db.connect(True) as conn:
-        conn.execute('DROP INDEX task_active_queue_tail')
-        conn.execute("CREATE INDEX task_queue_tail ON tasks(queue_rank_at) WHERE status='queued'")
-        retry = conn.execute("INSERT INTO tasks(kind,status) VALUES('download','failed')").lastrowid
-        first = conn.execute("INSERT INTO tasks(kind,rounds,queue_rank_at) VALUES('download',1,99)").lastrowid
-        second = conn.execute("INSERT INTO tasks(kind,queue_rank_at) VALUES('download',2)").lastrowid
-    db.init()
-    assert worker.claim(('download',))['id'] == first
-    assert worker.claim(('download',))['id'] == second
-    assert client.post(f'/api/v1/admin/tasks/{retry}/retry').status_code == 200
-    db.init()
-    worker.recover_tasks()
-    assert [worker.claim(('download',))['id'] for _ in range(3)] == [first, second, retry]
-
-
-def test_restore_subtype_upgrade_preserves_existing_tasks():
-    with sqlite3.connect(':memory:') as conn:
-        conn.execute('''CREATE TABLE tasks(id INTEGER PRIMARY KEY, kind, payload, tier, image_id, rounds,
-            status, queue_rank_at, subtype TEXT GENERATED ALWAYS AS (kind) VIRTUAL)''')
-        conn.execute("CREATE INDEX task_single_redetect ON tasks(id) WHERE subtype='highres'")
-        conn.execute("INSERT INTO tasks(kind,payload,tier) VALUES('restore','{}','single')")
-        task_queue.migrate(conn, {'tier'})
-        conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?)', ('restore', '{"mode":"cache_restore"}'))
-        task_queue.migrate(conn, {'tier'})
-        assert conn.execute('SELECT kind,subtype,tier FROM tasks ORDER BY id').fetchall() == [
-            ('restore', 'trash_restore', 'single'), ('restore', 'cache_restore', 'maintenance')]
 
 
 def test_manual_incremental_update_precedes_backfill(client, ready_accounts):
@@ -145,7 +88,7 @@ def test_only_blocking_library_match_is_expedited(client):
     assert worker.claim(kinds)['image_id'] == other
 
 
-def test_directory_counts_visible_on_commit_and_replay(client, tmp_path, monkeypatch):
+def test_directory_counts_visible_on_commit_and_imports_idempotently(client, tmp_path, monkeypatch):
     directory = tmp_path / 'fixtures'
     directory.mkdir()
     monkeypatch.setattr(importer, 'IMPORT', directory)
@@ -170,7 +113,9 @@ def test_directory_counts_visible_on_commit_and_replay(client, tmp_path, monkeyp
     (directory / 'bad.png').unlink()
     worker.execute(worker.claim(('import',)))
     assert observed == [task_id] * 3
-    assert json.loads(get_task(task_id)['result']) == {'imported': 1, 'skipped_existing': 0, 'skipped_trashed': 0}
+    result = get_task(task_id)['result']
+    assert {key: result.get(key, 0) for key in ('imported', 'skipped_existing', 'skipped_trashed')} == {
+        'imported': 1, 'skipped_existing': 0, 'skipped_trashed': 0}
     client.post('/api/v1/admin/import', json={'directory': '.'})
     worker.execute(worker.claim(('import',)))
     assert client.get(query).json()['total'] == 1
@@ -183,7 +128,7 @@ def test_filter_unions_intersections_count_and_page(client):
             ('download', {'url': 'https://x.com/a'}, 'failed', 'bulk', 3), ('import', {}, 'done', 'bulk', 1),
             ('download', {'url': 'https://x.com/a/status/3'}, 'failed', 'single', 1), ('monitor', {}, 'failed', 'bulk', 0)]:
             conn.execute('INSERT INTO tasks(kind,payload,status,tier,result) VALUES(?,?,?,?,?)',
-                         (kind, json.dumps(payload), status, tier, json.dumps({'imported': count, 'skipped_trashed': 1})))
+                         (kind, jsonb(payload), status, tier, jsonb({'imported': count, 'skipped_trashed': 1})))
     query = '/api/v1/admin/tasks?kind=monitor&subtype=post&tier=bulk&status=failed&has_imported=true&page_size=1'
     for page, kind in [(1, 'download'), (2, 'monitor'), (3, 'monitor')]:
         data = client.get(query + f'&page={page}').json()

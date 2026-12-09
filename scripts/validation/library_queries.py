@@ -12,18 +12,19 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app import db, main
+from postgres_fixture import postgres_schema
 
 
 def seed(size):
     with db.connect(True) as conn:
-        conn.execute('CREATE TEMP TABLE samples(id INTEGER PRIMARY KEY)')
+        conn.execute('CREATE TEMP TABLE samples(id BIGINT PRIMARY KEY) ON COMMIT DROP')
         conn.executemany('INSERT INTO samples VALUES(?)', ((number,) for number in range(1, size + 1)))
         conn.execute('INSERT INTO duplicate_groups SELECT id FROM samples WHERE id%5<>0')
         conn.execute("""INSERT INTO images(id,sha256,filename,width,height,group_id,detection,hidden,file_size)
-            SELECT id,printf('%064x',id),'sample.jpg',1200,800,id-(id%5=0),'done',id%20=1,id FROM samples""")
+            SELECT id,lpad(to_hex(id),64,'0'),'sample.jpg',1200,800,id-(id%5=0)::int,'done',(id%20=1)::int,id FROM samples""")
         conn.execute("""INSERT INTO posts(id,platform,post_key,author,url,published_at)
-            SELECT id,'x',id,'u'||(id%400),'https://x.com/u/status/'||id,
-            strftime('%Y-%m-%dT%H:%M:%SZ','2024-01-01','+'||(id%800)||' days') FROM samples""")
+            SELECT id,'x',id::text,'u'||(id%400),'https://x.com/u/status/'||id,
+            to_char(timestamp '2024-01-01' + (id%800)*interval '1 day','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM samples""")
         conn.execute("INSERT INTO sources(image_id,post_id,media_key) SELECT id,id,'1' FROM samples")
         people = max(1, size // 100)
         conn.execute("INSERT INTO people(id,name) SELECT id,'person'||id FROM samples WHERE id<=?", (people,))
@@ -31,7 +32,7 @@ def seed(size):
         if people >= 2:
             conn.execute("INSERT INTO faces(image_id,person_id,box) SELECT id,1+id%2,'[4,3,2,1]' FROM samples")
             conn.execute("INSERT INTO faces(image_id,person_id,box) SELECT id,2-id%2,'[4,3,2,1]' FROM samples WHERE id%997=0")
-        conn.execute("INSERT INTO reference_images(person_id,image_id,embedding,model_version) SELECT 1+id%?,id,x'01','v' FROM samples WHERE id<=?", (people, 2 * people))
+        conn.execute("INSERT INTO reference_images(person_id,image_id,embedding,model_version) SELECT 1+id%?,id,decode('01','hex'),'v' FROM samples WHERE id<=?", (people, 2 * people))
         conn.execute("INSERT INTO duplicate_decisions(a,b,decision,score) SELECT id-1,id,'auto',.99 FROM samples WHERE id%5=0")
 
 
@@ -47,7 +48,7 @@ def measure(client, name, endpoint, repeats, **params):
     @contextmanager
     def traced():
         with db.connect() as conn:
-            conn.set_trace_callback(statements.append)
+            conn.trace = statements.append
             yield conn
 
     with patch.object(main, 'connect', traced):
@@ -58,7 +59,7 @@ def measure(client, name, endpoint, repeats, **params):
 
 
 def benchmark(size, repeats):
-    with TemporaryDirectory(prefix='gallery-query-benchmark-') as directory, patch.object(db, 'DATA', Path(directory)), \
+    with postgres_schema(), TemporaryDirectory(prefix='gallery-query-benchmark-') as directory, patch.object(db, 'DATA', Path(directory)), \
             patch.object(main, 'DATA', Path(directory)), patch.dict(os.environ, {'ADMIN_PASSWORD': 'benchmark', 'COOKIE_SECURE': 'false'}), \
             TestClient(main.app) as client:
         client.post('/api/v1/login', json={'password': 'benchmark'}).raise_for_status()

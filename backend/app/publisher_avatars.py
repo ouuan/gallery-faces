@@ -8,10 +8,12 @@ import sys
 import time
 import tempfile
 from pathlib import Path
+from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
 
 from . import db
+from .database import jsonb
 from .security import download_url, public_user
 
 
@@ -33,15 +35,15 @@ def status(platform, username):
         account_url(platform, username)
     except ValueError:
         raise HTTPException(404) from None
-    payload = json.dumps({'platform': platform, 'username': username})
+    payload = {'platform': platform, 'username': username}
     with db.connect(True) as conn:
         if not conn.execute('SELECT ' + public_account(), (platform, username)).fetchone()[0]:
             raise HTTPException(404)
         row = conn.execute('SELECT digest,next_check FROM publisher_avatars WHERE platform=? AND username=?',
                            (platform, username)).fetchone()
-        pending = not row or row['next_check'] <= time.time()
+        pending = not row or row['next_check'] is None or row['next_check'] <= datetime.now(timezone.utc)
         if pending:
-            conn.execute("INSERT OR IGNORE INTO tasks(kind,payload) VALUES('avatar',?)", (payload,))
+            conn.execute("INSERT INTO tasks(kind,payload) VALUES('avatar',?) ON CONFLICT DO NOTHING", (jsonb(payload),))
         digest = row and row['digest']
         return {'image_url': f'/api/v1/publisher-avatars/by-hash/{digest}' if digest else None, 'pending': pending}
 
@@ -128,12 +130,12 @@ def refresh(payload, task_id=None):
             raise ValueError('未返回头像')
     except (ValueError, subprocess.SubprocessError):
         with db.connect(True) as conn:
-            conn.execute('''INSERT INTO publisher_avatars(platform,username,next_check,failures) VALUES(?,?,unixepoch()+300,1)
+            conn.execute('''INSERT INTO publisher_avatars(platform,username,next_check,failures) VALUES(?,?,statement_timestamp()+interval '5 minutes',1)
                 ON CONFLICT(platform,username) DO UPDATE SET failures=failures+1,
-                next_check=unixepoch()+min(86400,300*(1 << min(9,failures)))''', account)
+                next_check=statement_timestamp()+least(86400,300*(1 << least(9,failures)::integer))*interval '1 second' ''', account)
         raise ValueError(failure) from None
     with db.connect(True) as conn:
-        conn.execute('''INSERT INTO publisher_avatars(platform,username,digest,image,next_check) VALUES(?,?,?,?,unixepoch()+86400)
+        conn.execute('''INSERT INTO publisher_avatars(platform,username,digest,image,next_check) VALUES(?,?,?,?,statement_timestamp()+interval '1 day')
             ON CONFLICT(platform,username) DO UPDATE SET digest=excluded.digest,image=excluded.image,
             next_check=excluded.next_check,failures=0''', (*account, hashlib.sha256(image).hexdigest(), image))
 

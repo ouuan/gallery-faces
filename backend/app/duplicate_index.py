@@ -1,36 +1,14 @@
 import itertools
-import json
 import hashlib
 import zlib
 
 import numpy as np
 from PIL import Image, ImageOps
+from sqlalchemy.dialects.postgresql import insert
 
 from . import db as storage, media_cache
 from .duplicate_vision import FEATURE_SIDE, Features, POINTS_PER_CELL, VERSION, extract
-
-
-SCHEMA = '''
-CREATE TABLE IF NOT EXISTS duplicate_features(image_id INTEGER PRIMARY KEY REFERENCES images ON DELETE CASCADE,
-    version INTEGER NOT NULL, rect TEXT NOT NULL, trimmed_hash TEXT, points BLOB NOT NULL, descriptors BLOB NOT NULL);
-CREATE VIRTUAL TABLE IF NOT EXISTS duplicate_postings USING fts5(words, content='', tokenize='ascii', detail=none, columnsize=0);
-CREATE TABLE IF NOT EXISTS duplicate_word_lists(image_id INTEGER PRIMARY KEY REFERENCES images ON DELETE CASCADE, packed BLOB NOT NULL);
-CREATE TRIGGER IF NOT EXISTS duplicate_postings_delete AFTER DELETE ON duplicate_word_lists BEGIN
-    INSERT INTO duplicate_postings(duplicate_postings,rowid,words) VALUES('delete',old.image_id,duplicate_tokens(old.packed)); END;
-CREATE TABLE IF NOT EXISTS duplicate_checks(a INTEGER NOT NULL REFERENCES images ON DELETE CASCADE,
-    b INTEGER NOT NULL REFERENCES images ON DELETE CASCADE, version INTEGER NOT NULL, kind TEXT NOT NULL,
-    rects TEXT, outcome TEXT NOT NULL, PRIMARY KEY(a,b)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS duplicate_checks_right ON duplicate_checks(b,a);
-CREATE TABLE IF NOT EXISTS duplicate_backfill(image_id INTEGER PRIMARY KEY REFERENCES images ON DELETE CASCADE,
-    phase INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS duplicate_work_order ON duplicate_backfill(phase,retry_at,image_id);
-CREATE TRIGGER IF NOT EXISTS duplicate_during_backfill AFTER INSERT ON images
-    WHEN new.hidden=0 AND EXISTS(SELECT 1 FROM duplicate_backfill) BEGIN
-    INSERT INTO duplicate_backfill(image_id) VALUES(new.id); END;
-CREATE TRIGGER IF NOT EXISTS duplicate_visibility AFTER UPDATE OF hidden ON images WHEN new.hidden<>old.hidden BEGIN
-    DELETE FROM duplicate_backfill WHERE image_id=new.id;
-    INSERT INTO duplicate_backfill(image_id) SELECT new.id WHERE new.hidden=0; END;
-'''
+from .schema import duplicate_word_lists
 
 
 MASKS = [0, *(1 << bit for bit in range(16)),
@@ -38,34 +16,13 @@ MASKS = [0, *(1 << bit for bit in range(16)),
 
 
 def segment(column, index):
-    return f"substr(substr('0000000000000000'||{column},-16),{1 + index * 4},4)"
-
-
-def migrate(db):
-    for table, column in [('images', 'phash'), ('duplicate_features', 'trimmed_hash')]:
-        for index in range(4):
-            db.execute(f'CREATE INDEX IF NOT EXISTS duplicate_{column}_{index} ON {table}({segment(column, index)}) WHERE {column} IS NOT NULL')
-    db.execute('INSERT OR IGNORE INTO duplicate_backfill(image_id) SELECT id FROM images WHERE hidden=0')
-
-
-def migrate_storage(db):
-    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='duplicate_words'").fetchone():
-        db.create_function('pack_tokens', 1, pack_tokens)
-        db.execute('''INSERT INTO duplicate_word_lists(image_id,packed)
-            SELECT image_id,pack_tokens(group_concat(printf('%x',word),' ')) FROM duplicate_words
-            INDEXED BY duplicate_image_words GROUP BY image_id''')
-        db.execute('DROP TABLE duplicate_words')
-        db.execute('DROP TABLE duplicate_word_counts')
-        db.execute('INSERT INTO duplicate_postings(rowid,words) SELECT image_id,duplicate_tokens(packed) FROM duplicate_word_lists')
-    if 'compressed' not in {row[1] for row in db.execute('PRAGMA table_info(duplicate_features)')}:
-        db.execute('ALTER TABLE duplicate_features ADD COLUMN compressed INTEGER NOT NULL DEFAULT 0')
-    db.execute('CREATE INDEX IF NOT EXISTS duplicate_uncompacted ON duplicate_features(image_id) WHERE compressed=0')
+    return f"substr(right('0000000000000000'||{column},16),{1 + index * 4},4)"
 
 
 def compress_batch():
     with storage.connect() as db:
-        rows = db.execute('''SELECT f.*,i.width,i.height FROM duplicate_features f CROSS JOIN images i ON i.id=f.image_id
-            WHERE f.compressed=0 LIMIT 64''').fetchall()
+        rows = db.execute('''SELECT f.*,i.width,i.height FROM duplicate_features f JOIN images i ON i.id=f.image_id
+            WHERE f.compressed=false LIMIT 64''').fetchall()
     if not rows:
         return False
     updates = []
@@ -88,7 +45,7 @@ def compress_batch():
                         features.words() if changed else None))
     with storage.connect(True) as db:
         for row, points, descriptors, words in updates:
-            written = db.execute('''UPDATE duplicate_features SET points=?,descriptors=?,compressed=1
+            written = db.execute('''UPDATE duplicate_features SET points=?,descriptors=?,compressed=true
                 WHERE image_id=? AND compressed=? AND descriptors=? AND points=?''',
                 (points, descriptors, row['image_id'], row['compressed'], row['descriptors'], row['points']))
             if written.rowcount and words is not None:
@@ -132,7 +89,7 @@ def pixels(row, local):
 
 def load_features(saved):
     descriptors = zlib.decompress(saved['descriptors']) if saved['compressed'] else saved['descriptors']
-    return Features(tuple(json.loads(saved['rect'])), saved['trimmed_hash'],
+    return Features(tuple(saved['rect']), saved['trimmed_hash'],
                     np.frombuffer(saved['points'], np.float32).reshape(-1, 2),
                     np.frombuffer(descriptors, np.uint8).reshape(-1, 128))
 
@@ -146,16 +103,12 @@ def features(row, *, local=False, image=None):
     words = result.words()
     descriptors = zlib.compress(result.descriptors.tobytes())
     with storage.connect(True) as db:
-        if not db.execute('SELECT 1 FROM images WHERE id=? AND hidden=0 AND sha256=?', (row['id'], row['sha256'])).fetchone():
+        if not db.execute('SELECT 1 FROM images WHERE id=? AND hidden=false AND sha256=?', (row['id'], row['sha256'])).fetchone():
             raise FileNotFoundError(row['id'])
         save_words(db, row['id'], words)
-        db.execute('''INSERT OR REPLACE INTO duplicate_features(image_id,version,rect,trimmed_hash,points,descriptors,compressed)
-            VALUES(?,?,?,?,?,?,1)''', (row['id'], VERSION, json.dumps(result.rect), result.trimmed_hash, result.points.tobytes(), descriptors))
+        db.execute('''INSERT INTO duplicate_features(image_id,version,rect,trimmed_hash,points,descriptors,compressed)
+            VALUES(?,?,?,?,?,?,true) ON CONFLICT(image_id) DO UPDATE SET version=excluded.version,rect=excluded.rect,trimmed_hash=excluded.trimmed_hash,points=excluded.points,descriptors=excluded.descriptors,compressed=excluded.compressed''', (row['id'], VERSION, list(result.rect), result.trimmed_hash, result.points.tobytes(), descriptors))
     return result
-
-
-def encode_words(words):
-    return ' '.join(format(word, 'x') for word in words)
 
 
 def pack_words(words):
@@ -163,28 +116,22 @@ def pack_words(words):
     return zlib.compress(deltas.view(np.uint8).reshape(-1, 4).T.tobytes(), 1)
 
 
-def pack_tokens(tokens):
-    return pack_words(sorted(int(token, 16) for token in tokens.split()))
-
-
 def unpack_words(packed):
     octets = np.frombuffer(zlib.decompress(packed), np.uint8).reshape(4, -1).T.copy()
     return octets.view('<u4').ravel().cumsum().tolist()
 
 
-def stored_tokens(packed):
-    return encode_words(unpack_words(packed))
-
-
 def save_words(db, identifier, words):
-    db.execute('DELETE FROM duplicate_word_lists WHERE image_id=?', (identifier,))
-    db.execute('INSERT INTO duplicate_word_lists VALUES(?,?)', (identifier, pack_words(words)))
-    db.execute('INSERT INTO duplicate_postings(rowid,words) VALUES(?,?)', (identifier, encode_words(words)))
+    values = insert(duplicate_word_lists).values(image_id=identifier, packed=pack_words(words), words=list(map(int, words)))
+    db.execute(values.on_conflict_do_update(index_elements=[duplicate_word_lists.c.image_id],
+                                            set_={'packed': values.excluded.packed, 'words': values.excluded.words}))
 
 
 def hash_candidates(db, hashes):
     wanted = {int(value, 16) for value in hashes if value}
     ids = set()
+    if not wanted:
+        return ids
     for index in range(4):
         keys = {f'{((value >> (48 - index * 16)) & 65535) ^ mask:04x}' for value in wanted for mask in MASKS}
         marks = ','.join('?' for _ in keys)
@@ -198,17 +145,16 @@ def hash_candidates(db, hashes):
 
 def candidates(db, row, descriptor):
     found = hash_candidates(db, (row['phash'], descriptor.trimmed_hash))
-    saved = db.execute('SELECT packed FROM duplicate_word_lists WHERE image_id=?', (row['id'],)).fetchone()
     local = db.execute('''WITH postings AS MATERIALIZED (
-        SELECT (SELECT json_group_array(rowid) FROM (SELECT rowid FROM duplicate_postings(word.value) LIMIT 257)) AS ids
-        FROM json_each(?) word), votes AS (
-        SELECT hit.value AS image_id,sum(1.0/json_array_length(ids)) AS score
-        FROM postings CROSS JOIN json_each(ids) hit
-        WHERE json_array_length(ids) BETWEEN 2 AND 256 AND hit.value<>?
-        GROUP BY hit.value HAVING count(*)>=3)
-        SELECT image_id FROM votes CROSS JOIN images active NOT INDEXED ON active.id=votes.image_id
-        WHERE active.hidden=0 ORDER BY score DESC,image_id LIMIT 50''',
-        (json.dumps([format(word, 'x') for word in unpack_words(saved[0])] if saved else []), row['id']))
+        SELECT ARRAY(SELECT image_id FROM duplicate_word_lists WHERE words @> ARRAY[word] LIMIT 257) AS ids
+        FROM duplicate_word_lists saved CROSS JOIN unnest(saved.words) word WHERE saved.image_id=?), votes AS (
+        SELECT image_id,sum(1.0/cardinality(ids)) AS score
+        FROM postings CROSS JOIN unnest(ids) hit(image_id)
+        WHERE cardinality(ids) BETWEEN 2 AND 256 AND image_id<>?
+        GROUP BY image_id HAVING count(*)>=3)
+        SELECT image_id FROM votes JOIN images active ON active.id=votes.image_id
+        WHERE active.hidden=false ORDER BY score DESC,image_id LIMIT 50''',
+        (row['id'], row['id']))
     found.update(item[0] for item in local)
     found.discard(row['id'])
     return sorted(found)

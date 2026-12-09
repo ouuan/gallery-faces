@@ -11,7 +11,7 @@ from test_workflows import recycle, client, image
 def seed():
     with db.connect(True) as conn:
         target = image(conn)
-        conn.execute('UPDATE faces SET locked=1 WHERE image_id=?', (target,))
+        conn.execute('UPDATE faces SET locked=true WHERE image_id=?', (target,))
         group = conn.execute('SELECT group_id FROM images WHERE id=?', (target,)).fetchone()[0]
     return target, group
 
@@ -50,7 +50,7 @@ def test_lifecycle(client):
     assert client.put(path, json={'status': 'pending'}).json()['resolved_at'] is None
     assert client.get(f'/api/v1/gallery/{group}').json()['pending_feedback_count'] == 1
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET locked=0 WHERE image_id=?', (target,))
+        conn.execute('UPDATE faces SET locked=false WHERE image_id=?', (target,))
     client.put(path, json={'status': 'resolved'})
     assert client.get('/api/v1/admin/images').json()[0]['id'] == target
     assert client.delete(path).status_code == 200
@@ -69,10 +69,10 @@ def test_groups_visibility_pagination_delete(client):
     assert client.get(f'/api/v1/admin/images/{target}/feedback').json()['items'] == [first]
     assert client.get(f'/api/v1/admin/images/{other}/feedback').json()['items'] == [second]
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (other,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (other,))
     assert client.get(f'/api/v1/gallery/{group}').json()['pending_feedback_count'] == 1
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=0 WHERE id=?', (other,))
+        conn.execute('UPDATE images SET hidden=false WHERE id=?', (other,))
     client.post('/api/v1/admin/duplicates', json={'a': target, 'b': other, 'action': 'separate'})
     assert client.get(f'/api/v1/gallery/{group}').json()['pending_feedback_count'] == 1
     recycle(client, [target])
@@ -104,11 +104,11 @@ def test_group_feedback_numbers_visible_faces_per_image(client):
     with db.connect(True) as conn:
         sibling = image(conn, group=group)
         for identifier in (target, sibling):
-            conn.execute("UPDATE faces SET box='[30,0,10,10]' WHERE image_id=?", (identifier,))
+            conn.execute("UPDATE faces SET box=ARRAY[30,0,10,10] WHERE image_id=?", (identifier,))
             face = conn.execute('SELECT id FROM faces WHERE image_id=?', (identifier,)).fetchone()[0]
-            conn.execute("INSERT INTO faces(image_id,box,ignored) VALUES(?,'[0,0,10,10]',1)", (identifier,))
+            conn.execute("INSERT INTO faces(image_id,box,ignored) VALUES(?,ARRAY[0,0,10,10],true)", (identifier,))
             if identifier == target:
-                conn.execute("INSERT INTO faces(image_id,box) VALUES(?,'[5,0,10,10]')", (identifier,))
+                conn.execute("INSERT INTO faces(image_id,box) VALUES(?,ARRAY[5,0,10,10])", (identifier,))
             conn.execute("INSERT INTO feedback(image_id,face_id,face_revision,content) VALUES(?,?,0,'')", (identifier, face))
     items = client.get(f'/api/v1/admin/images/{target}/feedback?scope=group').json()['items']
     assert {item['image_id']: item['face_number'] for item in items} == {target: 2, sibling: 1}
@@ -182,11 +182,11 @@ def test_proxy_trust(client, monkeypatch):
 
 
 def test_failed_transaction_does_not_consume_quota(client):
-    import sqlite3
+    from sqlalchemy.exc import IntegrityError
     target, _ = seed()
     with db.connect(True) as conn:
-        conn.execute("CREATE TRIGGER reject_submission BEFORE INSERT ON feedback_submissions BEGIN SELECT RAISE(ABORT, 'test failure'); END")
-    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("ALTER TABLE feedback_submissions ADD CONSTRAINT reject_submission CHECK (submitted_at < 0)")
+    with pytest.raises(IntegrityError, match='reject_submission'):
         submit(client, target)
     with db.connect() as conn:
         assert conn.execute('SELECT count(*) FROM feedback').fetchone()[0] == 0

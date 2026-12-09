@@ -75,7 +75,6 @@ os._exit(73)
     assert path.stat().st_ino == before.st_ino
     with db.connect() as conn:
         assert not conn.execute('SELECT 1 FROM tasks').fetchone()
-        assert 'image_jpeg_thumbnail' in conn.execute("EXPLAIN QUERY PLAN SELECT id FROM images WHERE thumbnail_format='jpeg' AND id>? ORDER BY id LIMIT 100", (0,)).fetchone()[3]
 
 
 @pytest.mark.parametrize('source', ['original', 'mounted', 'display', 'thumbnail'])

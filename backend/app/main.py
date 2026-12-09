@@ -12,7 +12,7 @@ import resource
 import threading
 import time
 from contextlib import asynccontextmanager, ExitStack
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -49,6 +49,7 @@ from . import media_cache
 from . import cache_status, thumbnails
 from . import relationships
 from .hashtags import Hashtags
+from .database import jsonb
 
 
 @asynccontextmanager
@@ -123,8 +124,8 @@ def admin(request: Request):
     token = request.cookies.get("session", "")
     with connect() as db:
         session = db.execute(
-            "SELECT 1 FROM sessions WHERE token_hash=? AND expires>?",
-            (hashlib.sha256(token.encode()).hexdigest(), time.time()),
+            "SELECT 1 FROM sessions WHERE token_hash=? AND expires>statement_timestamp()",
+            (hashlib.sha256(token.encode()).hexdigest(),),
         ).fetchone()
     if not session:
         fail("请先登录管理员", 401)
@@ -208,11 +209,9 @@ def login_locked(body, request, response):
         fail("密码错误", 401)
     token = secrets.token_urlsafe(32)
     with connect(True) as db:
-        db.execute("DELETE FROM sessions WHERE expires<?", (now,))
-        db.execute(
-            "INSERT INTO sessions VALUES(?,?)",
-            (hashlib.sha256(token.encode()).hexdigest(), now + 86400),
-        )
+        db.execute("DELETE FROM sessions WHERE expires<statement_timestamp()")
+        db.execute("INSERT INTO sessions VALUES(?,statement_timestamp()+interval '1 day')",
+                   (hashlib.sha256(token.encode()).hexdigest(),))
     response.set_cookie(
         "session",
         token,
@@ -277,8 +276,8 @@ def write_person(db, body, person_id=None):
         db.execute("UPDATE people SET name=? WHERE id=?", (name, person_id))
     else:
         person_id = db.execute(
-            "INSERT INTO people(name) VALUES(?)", (name,)
-        ).lastrowid
+            "INSERT INTO people(name) VALUES(?) RETURNING id", (name,)
+        ).fetchone()[0]
     if 'name_ja' in body.model_fields_set:
         db.execute('UPDATE people SET name_ja=? WHERE id=?', ((body.name_ja or '').strip() or None, person_id))
     ids = set(body.group_ids)
@@ -287,7 +286,7 @@ def write_person(db, body, person_id=None):
         name_ja = None if isinstance(group, str) else (group.name_ja or '').strip() or None
         if not value or len(value) > 100:
             fail("分组名称不能为空且不能超过 100 字")
-        db.execute("INSERT OR IGNORE INTO groups(name,name_ja) VALUES(?,?)", (value, name_ja))
+        db.execute("INSERT INTO groups(name,name_ja) VALUES(?,?) ON CONFLICT DO NOTHING", (value, name_ja))
         ids.add(
             db.execute("SELECT id FROM groups WHERE name=?", (value,)).fetchone()[0]
         )
@@ -302,7 +301,7 @@ def write_person(db, body, person_id=None):
     )
     db.execute("DELETE FROM accounts WHERE person_id=?", (person_id,))
     db.executemany(
-        "INSERT OR IGNORE INTO accounts(person_id,platform,username) VALUES(?,?,?)",
+        "INSERT INTO accounts(person_id,platform,username) VALUES(?,?,?) ON CONFLICT DO NOTHING",
         [(person_id, a.platform, a.username) for a in body.accounts],
     )
     reference_changed = False
@@ -371,20 +370,20 @@ def delete_person(person_id: int, _: None = Depends(admin)):
         # A deleted identity must not survive in candidates or undo snapshots,
         # even if SQLite later reuses its numeric ID for another person.
         db.execute(
-            "DELETE FROM review_history WHERE face_id IN (SELECT id FROM faces WHERE person_id=?) OR json_extract(before_json,'$.person_id')=?",
+            "DELETE FROM review_history WHERE face_id IN (SELECT id FROM faces WHERE person_id=?) OR (before_json->>'person_id')::bigint=?",
             (person_id, person_id),
         )
         db.execute(
-            "UPDATE faces SET person_id=NULL,locked=0,ignored=0,revision=revision+1 WHERE person_id=?",
+            "UPDATE faces SET person_id=NULL,locked=false,ignored=false,revision=revision+1 WHERE person_id=?",
             (person_id,),
         )
         for face in db.execute("SELECT id,candidates FROM faces").fetchall():
-            candidates = json.loads(face["candidates"])
+            candidates = face["candidates"]
             remaining = [c for c in candidates if c["person_id"] != person_id]
             if remaining != candidates:
                 db.execute(
                     "UPDATE faces SET candidates=? WHERE id=?",
-                    (json.dumps(remaining), face["id"]),
+                    (jsonb(remaining), face["id"]),
                 )
         db.execute("DELETE FROM people WHERE id=?", (person_id,))
         schedule_rematch(db)
@@ -432,7 +431,7 @@ def publisher_candidates() -> list[PublisherCandidate]:
             SELECT p.platform, p.author AS username, COALESCE(NULLIF(TRIM(p.author_name), ''), p.author) AS label
             FROM candidates JOIN posts p ON p.id=candidates.post_id
             WHERE NOT EXISTS (SELECT 1 FROM accounts a WHERE a.platform=p.platform AND lower(a.username)=lower(p.author))
-            ORDER BY candidates.post_count DESC, lower(label), lower(username), p.platform
+            ORDER BY candidates.post_count DESC, lower(COALESCE(NULLIF(TRIM(p.author_name), ''), p.author)), lower(p.author), p.platform
             """
         ).fetchall()
         return [dict(row) for row in rows]
@@ -501,7 +500,7 @@ def reference_add(person_id: int, body: ReferenceInput, _: None = Depends(admin)
     with connect(True) as db:
         require_active_face(db, body.face_id)
         face = db.execute(
-            "SELECT * FROM faces WHERE id=? AND ignored=0", (body.face_id,)
+            "SELECT * FROM faces WHERE id=? AND ignored=false", (body.face_id,)
         ).fetchone()
         if not face or not face["embedding"]:
             fail("该人脸没有有效特征")
@@ -580,7 +579,7 @@ def write_uploaded_reference(db, person_id, body):
     require_embedding(base64.b64decode(faces[body.index]['embedding']), staged['model_version'])
     db.execute(
         "INSERT INTO reference_images(person_id,filename,box,embedding,model_version) VALUES(?,?,?,?,?)",
-        (person_id, body.token + ".jpg", json.dumps(faces[body.index]["box"]),
+        (person_id, body.token + ".jpg", faces[body.index]["box"],
          base64.b64decode(faces[body.index]["embedding"]), MODEL_VERSION),
     )
 
@@ -612,13 +611,13 @@ def references(person_id: int, _: None = Depends(admin)):
 def face_crop(face_id: int, reads: MediaReads, _: None = Depends(admin), token: str | None = None):
     with connect() as db:
         face = db.execute(
-            '''SELECT f.box,i.id FROM faces f JOIN images i ON i.id=f.image_id WHERE f.id=? AND i.hidden=0
+            '''SELECT f.box,i.id FROM faces f JOIN images i ON i.id=f.image_id WHERE f.id=? AND i.hidden=false
                AND (? IS NULL OR EXISTS (SELECT 1 FROM review_face_identity WHERE face_id=f.id AND token=?))''',
             (face_id, token, token),
         ).fetchone()
     if not face:
         fail("人脸不存在", 404)
-    return cropped_image(reads.pin(face, 'image'), json.loads(face["box"]))
+    return cropped_image(reads.pin(face, 'image'), face["box"])
 
 
 def cropped_image(path, box):
@@ -653,7 +652,7 @@ def reference_crop(reference_id: int, reads: MediaReads, _: None = Depends(admin
         fail("参考图不存在", 404)
     path = DATA / "references" / reference["filename"]
     if reference["box"]:
-        box = json.loads(reference["box"])
+        box = reference["box"]
     else:
         # Old uploads discarded the chosen box. Recover it using the saved
         # embedding, never by choosing the first face in a multi-person image.
@@ -673,7 +672,7 @@ def reference_crop(reference_id: int, reads: MediaReads, _: None = Depends(admin
             fail("无法恢复参考人脸，请重新上传参考图", 404)
         box = faces[matches[0]["person_id"]][0]
         with connect(True) as db:
-            db.execute("UPDATE reference_images SET box=? WHERE id=? AND box IS NULL", (json.dumps(box), reference_id))
+            db.execute("UPDATE reference_images SET box=? WHERE id=? AND box IS NULL", (box, reference_id))
     return cropped_image(path, box)
 
 
@@ -730,7 +729,7 @@ PeopleMatch = Literal["any", "all", "exact", "subset"]
 
 def people_condition(image_id, people_ids, match: PeopleMatch):
     marks = ",".join("?" for _ in people_ids)
-    faces = f"FROM faces f WHERE f.image_id={image_id} AND f.ignored=0"
+    faces = f"FROM faces f WHERE f.image_id={image_id} AND f.ignored=false"
     selected = f"f.person_id IN ({marks})"
     if match in ("all", "exact"):
         clause = f"(SELECT count(DISTINCT f.person_id) {faces} AND {selected})=?"
@@ -777,7 +776,7 @@ def list_edge(cursor, *, gallery=False):
 
 def visible_members(db, group_id):
     return db.execute(
-        "SELECT i.* FROM images i WHERE group_id=? AND hidden=0 AND detection='done' AND EXISTS(SELECT 1 FROM sources s JOIN posts p ON p.id=s.post_id WHERE s.image_id=i.id AND p.author IS NOT NULL AND p.published_at IS NOT NULL AND p.url IS NOT NULL) ORDER BY file_size DESC,id",
+        "SELECT i.* FROM images i WHERE group_id=? AND hidden=false AND detection='done' AND EXISTS(SELECT 1 FROM sources s JOIN posts p ON p.id=s.post_id WHERE s.image_id=i.id AND p.author IS NOT NULL AND p.published_at IS NOT NULL AND p.url IS NOT NULL) ORDER BY file_size DESC,id",
         (group_id,),
     ).fetchall()
 
@@ -787,8 +786,8 @@ def gallery_labels(db, ids):
     labels = {identifier: {} for identifier in ids}
     for face in db.execute(
         "SELECT f.image_id,p.id,p.name FROM people p JOIN faces f ON f.person_id=p.id "
-        f"WHERE f.ignored=0 AND f.image_id IN ({marks}) "
-        "ORDER BY f.image_id,json_extract(f.box,'$[0]') + json_extract(f.box,'$[2]') / 2.0,f.id", ids,
+        f"WHERE f.ignored=false AND f.image_id IN ({marks}) "
+        "ORDER BY f.image_id,f.box[1] + f.box[3] / 2.0,f.id", ids,
     ):
         labels[face['image_id']][face['id']] = dict(id=face['id'], name=face['name'])
     return {identifier: list(people.values()) for identifier, people in labels.items()}
@@ -813,13 +812,13 @@ def gallery_summaries(db, page):
     groups = [row['group_id'] for row in page]
     marks = ','.join('?' for _ in groups)
     images = {row['group_id']: row for row in db.execute(
-        f"SELECT i.* FROM public_groups g CROSS JOIN images i ON i.id=g.representative "
+        f"SELECT i.* FROM public_groups g JOIN images i ON i.id=g.representative "
         f"WHERE g.group_id IN ({marks})", groups,
     )}
     labels = gallery_labels(db, [image['id'] for image in images.values()])
     counts = dict(db.execute(
         f"SELECT i.group_id,count(DISTINCT s.post_id) FROM images i JOIN sources s ON s.image_id=i.id "
-        f"WHERE i.group_id IN ({marks}) AND i.hidden=0 AND i.detection='done' AND {complete_source_sql('i')} "
+        f"WHERE i.group_id IN ({marks}) AND i.hidden=false AND i.detection='done' AND {complete_source_sql('i')} "
         "GROUP BY i.group_id", groups,
     ))
     items = []
@@ -854,7 +853,7 @@ def source_record(row):
     source['key'] = social.post_key(row)
     source.pop('embed_id')
     try:
-        coauthors = json.loads(source.get("coauthors") or "[]")
+        coauthors = source.get("coauthors") or []
     except (TypeError, ValueError):
         coauthors = []
     source["coauthors"] = coauthors if isinstance(coauthors, list) else []
@@ -908,7 +907,7 @@ class PublicPost(BaseModel):
     embed_id: str | None
     author: str
     author_name: str | None
-    published_at: str
+    published_at: datetime
 
 
 class PostPage(BaseModel):
@@ -930,7 +929,7 @@ class PostDetail(BaseModel):
     platform: str
     author: str
     author_name: str | None
-    published_at: str
+    published_at: datetime
     url: str
     post_text: str | None
     coauthors: list[dict]
@@ -1009,7 +1008,7 @@ def posts(people: str = '', match: PeopleMatch = 'any', publishers: str = '',
         rows = [dict(row) for row in list_queries.post_rows(
             db, ids, match, source, args, include_no_faces, sort, edge, limit)]
         page = rows[:limit]
-        next_cursor = base64.urlsafe_b64encode(json.dumps([page[-1]['published_at'],page[-1]['id']]).encode()).decode() if len(rows) > limit else None
+        next_cursor = base64.urlsafe_b64encode(json.dumps([page[-1]['published_at'].isoformat(),page[-1]['id']]).encode()).decode() if len(rows) > limit else None
         return {'items': page, 'next_cursor': next_cursor}
 
 
@@ -1126,7 +1125,7 @@ def gallery_download_files(group_ids, reads, *, preflight=False):
             published_at = db.execute(
                 "SELECT p.published_at FROM images i JOIN sources s ON s.image_id=i.id "
                 "JOIN posts p ON p.id=s.post_id WHERE i.group_id=? "
-                "AND i.hidden=0 AND i.detection='done' AND p.author IS NOT NULL "
+                "AND i.hidden=false AND i.detection='done' AND p.author IS NOT NULL "
                 "AND p.published_at IS NOT NULL AND p.url IS NOT NULL "
                 "ORDER BY p.published_at,p.id LIMIT 1",
                 (group_id,),
@@ -1150,7 +1149,7 @@ def gallery_download_files(group_ids, reads, *, preflight=False):
                 variants.append(actual)
             continue
         actual, path, current = pin_public(reads, row, variant, recovery=recovery)
-        files.append((f"{group_id}-{media_name(current, actual)}", path, datetime.fromisoformat(published_at)))
+        files.append((f"{group_id}-{media_name(current, actual)}", path, published_at))
     with connect() as db:
         db.execute('BEGIN')
         for group_id, row, _ in selected:
@@ -1201,7 +1200,7 @@ def download_gallery(reads: MediaReads, groups: str = Query(min_length=1, max_le
 
 
 class PhotoDraw(BaseModel):
-    date: str
+    date: date
     group_id: int
     image_url: str
 
@@ -1288,7 +1287,7 @@ def detail(group_id: int, matched_post: int | None = None):
             source_record(r)
             for r in db.execute(
                 "SELECT DISTINCT p.* FROM images i JOIN sources s ON s.image_id=i.id JOIN posts p ON p.id=s.post_id "
-                "WHERE i.group_id=? AND i.hidden=0 AND i.detection='done' AND p.author IS NOT NULL "
+                "WHERE i.group_id=? AND i.hidden=false AND i.detection='done' AND p.author IS NOT NULL "
                 "AND p.published_at IS NOT NULL AND p.url IS NOT NULL ORDER BY p.published_at,p.id", (group_id,),
             )
         ]
@@ -1298,7 +1297,7 @@ def detail(group_id: int, matched_post: int | None = None):
         post_ids = set()
         for link in db.execute(
             "SELECT DISTINCT s.post_id,i.id AS image_id,i.width,i.height FROM images i JOIN sources s ON s.image_id=i.id "
-            f"WHERE i.group_id=? AND i.hidden=0 AND i.detection='done' AND {complete_source_sql('i')} ORDER BY i.id", (group_id,),
+            f"WHERE i.group_id=? AND i.hidden=false AND i.detection='done' AND {complete_source_sql('i')} ORDER BY i.id", (group_id,),
         ):
             post_ids.add(link['post_id'])
             if source := by_post.get(link['post_id']):
@@ -1306,9 +1305,9 @@ def detail(group_id: int, matched_post: int | None = None):
         matched = next((s for s in sources if s["id"] == matched_post), sources[0])
         faces, labels = [], {}
         for face in db.execute('SELECT f.id,f.box,f.revision,f.person_id,f.locked,p.name FROM faces f '
-                               'LEFT JOIN people p ON p.id=f.person_id WHERE f.image_id=? AND f.ignored=0 '
-                               "ORDER BY json_extract(f.box,'$[0]') + json_extract(f.box,'$[2]') / 2.0,f.id", (members[0]['id'],)):
-            item = dict(face, box=json.loads(face['box']))
+                               'LEFT JOIN people p ON p.id=f.person_id WHERE f.image_id=? AND f.ignored=false '
+                               'ORDER BY f.box[1] + f.box[3] / 2.0,f.id', (members[0]['id'],)):
+            item = dict(face)
             name = item.pop('name')
             if name is not None:
                 labels[item['person_id']] = dict(id=item['person_id'], name=name)
@@ -1331,7 +1330,7 @@ def detail(group_id: int, matched_post: int | None = None):
             matched_source=matched,
             members=[{**{key: member[key] for key in member.keys() if key not in media_cache.PRIVATE_FIELDS}, **media_urls(member)} for member in members],
             pending_feedback_count=db.execute(
-                "SELECT count(*) FROM images i JOIN feedback f ON f.image_id=i.id WHERE i.group_id=? AND i.hidden=0 "
+                "SELECT count(*) FROM images i JOIN feedback f ON f.image_id=i.id WHERE i.group_id=? AND i.hidden=false "
                 f"AND i.detection='done' AND {complete_source_sql('i')} AND f.status='pending'", (group_id,),
             ).fetchone()[0],
         )
@@ -1339,7 +1338,7 @@ def detail(group_id: int, matched_post: int | None = None):
 
 
 IMMUTABLE = "public, max-age=31536000, immutable"
-PUBLIC_IMAGE = "hidden=0 AND detection='done' AND EXISTS(SELECT 1 FROM sources s JOIN posts p ON p.id=s.post_id WHERE s.image_id=images.id AND p.author IS NOT NULL AND p.published_at IS NOT NULL AND p.url IS NOT NULL)"
+PUBLIC_IMAGE = "hidden=false AND detection='done' AND EXISTS(SELECT 1 FROM sources s JOIN posts p ON p.id=s.post_id WHERE s.image_id=images.id AND p.author IS NOT NULL AND p.published_at IS NOT NULL AND p.url IS NOT NULL)"
 
 
 def download_variant(row):
@@ -1563,8 +1562,8 @@ class FeedbackOutput(BaseModel):
     image_id: int
     content: str
     status: Literal["pending", "resolved"]
-    created_at: str
-    resolved_at: str | None
+    created_at: datetime
+    resolved_at: datetime | None
     face_id: int | None
     face_revision: int | None
     original_name: str | None
@@ -1602,8 +1601,8 @@ def feedback_page(db, ids, before_id, limit):
     image_ids = sorted({item['image_id'] for item in items if item['face_id'] is not None})
     if image_ids:
         numbers = dict(db.execute(f'''SELECT id,row_number() OVER (PARTITION BY image_id ORDER BY
-            json_extract(box,'$[0]') + json_extract(box,'$[2]') / 2.0,id) FROM faces
-            WHERE ignored=0 AND image_id IN ({placeholders(image_ids)})''', image_ids))
+            box[1] + box[3] / 2.0,id) FROM faces
+            WHERE ignored=false AND image_id IN ({placeholders(image_ids)})''', image_ids))
         for item in items:
             if item['face_id'] is not None:
                 item['face_number'] = numbers.get(item['face_id'])
@@ -1622,27 +1621,28 @@ def feedback_create(image_id: int, body: FeedbackInput, request: Request):
     except ValueError:
         pass
     with connect(True) as db:
-        now = time.time()
+        now = datetime.now(timezone.utc)
         row = db.execute("SELECT group_id FROM images WHERE id=?", (image_id,)).fetchone()
         if not row or image_id not in [m["id"] for m in visible_members(db, row["group_id"])]:
             fail("图片不存在", 404)
         secret = db.execute("SELECT value FROM private_config WHERE key='feedback_secret'").fetchone()[0]
         key = hmac.new(secret.encode(), host.encode(), hashlib.sha256).hexdigest()
-        db.execute("DELETE FROM feedback_submissions WHERE submitted_at<=?", (now - 86400,))
+        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(?,0))', (key,))
+        db.execute("DELETE FROM feedback_submissions WHERE submitted_at<=statement_timestamp()-interval '1 day'")
         timestamps = [r[0] for r in db.execute(
             "SELECT submitted_at FROM feedback_submissions WHERE ip_hash=? ORDER BY submitted_at", (key,)
         )]
         retry = 0
         for window, limit in zip((60, 86400), feedback_limits()):
-            recent = [t for t in timestamps if t > now - window]
+            recent = [t for t in timestamps if t > now - timedelta(seconds=window)]
             if len(recent) >= limit:
-                retry = max(retry, math.ceil(recent[-limit] + window - now))
+                retry = max(retry, math.ceil((recent[-limit] + timedelta(seconds=window) - now).total_seconds()))
         if retry:
             raise HTTPException(429, f"反馈提交过于频繁，请在 {retry} 秒后重试", headers={"Retry-After": str(retry)})
         original_name = suggested_name = None
         if body.face_id is not None:
             face = db.execute('SELECT f.revision,p.name FROM faces f LEFT JOIN people p ON p.id=f.person_id '
-                              'WHERE f.id=? AND f.image_id=? AND f.ignored=0', (body.face_id, image_id)).fetchone()
+                              'WHERE f.id=? AND f.image_id=? AND f.ignored=false', (body.face_id, image_id)).fetchone()
             if not face or not db.execute('SELECT 1 FROM public_groups WHERE representative=?', (image_id,)).fetchone():
                 fail('目标人脸已不可用，请刷新后再试', 404)
             if face['revision'] != body.face_revision:
@@ -1654,9 +1654,9 @@ def feedback_create(image_id: int, body: FeedbackInput, request: Request):
                     fail('建议人物已不存在', 409)
                 suggested_name = suggested['name']
         feedback_id = db.execute('INSERT INTO feedback(image_id,content,face_id,face_revision,original_name,'
-                                 'suggested_person_id,suggested_name,not_face) VALUES(?,?,?,?,?,?,?,?)',
+                                 'suggested_person_id,suggested_name,not_face) VALUES(?,?,?,?,?,?,?,?) RETURNING id',
                                  (image_id, body.content, body.face_id, body.face_revision, original_name,
-                                  body.suggested_person_id, suggested_name, body.not_face)).lastrowid
+                                  body.suggested_person_id, suggested_name, body.not_face)).fetchone()[0]
         db.execute("INSERT INTO feedback_submissions VALUES(?,?)", (key, now))
         return dict(db.execute("SELECT * FROM feedback WHERE id=?", (feedback_id,)).fetchone())
 
@@ -1711,7 +1711,7 @@ def feedback_admin(image_id: int, before_id: int | None = Query(None, ge=1), lim
         ids = [image_id]
         if scope == "group":
             require_active(db, image_id)
-            ids = [r[0] for r in db.execute("SELECT id FROM images WHERE group_id=? AND hidden=0", (row["group_id"],))]
+            ids = [r[0] for r in db.execute("SELECT id FROM images WHERE group_id=? AND hidden=false", (row["group_id"],))]
         return feedback_page(db, ids, before_id, limit)
 
 
@@ -1722,7 +1722,7 @@ def feedback_update(feedback_id: int, body: FeedbackStatus, _: None = Depends(ad
         if not row:
             fail("反馈不存在", 404)
         if row["status"] != body.status:
-            db.execute("UPDATE feedback SET status=?, resolved_at=CASE WHEN ?='resolved' THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE NULL END WHERE id=?", (body.status, body.status, feedback_id))
+            db.execute("UPDATE feedback SET status=?, resolved_at=CASE WHEN ?='resolved' THEN statement_timestamp() ELSE NULL END WHERE id=?", (body.status, body.status, feedback_id))
         return dict(db.execute("SELECT * FROM feedback WHERE id=?", (feedback_id,)).fetchone())
 
 
@@ -1745,7 +1745,7 @@ def feedback_apply(feedback_id: int, _: None = Depends(admin)):
         if not db.execute('SELECT 1 FROM public_groups WHERE representative=?', (row['image_id'],)).fetchone():
             fail('代表图已变化，请重新审核', 409)
         write_face_edit(db, row['face_id'], FaceEdit(person_id=row['suggested_person_id'], ignored=bool(row['not_face']), revision=row['face_revision']))
-        db.execute("UPDATE feedback SET status='resolved',resolved_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=?", (feedback_id,))
+        db.execute("UPDATE feedback SET status='resolved',resolved_at=statement_timestamp() WHERE id=?", (feedback_id,))
     return {'ok': True}
 
 
@@ -1763,7 +1763,7 @@ def admin_media(image_id: int, reads: MediaReads, thumbnail: bool = False, _: No
     while row and not row['hidden']:
         path = reads.pin(row, 'image')
         with connect() as db:
-            current = db.execute('SELECT * FROM images WHERE id=? AND hidden=0', (image_id,)).fetchone()
+            current = db.execute('SELECT * FROM images WHERE id=? AND hidden=false', (image_id,)).fetchone()
         if current and current['image_sha256'] == row['image_sha256']:
             return FileResponse(path, media_type=media_type(current, 'image'))
         row = current
@@ -1778,16 +1778,16 @@ def review_images(db, rows, *, grouped=False, game_ineligible=False):
     items = {row['id']: dict(row, faces=[], sources=[], pending_feedback_count=0) for row in rows}
     if not items:
         return []
-    face_filter = f'AND (f.ignored=1 OR (f.person_id IS NOT NULL AND {REVIEW_GAME_SCORE} < {GAME_THRESHOLD}))' if game_ineligible else ''
+    face_filter = f'AND (f.ignored=true OR (f.person_id IS NOT NULL AND {REVIEW_GAME_SCORE} < {GAME_THRESHOLD}))' if game_ineligible else ''
     for row in db.execute(f'''SELECT id,image_id,box,person_id,locked,ignored,candidates,revision,
             (embedding IS NOT NULL AND length(embedding)>0) AS has_embedding FROM faces f
-            WHERE image_id IN ({placeholders(items)}) {face_filter} ORDER BY image_id,json_extract(box,'$[0]') + json_extract(box,'$[2]') / 2.0,id''', list(items)):
+            WHERE image_id IN ({placeholders(items)}) {face_filter} ORDER BY image_id,box[1] + box[3] / 2.0,id''', list(items)):
         collection = 'deleted_faces' if game_ineligible and row['ignored'] else 'faces'
-        items[row['image_id']].setdefault(collection, []).append(dict(row, box=json.loads(row['box']), candidates=json.loads(row['candidates'])))
+        items[row['image_id']].setdefault(collection, []).append(dict(row, candidates=row['candidates']))
 
     by_owner = {item['group_id']: item for item in items.values()} if grouped else items
     owner = 'i.group_id' if grouped else 'i.id'
-    scope = f'{owner} IN ({placeholders(by_owner)})' + (' AND i.hidden=0' if grouped else '')
+    scope = f'{owner} IN ({placeholders(by_owner)})' + (' AND i.hidden=false' if grouped else '')
     owners = list(by_owner)
     if grouped:
         prefix, decisions = duplicate_review.scope_sql(owners)
@@ -1811,7 +1811,7 @@ def review_images(db, rows, *, grouped=False, game_ineligible=False):
                 item['incomplete_image_ids'].append(image_id)
 
     for row in db.execute(f'''SELECT {'DISTINCT' if grouped else ''} {owner} AS owner,i.id AS image_id,p.* FROM images i
-            CROSS JOIN sources s ON s.image_id=i.id CROSS JOIN posts p ON p.id=s.post_id WHERE {scope}
+            JOIN sources s ON s.image_id=i.id JOIN posts p ON p.id=s.post_id WHERE {scope}
             ORDER BY {owner},p.id,i.id''', owners):
         post = dict(row)
         sources = by_owner[post.pop('owner')]['sources']
@@ -1872,13 +1872,13 @@ def admin_images(
             key = f'(SELECT min(p.published_at) FROM {links} link JOIN posts p ON p.id=link.post_id WHERE {scope})'
             order = ('sort_key DESC' if sort == 'newest' else 'sort_key ASC') + ' NULLS LAST,owner_id'
         elif sort == 'confidence':
-            key = f'''(SELECT min(json_extract(candidate.value,'$.score'))
-                FROM faces f CROSS JOIN json_each(f.candidates) candidate WHERE f.image_id={representative}
-                AND f.ignored=0 AND f.locked=0 AND f.person_id=json_extract(candidate.value,'$.person_id'))'''
+            key = f'''(SELECT min((candidate.value->>'score')::double precision)
+                FROM faces f CROSS JOIN jsonb_array_elements(f.candidates) candidate WHERE f.image_id={representative}
+                AND f.ignored=false AND f.locked=false AND f.person_id=(candidate.value->>'person_id')::bigint)'''
             order = 'sort_key ASC NULLS LAST,owner_id'
         elif sort == 'unknown_faces':
             key = f'''(SELECT count(*) FROM faces WHERE image_id={representative}
-                AND ignored=0 AND locked=0 AND person_id IS NULL)'''
+                AND ignored=false AND locked=false AND person_id IS NULL)'''
             order = 'sort_key DESC,owner_id'
         limit, offset = 500, 0
         if page is not None:
@@ -1887,7 +1887,7 @@ def admin_images(
             limit, offset = page_size, (page - 1) * page_size
         sql = f'''WITH page AS MATERIALIZED (SELECT {owner} AS owner_id,{representative} AS image_id,{key} AS sort_key
             FROM {base}{where} ORDER BY {order} LIMIT ? OFFSET ?)
-            SELECT i.* FROM page CROSS JOIN images i ON i.id=page.image_id ORDER BY {order}'''
+            SELECT i.* FROM page JOIN images i ON i.id=page.image_id ORDER BY {order}'''
         rows = db.execute(sql, [*params, limit, offset])
         items = review_images(db, rows, grouped=grouped, game_ineligible=state == 'game_ineligible')
         if page is None:
@@ -1900,17 +1900,17 @@ def review_selection(state, image_id, start, end, people, match, publishers):
     if state not in (*REVIEW_FLAGS, 'game_ineligible', 'hidden', 'all'):
         fail("状态无效")
     grouped = state != "hidden"
-    conditions = [f'g.{state}=1' if state in REVIEW_FLAGS else ('1' if grouped else 'i.hidden=1')]
+    conditions = [f'g.{state}=1' if state in REVIEW_FLAGS else ('TRUE' if grouped else 'i.hidden=true')]
     if state == 'game_ineligible':
         conditions.append(f'g.min_game_score < {GAME_THRESHOLD}')
     params = []
     if image_id is not None:
-        conditions.append('g.group_id=(SELECT group_id FROM images WHERE id=? AND hidden=0)' if grouped else 'i.id=?')
+        conditions.append('g.group_id=(SELECT group_id FROM images WHERE id=? AND hidden=false)' if grouped else 'i.id=?')
         params.append(image_id)
     source, args = source_filter(accounts, *date_bounds(start, end))
     if source:
         if grouped:
-            conditions.append(f'g.group_id IN (SELECT link.group_id FROM posts p CROSS JOIN review_group_posts link ON link.post_id=p.id WHERE {source})')
+            conditions.append(f'g.group_id IN (SELECT link.group_id FROM posts p JOIN review_group_posts link ON link.post_id=p.id WHERE {source})')
         else:
             conditions.append(f'EXISTS(SELECT 1 FROM sources s JOIN posts p ON p.id=s.post_id WHERE s.image_id=i.id AND {source})')
         params.extend(args)
@@ -1931,9 +1931,9 @@ def review_selection(state, image_id, start, end, people, match, publishers):
 def trash_list(page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=100), _: None = Depends(admin)):
     with connect() as db:
         db.execute("BEGIN")
-        total = db.execute("SELECT count(*) FROM images WHERE hidden=1").fetchone()[0]
+        total = db.execute("SELECT count(*) FROM images WHERE hidden=true").fetchone()[0]
         page = min(page, max(1, (total + page_size - 1) // page_size))
-        rows = db.execute("SELECT * FROM images WHERE hidden=1 ORDER BY trashed_at DESC,id DESC LIMIT ? OFFSET ?", (page_size, (page - 1) * page_size)).fetchall()
+        rows = db.execute("SELECT * FROM images WHERE hidden=true ORDER BY trashed_at DESC,id DESC LIMIT ? OFFSET ?", (page_size, (page - 1) * page_size)).fetchall()
         items = review_images(db, rows)
         if items:
             ids = [item['id'] for item in items]
@@ -1981,10 +1981,10 @@ def person_from_face(
         before = {key: face[key] for key in ("id", "person_id", "ignored", "locked", "revision")}
         db.execute(
             "INSERT INTO review_history(face_id,before_json,after_revision) VALUES(?,?,?)",
-            (face_id, json.dumps(before), body.revision + 1),
+            (face_id, jsonb(before), body.revision + 1),
         )
         db.execute(
-            "UPDATE faces SET person_id=?,ignored=0,locked=1,revision=revision+1 WHERE id=?",
+            "UPDATE faces SET person_id=?,ignored=false,locked=true,revision=revision+1 WHERE id=?",
             (person_id, face_id),
         )
         if body.add_reference:
@@ -2018,7 +2018,7 @@ def write_face_edit(db, face_id: int, body: FaceEdit):
         fail("人物不存在")
     db.execute(
         "INSERT INTO review_history(face_id,before_json,after_revision) VALUES(?,?,?)",
-        (face_id, json.dumps(dict(old)), body.revision + 1),
+        (face_id, jsonb(dict(old)), body.revision + 1),
     )
     db.execute(
         "UPDATE faces SET person_id=?,ignored=?,locked=?,revision=revision+1 WHERE id=?",
@@ -2091,7 +2091,7 @@ def restore_face(face_id: int, body: RestoreFaceInput, _: None = Depends(admin))
             fail('人脸已更新，请刷新后再操作', 409)
         history = db.execute('SELECT before_json FROM review_history WHERE face_id=? AND after_revision=? ORDER BY id DESC LIMIT 1',
                              (face_id, body.revision)).fetchone()
-        before = json.loads(history[0]) if history else {}
+        before = history[0] if history else {}
         write_face_edit(db, face_id, FaceEdit(revision=body.revision, person_id=before.get('person_id'), locked=bool(before.get('locked')) and not before.get('ignored')))
     return {'ok': True}
 
@@ -2109,7 +2109,7 @@ def undo(face_id: int, _: None = Depends(admin)):
         ).fetchone()
         if not history or not current or current[0] != history["after_revision"]:
             fail("此修改已不能撤销", 409)
-        old = json.loads(history["before_json"])
+        old = history["before_json"]
         db.execute(
             "UPDATE faces SET person_id=?,ignored=?,locked=?,revision=revision+1 WHERE id=?",
             (old["person_id"], old["ignored"], old["locked"], face_id),
@@ -2142,7 +2142,7 @@ def add_face(image_id: int, body: BoxInput, _: None = Depends(admin)):
             fail("人物不存在")
         db.execute(
             "INSERT INTO faces(image_id,box,person_id,locked) VALUES(?,?,?,?)",
-            (image_id, json.dumps(body.box), body.person_id, body.person_id is not None),
+            (image_id, body.box, body.person_id, body.person_id is not None),
         )
         db.execute(
             "UPDATE images SET detection='done',error=NULL WHERE id=?", (image_id,)
@@ -2259,13 +2259,9 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
             except ValueError as e:
                 fail(str(e))
             task = db.execute(
-                "INSERT INTO tasks(kind,payload) VALUES('import',?)",
-                (
-                    json.dumps(
-                        {"directory": body.directory, "start": start, "end": end}
-                    ),
-                ),
-            ).lastrowid
+                "INSERT INTO tasks(kind,payload) VALUES('import',?) RETURNING id",
+                (jsonb({"directory": body.directory, "start": start, "end": end}),),
+            ).fetchone()[0]
             results.append(
                 {"value": body.directory, "status": "queued", "task_id": task}
             )
@@ -2290,8 +2286,8 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
             seen.add(url)
             scope = effective_scope(url, body.scope.model_dump())
             active = db.execute(
-                "SELECT id FROM tasks WHERE kind='download' AND json_extract(payload,'$.url')=? AND json_extract(payload,'$.start') IS ? AND json_extract(payload,'$.end') IS ? AND coalesce(json_extract(payload,'$.hashtags'),'[]')=json(?) AND coalesce(json_extract(payload,'$.scope'),'{}')=json(?) AND status IN ('queued','running')",
-                (url, start, end, json.dumps(body.hashtags, ensure_ascii=False), json.dumps(scope)),
+                "SELECT id FROM tasks WHERE kind='download' AND payload->>'url'=? AND payload->>'start' IS NOT DISTINCT FROM ? AND payload->>'end' IS NOT DISTINCT FROM ? AND coalesce(payload->'hashtags','[]'::jsonb)=? AND coalesce(payload->'scope','{}'::jsonb)=? AND status IN ('queued','running')",
+                (url, start, end, jsonb(body.hashtags), jsonb(scope)),
             ).fetchone()
             if active:
                 results.append(
@@ -2299,10 +2295,10 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
                 )
                 continue
             task = db.execute(
-                "INSERT INTO tasks(kind,payload,tier) VALUES('download',?,?)",
-                (json.dumps({"url": url, "start": start, "end": end, "hashtags": body.hashtags, "scope": scope}, ensure_ascii=False),
+                "INSERT INTO tasks(kind,payload,tier) VALUES('download',?,?) RETURNING id",
+                (jsonb({"url": url, "start": start, "end": end, "hashtags": body.hashtags, "scope": scope}),
                  'bulk' if bulk else None),
-            ).lastrowid
+            ).fetchone()[0]
             results.append({"value": url, "status": "queued", "task_id": task})
     return results
 
@@ -2332,7 +2328,7 @@ def tasks(
     if types:
         conditions.insert(0, '(' + ' OR '.join(types) + ')')
     if has_imported is not None:
-        conditions.append("(kind IN ('download','monitor','import') AND coalesce(json_extract(result,'$.imported'),0)>0) = ?")
+        conditions.append("(kind IN ('download','monitor','import') AND coalesce((result->>'imported')::bigint,0)>0)::int = ?")
         params.append(has_imported)
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     with connect() as db:
@@ -2343,34 +2339,34 @@ def tasks(
             dict(r, download_accounts=[])
             for r in db.execute(
                 f"""SELECT *,{download_accounts.ACCOUNT_READY} AS account_ready,runtime_seconds + CASE WHEN status='running' THEN
-                    max(0,unixepoch()-unixepoch(coalesce(round_started_at,started_at))) ELSE 0 END AS elapsed_seconds,
-                    CASE WHEN status='running' THEN max(0,unixepoch()-unixepoch(round_started_at)) END AS round_seconds
+                    greatest(0,trunc(extract(epoch FROM statement_timestamp()))::bigint-extract(epoch FROM coalesce(round_started_at,started_at)::timestamptz)::bigint) ELSE 0 END AS elapsed_seconds,
+                    CASE WHEN status='running' THEN greatest(0,trunc(extract(epoch FROM statement_timestamp()))::bigint-extract(epoch FROM round_started_at::timestamptz)::bigint) END AS round_seconds
                     FROM tasks t""" + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
                 [*params, page_size, (page - 1) * page_size],
             )
         ]
         if items:
             for item in items:
-                if item['retry_info']:
-                    item['retry_info'] = json.loads(item['retry_info'])
+                if item['retry_info'] is None:
+                    item['retry_info'] = {}
                 if not item.pop('account_ready') and item['status'] == 'queued':
                     item['stage'] = '等待可用下载账号'
             by_id = {item['id']: item for item in items}
             placeholders = ','.join('?' for _ in items)
             bindings = db.execute(f'''SELECT b.task_id,b.platform,b.account_id,a.alias FROM download_bindings b
                 LEFT JOIN download_accounts a ON a.id=b.account_id
-                WHERE b.task_id IN ({placeholders}) AND b.reassign=0 ORDER BY b.task_id,b.platform''', list(by_id))
+                WHERE b.task_id IN ({placeholders}) AND b.reassign=false ORDER BY b.task_id,b.platform''', list(by_id))
             for task_id, platform, account_id, alias in bindings:
                 by_id[task_id]['download_accounts'].append(dict(platform=platform, id=account_id, alias=alias))
         return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 def record_task_retry(db, row, task_ids):
-    previous = json.loads(row['retry_info']) if row['retry_info'] else {}
+    previous = row['retry_info'] or {}
     if task_ids and task_ids == previous.get('task_ids'):
         return previous
     info = {'count': previous.get('count', 0) + 1, 'task_ids': task_ids}
-    db.execute('UPDATE tasks SET retry_info=? WHERE id=?', (json.dumps(info), row['id']))
+    db.execute('UPDATE tasks SET retry_info=? WHERE id=?', (jsonb(info), row['id']))
     return info
 
 
@@ -2384,12 +2380,12 @@ def task_action(
             fail("任务不存在", 404)
         if action == "cancel":
             db.execute(
-                "UPDATE tasks SET cancel_requested=1,finished_at=CASE WHEN status='queued' THEN strftime('%Y-%m-%dT%H:%M:%SZ','now') ELSE finished_at END,stage=CASE WHEN status='queued' THEN '已取消' ELSE stage END,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE id=? AND status IN ('queued','running')",
+                "UPDATE tasks SET cancel_requested=true,finished_at=CASE WHEN status='queued' THEN statement_timestamp() ELSE finished_at END,stage=CASE WHEN status='queued' THEN '已取消' ELSE stage END,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END WHERE id=? AND status IN ('queued','running')",
                 (task_id,),
             )
         elif row["status"] in ("failed", "cancelled"):
             if row['subtype'] == 'cache_restore':
-                batch = json.loads(row['payload']).get('batch_id')
+                batch = row['payload'].get('batch_id')
                 if not batch:
                     restore = queue_original_restore(db)
                     task_ids = [source['id'] for source in restore['sources']]
@@ -2398,16 +2394,16 @@ def task_action(
                 latest = cache_status.latest_restore(db)
                 if latest['id'] != batch and latest['status'] in ('queued', 'running'):
                     fail('另一个全库恢复批次正在进行', 409)
-            if row['kind'] == 'avatar' and db.execute("SELECT 1 FROM tasks WHERE kind='avatar' AND payload=? AND status IN ('queued','running')", (row['payload'],)).fetchone():
+            if row['kind'] == 'avatar' and db.execute("SELECT 1 FROM tasks WHERE kind='avatar' AND payload=? AND status IN ('queued','running')", (jsonb(row['payload']),)).fetchone():
                 fail('已有头像更新任务', 409)
             if row["kind"] == "monitor":
                 from .monitors import enqueue
-                tid = enqueue(db, json.loads(row["payload"])["monitor_id"], retry=row)
+                tid = enqueue(db, row["payload"]["monitor_id"], retry=row)
                 info = record_task_retry(db, row, [tid])
                 return {'ok': True, 'task_id': tid, 'task': {'id': task_id, 'retry_info': info}}
             if row["kind"] in ("detect", "rematch"):
                 require_active(db, row["image_id"])
-            if row['subtype'] == 'trash_restore' and not db.execute("SELECT 1 FROM images WHERE id=? AND hidden=1", (row['image_id'],)).fetchone():
+            if row['subtype'] == 'trash_restore' and not db.execute("SELECT 1 FROM images WHERE id=? AND hidden=true", (row['image_id'],)).fetchone():
                 fail("图片已恢复，无需重试", 409)
             if (
                 row["kind"] in ("rematch", "restore")
@@ -2419,7 +2415,7 @@ def task_action(
                 fail("该图片已有同类活动任务", 409)
             download_accounts.retry_bindings(db, task_id, task_id)
             db.execute(
-                f"UPDATE tasks SET status='queued',started_at=NULL,round_started_at=NULL,runtime_seconds=NULL,finished_at=NULL,stage='等待重试',error=NULL,cancel_requested=0,stalled_rounds=0,download_after=0,done=CASE WHEN kind='download' OR subtype='cache_restore' THEN done ELSE 0 END,total=0,speed=0,queue_rank_at={NEXT_RANK} WHERE id=?",
+                f"UPDATE tasks SET status='queued',started_at=NULL,round_started_at=NULL,runtime_seconds=NULL,finished_at=NULL,stage='等待重试',error=NULL,cancel_requested=false,stalled_rounds=0,download_after=NULL,done=CASE WHEN kind='download' OR subtype='cache_restore' THEN done ELSE 0 END,total=0,speed=0,queue_rank_at={NEXT_RANK} WHERE id=?",
                 (task_id,),
             )
             if row['subtype'] == 'cache_restore':
@@ -2572,7 +2568,7 @@ def duplicate_backfill_status(_: None = Depends(admin)):
     with connect() as db:
         db.execute('BEGIN')
         progress = db.execute('''SELECT count(*) FILTER (WHERE phase=0) AS to_index,
-            count(*) FILTER (WHERE phase=1) AS to_check, count(*) FILTER (WHERE retry_at>unixepoch()) AS deferred
+            count(*) FILTER (WHERE phase=1) AS to_check, count(*) FILTER (WHERE retry_at>statement_timestamp()) AS deferred
             FROM duplicate_backfill''').fetchone()
         outcomes = dict(db.execute('SELECT outcome,count(*) FROM duplicate_checks WHERE version=? GROUP BY outcome', (VERSION,)))
     return dict(progress, version=VERSION, pairs=outcomes)
@@ -2596,13 +2592,13 @@ def duplicates(
             queries.append(f'SELECT a,b,decision,score FROM ({duplicate_review.pending_sql(decisions)})')
         if decision != 'pending':
             history_filter = "decision IN ('auto','merge','separate')" if decision is None else 'decision=?'
-            queries.append(f'''SELECT d.* {duplicate_review.joined(decisions)} WHERE l.hidden=0 AND r.hidden=0
+            queries.append(f'''SELECT d.* {duplicate_review.joined(decisions)} WHERE l.hidden=false AND r.hidden=false
                 AND {history_filter}''')
             if decision is not None:
                 params.append(decision)
         matching = ' FROM (' + ' UNION ALL '.join(queries) + ')'
         limit, offset = 500, 0
-        ordering = "ORDER BY decision='pending' DESC, CASE WHEN decision='pending' THEN score END DESC, a,b"
+        ordering = "ORDER BY decision='pending' DESC, CASE WHEN decision='pending' THEN score END DESC NULLS LAST, a,b"
         if page is not None:
             total = db.execute(prefix + 'SELECT count(*)' + matching, params).fetchone()[0]
             if len(pair) == 2:
@@ -2620,12 +2616,12 @@ def duplicates(
             for pair in result:
                 record = evidence.get((pair['a'], pair['b']))
                 pair['match_type'] = record['kind'] if record and record['rects'] else None
-                pair['overlap_rects'] = json.loads(record['rects']) if record and record['rects'] else None
+                pair['overlap_rects'] = record['rects'] if record else None
         ids = sorted({pair[key] for pair in result for key in ('a', 'b')})
         if ids:
             marks = placeholders(ids)
             images = {row['id']: dict(row, people=[], sources=[]) for row in db.execute(f'SELECT * FROM images WHERE id IN ({marks})', ids)}
-            for row in db.execute(f'SELECT DISTINCT f.image_id,p.* FROM faces f JOIN people p ON p.id=f.person_id WHERE f.image_id IN ({marks}) AND f.ignored=0 ORDER BY f.image_id,p.id', ids):
+            for row in db.execute(f'SELECT DISTINCT f.image_id,p.* FROM faces f JOIN people p ON p.id=f.person_id WHERE f.image_id IN ({marks}) AND f.ignored=false ORDER BY f.image_id,p.id', ids):
                 person = dict(row)
                 images[person.pop('image_id')]['people'].append(person)
             for row in db.execute(f'SELECT s.image_id,p.* FROM sources s JOIN posts p ON p.id=s.post_id WHERE s.image_id IN ({marks}) ORDER BY s.image_id,s.id', ids):
@@ -2671,7 +2667,7 @@ def duplicate_action(body: DuplicateInput, _: None = Depends(admin)):
                     "INSERT INTO duplicate_decisions(a,b,decision) VALUES(?,?,'separate') ON CONFLICT(a,b) DO UPDATE SET decision='separate'",
                     tuple(sorted((other[0], body.b))),
                 )
-            group = db.execute("INSERT INTO duplicate_groups DEFAULT VALUES").lastrowid
+            group = db.execute("INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id").fetchone()[0]
             db.execute("UPDATE images SET group_id=? WHERE id=?", (group, body.b))
         db.execute(
             "INSERT INTO duplicate_decisions(a,b,decision) VALUES(?,?,?) ON CONFLICT(a,b) DO UPDATE SET decision=excluded.decision",

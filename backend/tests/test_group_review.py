@@ -3,6 +3,7 @@ import json
 import pytest
 from PIL import Image
 from app import db, importer
+from app.database import jsonb
 from test_workflows import client, image, recycle
 from test_trash import photo, run_restore
 
@@ -14,8 +15,8 @@ def seed():
         large = image(conn, group=group)
         conn.execute('UPDATE images SET file_size=100 WHERE id=?', (small,))
         conn.execute('UPDATE images SET file_size=200 WHERE id=?', (large,))
-        alice = conn.execute("INSERT INTO people(name) VALUES('Alice')").lastrowid
-        bob = conn.execute("INSERT INTO people(name) VALUES('Bob')").lastrowid
+        alice = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
+        bob = conn.execute("INSERT INTO people(name) VALUES('Bob') RETURNING id").fetchone()[0]
         conn.execute('UPDATE faces SET person_id=? WHERE image_id=?', (alice, small))
         conn.execute('UPDATE faces SET person_id=? WHERE image_id=?', (bob, large))
     return small, large, group, alice, bob
@@ -36,17 +37,17 @@ def test_review_sort_before_pagination(client):
         conn.execute("UPDATE posts SET published_at='2026-03-01T00:00:00Z' WHERE id IN (SELECT post_id FROM sources WHERE image_id=?)", (rep,))
         for image_id, score in [(member, 0.1), (rep, 0.9), (later, 0.7), (tied, 0.7)]:
             conn.execute('UPDATE faces SET person_id=?,candidates=? WHERE image_id=?',
-                         (person, json.dumps([{'person_id': person, 'score': score}]), image_id))
+                         (person, jsonb([{'person_id': person, 'score': score}]), image_id))
         conn.execute('UPDATE faces SET candidates=? WHERE image_id=?',
-                     (json.dumps([{'person_id': other, 'score': 0.95}, {'person_id': person, 'score': 0.7}]), later))
+                     (jsonb([{'person_id': other, 'score': 0.95}, {'person_id': person, 'score': 0.7}]), later))
         conn.execute('UPDATE faces SET person_id=?,candidates=? WHERE image_id=?',
-                     (person, json.dumps([{'person_id': other, 'score': 0.1}]), missing))
+                     (person, jsonb([{'person_id': other, 'score': 0.1}]), missing))
         for image_id, score, locked, ignored, identity in [
-            (rep, 0.8, 0, 0, person), (tied, 0.6, 0, 0, person), (rep, 0.1, 1, 0, person),
-            (rep, 0.2, 0, 1, person), (rep, 0.3, 0, 0, None),
+            (rep, 0.8, False, False, person), (tied, 0.6, False, False, person), (rep, 0.1, True, False, person),
+            (rep, 0.2, False, True, person), (rep, 0.3, False, False, None),
         ]:
-            conn.execute("INSERT INTO faces(image_id,box,person_id,candidates,locked,ignored) VALUES(?,'[0,0,10,10]',?,?,?,?)",
-                         (image_id, identity, json.dumps([{'person_id': person, 'score': score}]), locked, ignored))
+            conn.execute("INSERT INTO faces(image_id,box,person_id,candidates,locked,ignored) VALUES(?,ARRAY[0,0,10,10],?,?,?,?)",
+                         (image_id, identity, jsonb([{'person_id': person, 'score': score}]), locked, ignored))
     for sort, expected in [('default', [rep, missing, later, tied]), ('newest', [later, tied, rep, missing]),
                            ('oldest', [rep, later, tied, missing]), ('confidence', [tied, later, rep, missing])]:
         pages = [listing(client, 'all', sort=sort, page=number, page_size=2) for number in (1, 2)]
@@ -59,8 +60,8 @@ def test_unknown_face_sort_counts_only_unresolved_representative_faces(client):
         first_tie = image(conn)
         second_tie = image(conn)
         most = image(conn)
-        conn.executemany("INSERT INTO faces(image_id,box,locked,ignored) VALUES(?,'[0,0,10,10]',?,?)",
-                         [(member, 0, 0), (rep, 1, 0), (rep, 0, 1), (most, 0, 0)])
+        conn.executemany("INSERT INTO faces(image_id,box,locked,ignored) VALUES(?,ARRAY[0,0,10,10],?,?)",
+                         [(member, False, False), (rep, True, False), (rep, False, True), (most, False, False)])
     pages = [listing(client, 'all', sort='unknown_faces', page=number, page_size=2) for number in (1, 2)]
     assert [item['id'] for page in pages for item in page['items']] == [most, first_tie, second_tie, rep]
 
@@ -87,7 +88,7 @@ def test_confirm_only_representative_and_resolve_member_links(client):
 def test_member_face_problems_do_not_change_representative(client, state):
     small, large, _, _, _ = seed()
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET locked=1 WHERE image_id=?', (large,))
+        conn.execute('UPDATE faces SET locked=true WHERE image_id=?', (large,))
         if state == 'unknown':
             conn.execute('UPDATE faces SET person_id=NULL WHERE image_id=?', (small,))
         elif state == 'no_faces':
@@ -101,13 +102,13 @@ def test_member_face_problems_do_not_change_representative(client, state):
 def test_sources_feedback_grouped_without_changing_ownership(client):
     small, large, group, _, _ = seed()
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET locked=1')
+        conn.execute('UPDATE faces SET locked=true')
         hidden = image(conn, group=group)
-        conn.execute('UPDATE images SET hidden=1,file_size=999 WHERE id=?', (hidden,))
+        conn.execute('UPDATE images SET hidden=true,file_size=999 WHERE id=?', (hidden,))
         post = conn.execute('SELECT post_id FROM sources WHERE image_id=?', (small,)).fetchone()[0]
         conn.execute('INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,?)', (large, post, 'shared'))
         conn.execute('UPDATE posts SET author=NULL WHERE id=?', (post,))
-        feedback = [conn.execute("INSERT INTO feedback(image_id,content) VALUES(?,?)", (i, str(i))).lastrowid for i in [small, large, hidden]]
+        feedback = [conn.execute("INSERT INTO feedback(image_id,content) VALUES(?,?) RETURNING id", (i, str(i))).fetchone()[0] for i in [small, large, hidden]]
     item = listing(client)[0]
     assert item['id'] == large and item['member_count'] == 2
     assert item['incomplete_image_ids'] == [small]
@@ -143,7 +144,7 @@ def test_public_labels_filters_and_no_faces_use_same_representative(client):
         conn.execute("UPDATE posts SET author='bob' WHERE id IN (SELECT post_id FROM sources WHERE image_id=?)", (large,))
     assert gallery(publishers='x:alice')[0]['image_id'] == large
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET ignored=1 WHERE image_id=?', (large,))
+        conn.execute('UPDATE faces SET ignored=true WHERE image_id=?', (large,))
     assert gallery() == []
     assert gallery(include_no_faces='true')[0]['people'] == []
     assert listing(client, 'no_faces')[0]['id'] == large
@@ -172,7 +173,7 @@ def test_public_falls_back_until_largest_is_eligible(client, unready):
 def test_merge_split_and_size_ties_keep_physical_results(client, split_largest):
     small, large, group, alice, bob = seed()
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET locked=1')
+        conn.execute('UPDATE faces SET locked=true')
         conn.execute('UPDATE images SET file_size=200 WHERE id=?', (small,))
     assert listing(client, 'all')[0]['id'] == small
     with db.connect(True) as conn:
@@ -224,7 +225,7 @@ def test_large_group_not_truncated_before_group_limit(client):
             image(conn, group=group)
         for _ in range(500):
             image(conn)
-        conn.execute('UPDATE faces SET locked=1 WHERE image_id=?', (large,))
+        conn.execute('UPDATE faces SET locked=true WHERE image_id=?', (large,))
     rows = listing(client, 'all')
     assert len(rows) == 500
     assert rows[0]['member_count'] == 507
@@ -244,7 +245,7 @@ def test_import_new_copy_and_selective_restore(client, tmp_path, monkeypatch):
     first, _, _ = photo(tmp_path, monkeypatch, '1', 'red')
     with db.connect(True) as conn:
         group = conn.execute('SELECT group_id FROM images WHERE id=?', (first,)).fetchone()[0]
-        conn.execute("INSERT INTO faces(image_id,box,locked) VALUES(?,'[0,0,10,10]',1)", (first,))
+        conn.execute("INSERT INTO faces(image_id,box,locked) VALUES(?,ARRAY[0,0,10,10],true)", (first,))
     assert listing(client) == []
     monkeypatch.setattr(importer, 'deduplicate', deduplicate)
     monkeypatch.setattr(importer, 'phash', lambda _: '0')
@@ -264,7 +265,7 @@ def test_import_new_copy_and_selective_restore(client, tmp_path, monkeypatch):
     assert listing(client, 'all')[0]['id'] == first
     assert run_restore(client, second)['status'] == 'done'
     with db.connect() as conn:
-        expected = conn.execute('SELECT id FROM images WHERE hidden=0 ORDER BY file_size DESC,id LIMIT 1').fetchone()[0]
+        expected = conn.execute('SELECT id FROM images WHERE hidden=false ORDER BY file_size DESC,id LIMIT 1').fetchone()[0]
         assert conn.execute('SELECT locked FROM faces WHERE image_id=?', (first,)).fetchone()[0] == 1
     assert expected == second
     assert listing(client, 'all')[0]['id'] == second
@@ -276,7 +277,7 @@ def test_review_dates_match_active_member_sources_and_same_post(client):
         conn.execute("UPDATE settings SET value='Asia/Shanghai' WHERE key='timezone'")
         conn.execute("UPDATE posts SET published_at='2026-01-01T16:00:00Z' WHERE id IN (SELECT post_id FROM sources WHERE image_id=?)", (small,))
         hidden = image(conn, date="2026-02-01T00:00:00Z", group=group)
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (hidden,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (hidden,))
         missing = image(conn, date=None)
     assert [row['id'] for row in listing(client, start='2026-01-02T00:00:00+08:00', end='2026-01-03T00:00:00+08:00')] == [large]
     assert listing(client, image_id=small, start='2026-01-02T00:00:00+08:00')[0]['id'] == large
@@ -307,23 +308,23 @@ def test_review_dates_use_exclusive_end_and_validate_range(client):
 def test_repeated_person_counts_only_visible_faces_on_the_representative(client):
     small, large, _, alice, bob = seed()
     with db.connect(True) as conn:
-        conn.executemany("INSERT INTO faces(image_id,box,person_id) VALUES(?,'[]',?)",
+        conn.executemany("INSERT INTO faces(image_id,box,person_id) VALUES(?,ARRAY[]::double precision[],?)",
                          [(small, bob), (small, bob), (large, alice), (large, None), (large, None)])
-        extra = conn.execute("INSERT INTO faces(image_id,box,person_id,ignored) VALUES(?,'[]',?,1)",
-                             (large, bob)).lastrowid
-        conn.execute('UPDATE faces SET locked=1')
+        extra = conn.execute("INSERT INTO faces(image_id,box,person_id,ignored) VALUES(?,ARRAY[]::double precision[],?,true) RETURNING id",
+                             (large, bob)).fetchone()[0]
+        conn.execute('UPDATE faces SET locked=true')
     assert listing(client, 'repeated_person') == []
     assert listing(client) == []
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET ignored=0,locked=0 WHERE id=?', (extra,))
+        conn.execute('UPDATE faces SET ignored=false,locked=false WHERE id=?', (extra,))
     assert [row['id'] for row in listing(client, 'repeated_person')] == [large]
     assert [row['id'] for row in listing(client)] == [large]
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET locked=1 WHERE id=?', (extra,))
+        conn.execute('UPDATE faces SET locked=true WHERE id=?', (extra,))
     assert listing(client, 'repeated_person') == []
     assert listing(client) == []
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET locked=0 WHERE image_id=? AND person_id=?', (large, alice))
+        conn.execute('UPDATE faces SET locked=false WHERE image_id=? AND person_id=?', (large, alice))
     assert listing(client, 'repeated_person') == []
     assert [row['id'] for row in listing(client)] == [large]
 
@@ -331,17 +332,17 @@ def test_repeated_person_counts_only_visible_faces_on_the_representative(client)
 def test_game_ineligible_filters_labeled_faces_without_marking_for_review(client):
     small, large, _, alice, bob = seed()
     def scores(person, score):
-        return json.dumps([{'person_id': person, 'score': score}])
+        return jsonb([{'person_id': person, 'score': score}])
 
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET locked=1')
+        conn.execute('UPDATE faces SET locked=true')
         conn.execute('UPDATE faces SET candidates=? WHERE image_id=?', (scores(bob, .3), large))
-        conn.executemany("INSERT INTO faces(image_id,box,person_id,locked,ignored) VALUES(?,'[]',?,1,?)",
-                         [(large, None, 0), (large, alice, 1)])
+        conn.executemany("INSERT INTO faces(image_id,box,person_id,locked,ignored) VALUES(?,ARRAY[]::double precision[],?,true,?)",
+                         [(large, None, False), (large, alice, True)])
     assert listing(client, 'game_ineligible') == []
     with db.connect(True) as conn:
-        face = conn.execute("INSERT INTO faces(image_id,box,person_id,locked,candidates) VALUES(?,'[]',?,1,?)",
-                            (large, alice, scores(alice, .9))).lastrowid
+        face = conn.execute("INSERT INTO faces(image_id,box,person_id,locked,candidates) VALUES(?,ARRAY[]::double precision[],?,true,?) RETURNING id",
+                            (large, alice, scores(alice, .9))).fetchone()[0]
     for feature, candidates in [(None, scores(alice, .9)), (b'x', scores(bob, .9)), (b'x', scores(alice, .299))]:
         with db.connect(True) as conn:
             conn.execute('UPDATE faces SET embedding=?,candidates=? WHERE id=?', (feature, candidates, face))
@@ -366,10 +367,10 @@ def test_review_people_use_representative_and_ignore_ignored_faces(client):
     assert listing(client, people=f'{alice},{bob}', match='any')[0]['id'] == large
     assert listing(client, people=f'{alice},{bob}', match='all') == []
     with db.connect(True) as conn:
-        conn.execute("INSERT INTO faces(image_id,box,person_id) VALUES(?, '[0,0,10,10]', ?)", (large, alice))
+        conn.execute("INSERT INTO faces(image_id,box,person_id) VALUES(?, ARRAY[0,0,10,10], ?)", (large, alice))
     assert listing(client, people=f'{alice},{bob}', match='all')[0]['id'] == large
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET ignored=1 WHERE image_id=? AND person_id=?', (large, alice))
+        conn.execute('UPDATE faces SET ignored=true WHERE image_id=? AND person_id=?', (large, alice))
     assert listing(client, people=f'{alice},{bob}', match='all') == []
 
 

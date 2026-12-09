@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 from app import db, review_packages as packages, review_results as results, worker
+from app.database import jsonb
 from test_workflows import client, image
 
 BASE = '/api/v1/admin/review-packages'
@@ -154,9 +155,9 @@ def test_export_waits_for_references_and_concurrent_display_recovery(client, mon
         for identifier in (first, second, reference):
             source = sources[identifier] = tmp_path / f'input-{identifier}.png'
             Image.new('RGB', (100, 100), (identifier, 0, 0)).save(source)
-            conn.execute('''UPDATE images SET filename=?, original_filename=?, sha256=?, image_evicted=1,
-                original_evicted=1 WHERE id=?''', (f'{identifier}.jpg', source.name, db.file_hash(source), identifier))
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice')").lastrowid
+            conn.execute('''UPDATE images SET filename=?, original_filename=?, sha256=?, image_evicted=true,
+                original_evicted=true WHERE id=?''', (f'{identifier}.jpg', source.name, db.file_hash(source), identifier))
+        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
         conn.execute('''INSERT INTO reference_images(person_id,face_id,image_id,embedding,model_version)
             SELECT ?,id,image_id,embedding,model_version FROM faces WHERE image_id=?''', (person, reference))
 
@@ -182,7 +183,7 @@ def test_export_waits_for_references_and_concurrent_display_recovery(client, mon
 def test_export_fails_if_required_display_cannot_be_recovered(client):
     identifier, = seed()
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET filename='missing.jpg', image_evicted=1, original_lost=1 WHERE id=?", (identifier,))
+        conn.execute("UPDATE images SET filename='missing.jpg', image_evicted=true, original_lost=true WHERE id=?", (identifier,))
     batch = export(client, expected_status='failed')
     assert not list(packages.directory().glob(batch + '.*'))
 
@@ -253,7 +254,7 @@ def test_optional_agent_confidence(client):
 def test_create_person_with_groups(client):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        group = conn.execute("INSERT INTO groups(name) VALUES('Speakers')").lastrowid
+        group = conn.execute("INSERT INTO groups(name) VALUES('Speakers') RETURNING id").fetchone()[0]
     batch = export(client)
     with zipfile.ZipFile(packages.directory() / (batch + '.zip')) as archive:
         manifest = json.loads(archive.read('manifest.json'))
@@ -277,14 +278,14 @@ def test_create_person_with_groups(client):
 def test_create_person_does_not_use_replacement_group(client):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        group = conn.execute("INSERT INTO groups(name) VALUES('Original')").lastrowid
+        group = conn.execute("INSERT INTO groups(name) VALUES('Original') RETURNING id").fetchone()[0]
     batch = export(client)
     op = suggestion('create_person', 'person', identifier, person_id='new:p', name='Person',
                     group_ids=[group], new_groups=['Guests'])
     assert upload(client, batch, [op])['added'] == 1
     with db.connect(True) as conn:
         conn.execute('DELETE FROM groups WHERE id=?', (group,))
-        assert conn.execute("INSERT INTO groups(name) VALUES('Replacement')").lastrowid == group
+        conn.execute("INSERT INTO groups(id,name) VALUES(?,'Replacement')", (group,))
     item, = queue(client)
     assert 'Original（已删除）' in item['proposed'] and 'Replacement' not in item['proposed']
     assert decide(client, item)['failures']
@@ -329,7 +330,7 @@ def test_localized_person_and_additive_edits(client):
     person = client.post('/api/v1/admin/people', json={'name': '甲', 'new_groups': ['原组'],
                          'accounts': [{'platform': 'x', 'username': 'original'}]}).json()['id']
     with db.connect(True) as conn:
-        group = conn.execute("INSERT INTO groups(name) VALUES('嘉宾')").lastrowid
+        group = conn.execute("INSERT INTO groups(name) VALUES('嘉宾') RETURNING id").fetchone()[0]
     batch = export(client)
     account = {'platform': 'instagram', 'username': 'alice'}
     create = suggestion('create_person', 'create', identifier, person_id='new:b', name='乙', name_ja='オツ',
@@ -409,10 +410,6 @@ def test_import_returns_before_processing_and_resumes_after_restart(client, monk
     assert job['status'] == 'done' and job['recorded'] == 1
     with db.connect(True) as conn:
         assert conn.execute('SELECT upload FROM review_imports WHERE id=?', (job_id,)).fetchone()[0] is None
-        conn.execute("UPDATE review_suggestions SET status='pending' WHERE batch=?", (batch,))
-    db.init()
-    note, = queue(client)
-    assert note['status'] == 'recorded' and not queue(client, 'pending')
 
 
 def test_legacy_snapshot_and_result_keys(client):
@@ -420,9 +417,9 @@ def test_legacy_snapshot_and_result_keys(client):
     batch = export(client)
     original = suggestion('create_person', 'legacy', identifier, person_id='new:legacy', name='Legacy', new_groups=['Guests'])
     with db.connect(True) as conn:
-        conn.execute("UPDATE review_snapshots SET snapshot=json_remove(snapshot,'$.sources','$.members') WHERE batch=?", (batch,))
+        conn.execute("UPDATE review_snapshots SET snapshot=snapshot-'sources'-'members' WHERE batch=?", (batch,))
         identifier_key = conn.execute('''INSERT INTO review_suggestions(batch,key,image_id,payload,fingerprint)
-            VALUES(?,?,?,?,?)''', (batch, original['id'], identifier, results.encode(original), 'legacy')).lastrowid
+            VALUES(?,?,?,?,?) RETURNING id''', (batch, original['id'], identifier, jsonb(original), 'legacy')).fetchone()[0]
         conn.execute('INSERT INTO review_result_keys VALUES(?,?,?,?)', (batch, original['id'],
                      results.digest(results.encode([original, None]).encode()), identifier_key))
     assert upload(client, batch, [original])['duplicates'] == 1
@@ -468,7 +465,7 @@ def test_external_first_reference_and_dependencies(client, monkeypatch):
     assert upload(client, batch, [ref], files)['duplicates'] == 1
     with db.connect() as conn:
         row = conn.execute('SELECT r.*,p.name FROM reference_images r JOIN people p ON p.id=r.person_id').fetchone()
-        assert row['name'] == 'Alice' and json.loads(row['box']) == [65, 10, 15, 20]
+        assert row['name'] == 'Alice' and row['box'] == [65, 10, 15, 20]
         assert row['embedding'] == vector and (db.DATA / 'references' / row['filename']).is_file()
         assert conn.execute("SELECT count(*) FROM tasks WHERE kind='rematch'").fetchone()[0] == 1
     response = client.get(f"{BASE}/suggestions/{ref_item['id']}/attachment")
@@ -481,7 +478,7 @@ def test_external_first_reference_and_dependencies(client, monkeypatch):
 def test_rematch_does_not_invalidate_face_suggestion(client, kind):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        auto = conn.execute("INSERT INTO people(name) VALUES('Auto')").lastrowid
+        auto = conn.execute("INSERT INTO people(name) VALUES('Auto') RETURNING id").fetchone()[0]
         face = conn.execute('SELECT * FROM faces WHERE image_id=?', (identifier,)).fetchone()
     batch = export(client)
     params = {'person_id': None} if kind == 'match' else {}
@@ -503,7 +500,7 @@ def test_rematch_does_not_invalidate_face_suggestion(client, kind):
 def test_manual_confirmation_satisfies_match_and_library_reference(client):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
         face = conn.execute('SELECT id,revision FROM faces WHERE image_id=?', (identifier,)).fetchone()
     batch = export(client)
     ops = [suggestion('add_reference', 'ref', identifier, person_id=person, source={'face_id': face['id']}),
@@ -522,20 +519,20 @@ def test_manual_confirmation_satisfies_match_and_library_reference(client):
 def test_removal_rechecks_exported_human_decision_and_box(client, change):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice')").lastrowid
-        other = conn.execute("INSERT INTO people(name) VALUES('Bob')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
+        other = conn.execute("INSERT INTO people(name) VALUES('Bob') RETURNING id").fetchone()[0]
         face_id = conn.execute('SELECT id FROM faces WHERE image_id=?', (identifier,)).fetchone()[0]
-        conn.execute('UPDATE faces SET locked=1,person_id=? WHERE id=?', (person, face_id))
+        conn.execute('UPDATE faces SET locked=true,person_id=? WHERE id=?', (person, face_id))
     batch = export(client)
     assert upload(client, batch, [suggestion('remove_face', 'remove', identifier, face_id=face_id)])['added'] == 1
     with db.connect(True) as conn:
         if change == 'candidates':
             conn.execute('UPDATE faces SET candidates=?,revision=revision+1 WHERE id=?',
-                         (json.dumps([dict(person_id=other, score=0.8)]), face_id))
+                         (jsonb([dict(person_id=other, score=0.8)]), face_id))
         elif change == 'confirmed_person':
             conn.execute('UPDATE faces SET person_id=?,revision=revision+1 WHERE id=?', (other, face_id))
         else:
-            conn.execute("UPDATE faces SET box='[1,1,20,20]' WHERE id=?", (face_id,))
+            conn.execute("UPDATE faces SET box=ARRAY[1,1,20,20] WHERE id=?", (face_id,))
     item, = queue(client)
     decision = decide(client, item)
     if change == 'candidates':
@@ -551,7 +548,7 @@ def test_library_reference_conflicts_and_recycle(client):
     with db.connect(True) as conn:
         group = conn.execute('SELECT group_id FROM images WHERE id=?', (identifier,)).fetchone()[0]
         member = image(conn, group=group)
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
         face_id = conn.execute('SELECT id FROM faces WHERE image_id=?', (identifier,)).fetchone()[0]
     batch = export(client)
     operations = [
@@ -576,8 +573,8 @@ def test_library_reference_conflicts_and_recycle(client):
         assert conn.execute('SELECT ignored FROM faces WHERE id=?', (face_id,)).fetchone()[0] == 0
     assert decide(client, recycle, scope_token=recycle['scope_token'])['applied']
     with db.connect(True) as conn:
-        assert conn.execute('SELECT sum(hidden) FROM images').fetchone()[0] == 2
-        conn.execute('UPDATE images SET hidden=0 WHERE id=?', (identifier,))
+        assert conn.execute('SELECT count(*) FILTER (WHERE hidden) FROM images').fetchone()[0] == 2
+        conn.execute('UPDATE images SET hidden=false WHERE id=?', (identifier,))
         image(conn, group=group)
     history = next(item for item in queue(client, 'accepted') if item['id'] == recycle['id'])
     assert history['member_ids'] == [identifier, member] and history['scope_token'] is None
@@ -606,17 +603,17 @@ def test_reject_unsafe_archives_and_unknown_faces(client, monkeypatch):
 def test_reused_face_and_changed_recycle_scope_remain_pending(client):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
     batch = export(client)
     with db.connect(True) as conn:
         old = conn.execute('SELECT * FROM faces WHERE image_id=?', (identifier,)).fetchone()
         token = conn.execute('SELECT token FROM review_face_identity WHERE face_id=?', (old['id'],)).fetchone()[0]
         conn.execute('DELETE FROM people WHERE id=?', (person,))
-        assert conn.execute("INSERT INTO people(name) VALUES('Replacement')").lastrowid == person
+        conn.execute("INSERT INTO people(id,name) VALUES(?,'Replacement')", (person,))
         conn.execute("INSERT INTO reference_images(person_id,filename,embedding,model_version) VALUES(?,'replacement.jpg',?,?)",
                      (person, old['embedding'], old['model_version']))
         conn.execute('DELETE FROM faces WHERE id=?', (old['id'],))
-        conn.execute("INSERT INTO faces(id,image_id,box) VALUES(?,?,'[20,20,2,2]')", (old['id'], identifier))
+        conn.execute("INSERT INTO faces(id,image_id,box) VALUES(?,?,ARRAY[20,20,2,2])", (old['id'], identifier))
         conn.execute('INSERT INTO review_face_identity(face_id) VALUES(?)', (old['id'],))
         group = conn.execute('SELECT group_id FROM images WHERE id=?', (identifier,)).fetchone()[0]
         image(conn, group=group)
@@ -625,9 +622,10 @@ def test_reused_face_and_changed_recycle_scope_remain_pending(client):
         suggestion('recycle', 'trash', identifier),
         suggestion('add_reference', 'ref', identifier, person_id=person, source={'face_id': old['id']}),
     ]
-    assert upload(client, batch, ops)['added'] == 3
+    result = upload(client, batch, ops)
+    assert result['added'] == 3, result['error']
     remove, recycle, ref = queue(client)
-    assert remove['box'] == json.loads(old['box']) and remove['current'] == '人脸不存在'
+    assert remove['box'] == old['box'] and remove['current'] == '人脸不存在'
     assert ref['face_token'] is None and not ref['reference_ids'] and '已删除人物' in ref['proposed']
     assert '原人脸不存在' in ref['current']
     assert client.get(f"/api/v1/admin/faces/{old['id']}/crop?token={token}").status_code == 404
@@ -637,14 +635,14 @@ def test_reused_face_and_changed_recycle_scope_remain_pending(client):
     assert decide(client, recycle, scope_token=recycle['scope_token'])['failures']
     assert len(queue(client)) == 2
     with db.connect() as conn:
-        assert conn.execute('SELECT sum(hidden) FROM images').fetchone()[0] == 0
-        assert conn.execute('SELECT sum(ignored) FROM faces').fetchone()[0] == 0
+        assert conn.execute('SELECT count(*) FILTER (WHERE hidden) FROM images').fetchone()[0] == 0
+        assert conn.execute('SELECT count(*) FILTER (WHERE ignored) FROM faces').fetchone()[0] == 0
 
 
-def test_attachment_versions_survive_migration_and_reimport(client, monkeypatch):
+def test_attachment_detections_are_versioned_and_reused(client, monkeypatch):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice')").lastrowid
+        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
     photo = io.BytesIO()
     Image.new('RGB', (20, 20)).save(photo, 'PNG')
     files = {'attachments/photo.png': photo.getvalue()}
@@ -660,11 +658,6 @@ def test_attachment_versions_survive_migration_and_reimport(client, monkeypatch)
     original_model = results.MODEL_VERSION
     first = export(client)
     assert upload(client, first, [ref], files)['added'] == 1
-    with db.connect(True) as conn:
-        conn.execute('ALTER TABLE review_attachments ADD COLUMN detections TEXT NOT NULL DEFAULT \'[]\'')
-        conn.execute('ALTER TABLE review_attachments ADD COLUMN model TEXT NOT NULL DEFAULT \'legacy\'')
-        conn.execute('ALTER TABLE review_suggestions DROP COLUMN detection_id')
-        conn.execute('DROP TABLE review_detections')
     db.init()
     with db.connect(True) as conn:
         conn.execute("UPDATE settings SET value='0.3' WHERE key='detection_threshold'")
@@ -679,10 +672,10 @@ def test_attachment_versions_survive_migration_and_reimport(client, monkeypatch)
     assert upload(client, export(client), [ref], files)['added'] == 1
     monkeypatch.setattr(results, 'MODEL_VERSION', 'new-model')
     assert upload(client, export(client), [ref], files)['added'] == 1
-    assert calls == [(original_model, 0.5), (original_model, 0.3), (original_model, 0.5), ('new-model', 0.5)]
+    assert calls == [(original_model, 0.5), (original_model, 0.3), ('new-model', 0.5)]
     with db.connect() as conn:
         assert conn.execute('SELECT count(*) FROM review_attachments').fetchone()[0] == 1
-        assert conn.execute('SELECT count(DISTINCT detection_id) FROM review_suggestions').fetchone()[0] == 4
+        assert conn.execute('SELECT count(DISTINCT detection_id) FROM review_suggestions').fetchone()[0] == 3
 
 
 def test_subpixel_crop_exports_and_releases_read_snapshot(client, monkeypatch):
@@ -695,9 +688,6 @@ def test_subpixel_crop_exports_and_releases_read_snapshot(client, monkeypatch):
     def crop_after_checkpoint(path, face_box):
         with db.connect(True) as conn:
             conn.execute("UPDATE review_batches SET done=1 WHERE status='building'")
-        with db.connect() as conn:
-            _, pages, checkpointed = conn.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchone()
-            assert checkpointed == pages
         return crop(path, face_box)
 
     monkeypatch.setattr(main, 'cropped_image', crop_after_checkpoint)

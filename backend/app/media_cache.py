@@ -7,10 +7,13 @@ import math
 import os
 import re
 import shutil
-import sqlite3
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+
+from .database import lock_unavailable
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -42,7 +45,7 @@ pending_lock = threading.Lock()
 class Unavailable(Exception):
     def __init__(self, message, *, retry_at=0):
         super().__init__(message)
-        self.retry_after = max(1, math.ceil(retry_at - time.time())) if retry_at else 10
+        self.retry_after = max(1, math.ceil((retry_at - datetime.now(timezone.utc)).total_seconds())) if retry_at else 10
 
 
 class SourceUnavailable(Exception):
@@ -141,7 +144,7 @@ def post_urls(db, row):
 
 
 def active(db, identifier):
-    row = db.execute('SELECT * FROM images WHERE id=? AND hidden=0', (identifier,)).fetchone()
+    row = db.execute('SELECT * FROM images WHERE id=? AND hidden=false', (identifier,)).fetchone()
     if row is None:
         raise FileNotFoundError(identifier)
     return row
@@ -186,10 +189,10 @@ def publish(row, variant, before, *, temporary=None, digest=None, original_stamp
     with storage.connect(True) as db:
         validate(db, before)
         if variant == 'original':
-            db.execute('UPDATE images SET original_evicted=0,original_used=?,original_failures=0,original_lost=0,cache_retry_at=0 WHERE id=?',
+            db.execute('UPDATE images SET original_evicted=false,original_used=?,original_failures=0,original_lost=false,cache_retry_at=NULL WHERE id=?',
                        (time.time(), row['id']))
         else:
-            db.execute('UPDATE images SET image_evicted=0,image_used=?,image_sha256=? WHERE id=?',
+            db.execute('UPDATE images SET image_evicted=false,image_used=?,image_sha256=? WHERE id=?',
                        (time.time(), digest, row['id']))
         if temporary is not None:
             count_activity(db, time.time(), variant, recoveries=1)
@@ -289,7 +292,7 @@ def restore_asset(row, variant, reserve=None, round_task=None):
     if before and storage.file_hash(target) == known_hash:
         publish(row, variant, before, digest=known_hash, round_task=round_task)
         return
-    if reserve is None and (row['original_lost'] or row['cache_retry_at'] > time.time()):
+    if reserve is None and (row['original_lost'] or row['cache_retry_at'] and row['cache_retry_at'] > datetime.now(timezone.utc)):
         raise Unavailable('Original lost or in backoff', retry_at=row['cache_retry_at'])
     original = asset_path(row, 'original')
     if original is None:
@@ -336,7 +339,7 @@ def recover(identifier, variant, *, reserve=None, round_task=None):
             except SourceUnavailable as error:
                 failures = row['original_failures'] + 1
                 lost = failures >= LOST_AFTER
-                retry = 0 if lost else time.time() + 60 * 2 ** (failures - 1)
+                retry = None if lost else datetime.now(timezone.utc) + timedelta(seconds=60 * 2 ** (failures - 1))
                 with storage.connect(True) as db:
                     check_snapshot(db, row)
                     exhausted = not round_task or '_restore_batch' not in round_task or record_item(db, round_task, identifier, 'failed')
@@ -352,7 +355,7 @@ def recover(identifier, variant, *, reserve=None, round_task=None):
                     raise
                 raise Unavailable(str(paused), retry_at=paused.until) from paused
             except (ValueError, OSError) as error:
-                retry = time.time() + 60
+                retry = datetime.now(timezone.utc) + timedelta(minutes=1)
                 with storage.connect(True) as db:
                     check_snapshot(db, row)
                     db.execute('UPDATE images SET cache_retry_at=? WHERE id=?', (retry, identifier))
@@ -386,7 +389,7 @@ def prefetch(row, variant):
     if not row[variant + '_evicted'] or row['original_lost']:
         return None
     path = asset_path(row, variant)
-    if path is None or (row['cache_retry_at'] > time.time() and not path.is_file()):
+    if path is None or (row['cache_retry_at'] and row['cache_retry_at'] > datetime.now(timezone.utc) and not path.is_file()):
         return None
     future = start_recovery(row['id'], variant)
     if future is not None:
@@ -403,7 +406,7 @@ def wait_for_recovery(future, identifier, timeout):
         raise Unavailable('Media recovery is still running') from None
     except FileNotFoundError:
         raise
-    except (OSError, sqlite3.Error) as error:
+    except (OSError, SQLAlchemyError) as error:
         logger.warning('Storage unavailable during media recovery for %s: %s', identifier, error)
         raise Unavailable('Media recovery storage unavailable') from error
 
@@ -412,12 +415,12 @@ def record_access(row, variant, *, hit, touch=False):
     now = time.time()
     try:
         with storage.connect(wait=False) as db:
-            db.execute('PRAGMA busy_timeout=25')
+            db.execute("SET LOCAL lock_timeout = '25ms'")
             count_activity(db, now, variant, hits=int(hit), misses=int(not hit))
             if touch and now - (row[variant + '_used'] or 0) >= 1:
-                db.execute(f'UPDATE images SET {variant}_used=max(coalesce({variant}_used,0),?) WHERE id=? AND hidden=0', (now, row['id']))
-    except sqlite3.Error as error:
-        if getattr(error, 'sqlite_errorcode', 0) & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                db.execute(f'UPDATE images SET {variant}_used=greatest(coalesce({variant}_used,0),?) WHERE id=? AND hidden=false', (now, row['id']))
+    except DBAPIError as error:
+        if not lock_unavailable(error):
             logger.warning('Cannot record media access for %s: %s', row['id'], error)
 
 
@@ -450,7 +453,7 @@ def asset(row, variant, *, timeout=None, descriptor=False, recover_missing=True,
         if row[variant + '_evicted'] and not local_display:
             if not recover_missing:
                 raise FileNotFoundError(identifier)
-            if row['original_lost'] or (row['cache_retry_at'] > time.time() and not path.is_file()):
+            if row['original_lost'] or (row['cache_retry_at'] and row['cache_retry_at'] > datetime.now(timezone.utc) and not path.is_file()):
                 raise Unavailable('Original lost or in backoff', retry_at=row['cache_retry_at'])
             wait_for_recovery(start_recovery(identifier, variant), identifier,
                               None if until is None else max(0, until - time.monotonic()))
@@ -498,9 +501,9 @@ def free_bytes(path):
     return shutil.disk_usage(path).free
 
 
-EVICTION_ROWS = '''SELECT i.*, (SELECT max(unixepoch(p.published_at)) FROM sources s
+EVICTION_ROWS = '''SELECT i.*, (SELECT max(extract(epoch FROM p.published_at::timestamptz)::bigint) FROM sources s
     JOIN posts p ON p.id=s.post_id WHERE s.image_id=i.id) AS published,
-    EXISTS(SELECT 1 FROM import_locations WHERE image_id=i.id) AS has_import FROM images i WHERE i.hidden=0'''
+    EXISTS(SELECT 1 FROM import_locations WHERE image_id=i.id) AS has_import FROM images i WHERE i.hidden=false'''
 
 
 @dataclass(frozen=True, order=True)
@@ -686,11 +689,11 @@ def clean(low, target, min_idle):
             report.update(after_bytes=remaining, outcome='target' if remaining >= target else 'exhausted')
             if remaining < target:
                 logger.warning('Cache filesystem %s has %d bytes free (target %d); no more eligible files', root, remaining, target)
-        except (OSError, sqlite3.Error) as error:
+        except (OSError, SQLAlchemyError) as error:
             logger.warning('Stopped cache cleanup on %s: %s', root, error)
         if report is not None:
             report['finished_at'] = time.time()
             try:
                 record(f'volume:{volume}', report)
-            except (OSError, sqlite3.Error) as error:
+            except (OSError, SQLAlchemyError) as error:
                 logger.warning('Could not save cache cleanup report: %s', error)

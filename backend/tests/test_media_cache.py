@@ -25,7 +25,7 @@ def seed():
 def test_admin_review_thumbnail(client):
     identifier, _ = seed()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (identifier,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (identifier,))
     url = f'/api/v1/admin/media/{identifier}'
     assert client.get(url).status_code == 404
     assert client.get(url + '?thumbnail=true').content == b'thumbnail bytes'
@@ -62,7 +62,7 @@ def test_hash_media_and_http(client):
     client.cookies.clear()
     assert client.get(detail['image_url']).headers['etag'] == client.head(detail['image_url']).headers['etag']
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (identifier,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (identifier,))
     denied = client.get(detail['image_url'], headers={'If-None-Match': '*'})
     assert denied.status_code == 404 and denied.headers['cache-control'] == 'no-store'
 
@@ -77,11 +77,11 @@ def test_missing_original_and_shared_hash(client):
     assert client.get(detail['download_url']).status_code == 404
     with db.connect(True) as conn:
         other = image(conn)
-        conn.execute('UPDATE images SET hidden=1 WHERE id=?', (identifier,))
+        conn.execute('UPDATE images SET hidden=true WHERE id=?', (identifier,))
     db.backfill_media_hashes()
     assert client.get(detail['image_url']).status_code == 200
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET filename='missing.jpg',hidden=0 WHERE id=?", (identifier,))
+        conn.execute("UPDATE images SET filename='missing.jpg',hidden=false WHERE id=?", (identifier,))
     assert client.get(detail['image_url']).status_code == 200
     (db.DATA / 'images' / 'fixture.jpg').unlink()
     assert client.get(detail['image_url'], headers={'If-None-Match': '*'}).status_code == 404
@@ -152,10 +152,12 @@ def test_static_cache(tmp_path):
     import os
     import subprocess
     import sys
+    from postgres_fixture import postgres_schema
     (tmp_path / 'assets').mkdir()
     (tmp_path / 'assets' / 'index-abc123.js').write_text('export {}')
     (tmp_path / 'index.html').write_text('<html>app</html>')
-    subprocess.run([sys.executable, '-c', '''
+    with postgres_schema():
+        subprocess.run([sys.executable, '-c', '''
 from app.main import app
 from app.db import init
 from fastapi.testclient import TestClient
@@ -173,7 +175,7 @@ for url in ('/assets/missing.js', '/api/missing'):
     response = client.get(url)
     assert response.status_code == 404
     assert response.headers['cache-control'] == 'no-store'
-'''], check=True, env={**os.environ, 'FRONTEND_DIR': str(tmp_path), 'DATA_DIR': str(tmp_path / 'data')})
+        '''], check=True, env={**os.environ, 'FRONTEND_DIR': str(tmp_path), 'DATA_DIR': str(tmp_path / 'data')})
 
 
 def test_uncaught_errors_never_cached(client, monkeypatch):

@@ -1,7 +1,6 @@
 """Index-backed listing queries. SQL fragments use internal identifiers only."""
 
 import json
-from datetime import datetime
 
 
 SPARSE_LIMIT = 512
@@ -63,7 +62,7 @@ def gallery_matches(people, match, source, source_args, include_no_faces, group_
         conditions.append(source)
         args.extend(source_args)
         links = ('public_groups g JOIN public_group_posts link ON link.group_id=g.group_id JOIN posts p ON p.id=link.post_id'
-                 if people or required or group_id is not None else 'posts p CROSS JOIN public_group_posts link ON link.post_id=p.id CROSS JOIN public_groups g NOT INDEXED ON g.group_id=link.group_id')
+                 if people or required or group_id is not None else 'posts p JOIN public_group_posts link ON link.post_id=p.id JOIN public_groups g ON g.group_id=link.group_id')
         matches = f'''SELECT group_id,first_post,stamp FROM (SELECT g.group_id,p.id first_post,p.published_at stamp,
             row_number() OVER(PARTITION BY g.group_id ORDER BY p.published_at,p.id) AS rank
             FROM {links} WHERE ''' + ' AND '.join(conditions) + ') WHERE rank=1'
@@ -129,11 +128,11 @@ def post_matches(db, people, match, source_template, source_args, include_no_fac
 
     if posts is not None and (groups is None or len(posts) <= len(groups)):
         condition, values = eligible('p')
-        chosen = f'SELECT p.id FROM json_each(?) seed CROSS JOIN posts p ON p.id=seed.value WHERE {supported} AND {condition}'
+        chosen = f'SELECT p.id FROM jsonb_array_elements_text(?::jsonb) seed JOIN posts p ON p.id=seed.value::bigint WHERE {supported} AND {condition}'
         args = [json.dumps(posts), *values]
     elif groups is not None:
-        chosen = f'''SELECT DISTINCT p.id FROM json_each(?) seed CROSS JOIN public_group_posts link ON link.group_id=seed.value
-            CROSS JOIN posts p ON p.id=link.post_id WHERE {supported}'''
+        chosen = f'''SELECT DISTINCT p.id FROM jsonb_array_elements_text(?::jsonb) seed JOIN public_group_posts link ON link.group_id=seed.value::bigint
+            JOIN posts p ON p.id=link.post_id WHERE {supported}'''
         args = [json.dumps(groups)]
         if source:
             chosen += ' AND ' + source
@@ -148,12 +147,12 @@ def post_matches(db, people, match, source_template, source_args, include_no_fac
             args.extend(source_args)
             other += ' AND ' + source_template.format(post='other')
             other_values.extend(source_args)
-        sql = f'''SELECT {columns} FROM posts p INDEXED BY post_date WHERE {where} AND (embed_id IS NULL OR NOT EXISTS(
+        sql = f'''SELECT {columns} FROM posts p WHERE {where} AND (embed_id IS NULL OR NOT EXISTS(
             SELECT 1 FROM posts other WHERE other.platform=p.platform AND other.embed_id=p.embed_id AND other.id<p.id AND {other}))'''
         return sql, [*args, *other_values]
     sql = f'''WITH chosen AS MATERIALIZED ({chosen}), ranked AS (SELECT p.*,
         row_number() OVER(PARTITION BY platform,embed_id,CASE WHEN embed_id IS NULL THEN p.id END ORDER BY p.id) AS rank
-        FROM chosen CROSS JOIN posts p ON p.id=chosen.id) SELECT {columns} FROM ranked WHERE rank=1'''
+        FROM chosen JOIN posts p ON p.id=chosen.id) SELECT {columns} FROM ranked WHERE rank=1'''
     return sql, args
 
 
@@ -168,9 +167,9 @@ def post_rows(db, people, match, source_template, source_args, include_no_faces,
 def heatmap_days(db, people, match, source_template, source_args, include_no_faces, zone):
     photos, photo_args = gallery_matches(people, match, source_template.format(post='p'), source_args, include_no_faces)
     posts, post_args = post_matches(db, people, match, source_template, source_args, include_no_faces)
-    db.create_function('local_day', 1, lambda stamp: datetime.fromisoformat(stamp).astimezone(zone).date().isoformat(), deterministic=True)
     return [dict(row) for row in db.execute(f'''WITH activity AS (
-        SELECT stamp, 1 AS new_photos, 0 AS posts FROM ({photos})
-        UNION ALL SELECT published_at, 0, 1 FROM ({posts})
-    ) SELECT local_day(stamp) AS date, sum(new_photos) AS new_photos, sum(posts) AS posts
-      FROM activity GROUP BY date ORDER BY date''', [*photo_args, *post_args])]
+        SELECT stamp, 1 AS new_photos, 0 AS posts FROM ({photos}) AS photos
+        UNION ALL SELECT published_at, 0, 1 FROM ({posts}) AS posts
+    ) SELECT to_char(stamp::timestamptz AT TIME ZONE ?, 'YYYY-MM-DD') AS date,
+      sum(new_photos) AS new_photos, sum(posts) AS posts FROM activity GROUP BY date ORDER BY date''',
+                                            [*photo_args, *post_args, zone.key])]

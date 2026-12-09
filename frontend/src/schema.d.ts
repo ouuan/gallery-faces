@@ -2488,7 +2488,7 @@ export interface components {
             /** Hint */
             hint: string | null;
             /** Tested At */
-            tested_at: number | null;
+            tested_at: string | null;
             /** Test Status */
             test_status: string | null;
             /** Test Result */
@@ -2500,7 +2500,7 @@ export interface components {
             /** Rate Limit Pause Minutes */
             rate_limit_pause_minutes: number;
             /** Paused Until */
-            paused_until: number;
+            paused_until: string | null;
             /**
              * Platform
              * @enum {string}
@@ -3137,7 +3137,7 @@ export interface components {
              */
             done: number;
             /** Expires */
-            expires?: number | null;
+            expires?: string | null;
             /** Error */
             error?: string | null;
         };
@@ -3691,7 +3691,7 @@ export interface components {
             /** Hint */
             hint: string | null;
             /** Tested At */
-            tested_at: number | null;
+            tested_at: string | null;
             /** Test Status */
             test_status: string | null;
             /** Test Result */
