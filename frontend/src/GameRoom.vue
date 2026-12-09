@@ -62,9 +62,9 @@ const nickname = ref(localStorage.getItem('game:nickname')?.trim() || '匿名玩
 watch(nickname, value => localStorage.setItem('game:nickname', value.trim()));
 const setupPath = props.solo ? gamePath : gamePath + '/rooms';
 const settings = ref(parseRules(route.query, !!props.history)), draftSettings = ref<Settings>({ ...settings.value });
-const emptySelection = ref(route.query.pick === 'none'), draftEmpty = ref(false), loadingDefaults = ref(false);
+const loadingDefaults = ref(false);
 const setupRevision = ref(0);
-const editorQuery = computed(() => ({ ...ruleQuery(settings.value, filters.value, !!props.history, !props.solo), ...(emptySelection.value && { pick: 'none' }) }));
+const editorQuery = computed(() => ruleQuery(settings.value, filters.value, !!props.history, !props.solo));
 const freshSetup = computed(() => route.path === setupPath && !Object.keys(route.query).length);
 watch(freshSetup, async (fresh, _, cleanup) => {
   if (!fresh) return;
@@ -76,9 +76,8 @@ watch(freshSetup, async (fresh, _, cleanup) => {
     if (!active) return;
     const people = teamMembers(coloredTeams(library.people, library.groups));
     filters.value = { ...fromQuery({}), people };
-    emptySelection.value = !people.length;
   } catch (cause) {
-    if (active) { error.value = (cause as Error).message; emptySelection.value = true; }
+    if (active) error.value = (cause as Error).message;
   } finally { if (active) loadingDefaults.value = false; }
 }, { immediate: true });
 const activeSettings = computed(() => room.value?.settings ?? settings.value);
@@ -86,7 +85,7 @@ const resultRules = computed(() => `${props.history ? '猜最早来源日期' : 
 const rules = computed(() => ruleQuery(activeSettings.value, activeFilter.value, !!props.history));
 const setupRoute = computed(() => ({ path: setupPath, query: props.solo ? rules.value : ruleQuery(activeSettings.value, activeFilter.value, !!props.history, true) }));
 const otherMode = computed(() => ({ path: props.solo ? gamePath + '/rooms' : gamePath,
-  query: loadingDefaults.value ? {} : { ...ruleQuery(activeSettings.value, activeFilter.value, !!props.history, !!props.solo), ...(!room.value && emptySelection.value && { pick: 'none' }) } }));
+  query: loadingDefaults.value ? {} : ruleQuery(activeSettings.value, activeFilter.value, !!props.history, !!props.solo) }));
 const hasRuleBoard = computed(() => !boardUnavailable(activeSettings.value, !props.solo));
 const boardRoute = computed(() => ({ path: `${gamePath}/boards/${hasRuleBoard.value ? 'current' : 'filters'}`,
   query: { ...setupRoute.value.query, ...(!props.solo && { room: '1' }) } }));
@@ -94,7 +93,7 @@ watch(() => route.fullPath, () => {
   if (route.path !== setupPath) return;
   const current = editorQuery.value;
   if (router.resolve({ path: setupPath, query: current }).fullPath !== route.fullPath) {
-    filters.value = fromQuery(route.query); settings.value = parseRules(route.query, !!props.history); emptySelection.value = route.query.pick === 'none';
+    filters.value = fromQuery(route.query); settings.value = parseRules(route.query, !!props.history);
     setupRevision.value++;
   }
 });
@@ -186,15 +185,15 @@ const showGuess = computed(() => inRound.value && !!record.value?.correct_date);
 const showRank = computed(() => !beforeStart.value && (!record.value || record.value.settled > 0));
 const isJoin = computed(() => Boolean(code.value) || joining.value);
 const previewCode = computed(() => isJoin.value && !token.value ? code.value || joinCode.value.trim().toUpperCase() : '');
-function tooFewPeople(filter: Filter, empty: boolean) {
+function tooFewPeople(filter: Filter) {
   if (props.history) return false;
   const selected = new Set(filter.people);
   const count = selected.size ? library.people.filter(person => selected.has(person.id)).length : library.people.length;
-  return empty || count < 2;
+  return count < 2;
 }
-const tooFewSelected = computed(() => tooFewPeople(filters.value, emptySelection.value));
-const tooFewDraft = computed(() => tooFewPeople(draftFilters.value, draftEmpty.value));
-const entryDisabled = computed(() => (!props.solo && !nickname.value.trim()) || (isJoin.value ? previewCode.value.length !== 6 : loadingDefaults.value || emptySelection.value || tooFewSelected.value || !!rangeError(filters.value.start, filters.value.end)));
+const tooFewSelected = computed(() => tooFewPeople(filters.value));
+const tooFewDraft = computed(() => tooFewPeople(draftFilters.value));
+const entryDisabled = computed(() => (!props.solo && !nickname.value.trim()) || (isJoin.value ? previewCode.value.length !== 6 : loadingDefaults.value || tooFewSelected.value || !!rangeError(filters.value.start, filters.value.end)));
 const preview = ref<components['schemas']['RoomPreview'] | null>(null), previewError = ref('');
 const phaseHeading = ref<HTMLElement | null>(null);
 const readyButton = ref<InstanceType<typeof NButton> | null>(null);
@@ -234,7 +233,6 @@ async function copyInvite() {
 }
 function editSettings() {
   if (!room.value) return;
-  draftEmpty.value = false;
   draftSettings.value = { ...room.value.settings }; draftFilters.value = fromQuery(room.value.filters); editing.value = true;
 }
 async function saveSettings() {
@@ -269,7 +267,7 @@ async function saveSettings() {
         <GameFilterSummary :filter="fromQuery(preview.filters)" />
       </div>
       <p v-else-if="previewCode.length === 6" role="status">{{ previewError || '正在读取房间信息…' }}</p></div>
-      <GameSetup v-if="!isJoin" :key="setupRevision" v-model="settings" v-model:filter="filters" v-model:empty-selection="emptySelection" :too-few-people="tooFewSelected" :loading="loadingDefaults" :history="history" :solo="solo"><n-button type="primary" attr-type="submit" :loading="busy" :disabled="entryDisabled">{{ solo ? '开始挑战' : '创建并进入' }}<ArrowRight :size="18" aria-hidden="true" /></n-button></GameSetup>
+      <GameSetup v-if="!isJoin" :key="setupRevision" v-model="settings" v-model:filter="filters" :too-few-people="tooFewSelected" :loading="loadingDefaults" :history="history" :solo="solo"><n-button type="primary" attr-type="submit" :loading="busy" :disabled="entryDisabled">{{ solo ? '开始挑战' : '创建并进入' }}<ArrowRight :size="18" aria-hidden="true" /></n-button></GameSetup>
       <n-button v-else type="primary" attr-type="submit" :loading="busy" :disabled="entryDisabled">进入房间</n-button>
     </form>
     <p v-else-if="!room" role="status">正在连接房间…</p>
@@ -343,7 +341,7 @@ async function saveSettings() {
       <div v-if="!solo" :class="{ 'lobby-layout': room.phase === 'lobby' && !editing }">
       <section v-if="room.phase === 'lobby'" class="entry lobby-entry" :class="{ 'setup-entry': editing }">
         <h2 ref="phaseHeading" tabindex="-1">等待开局 · {{ online }}/12 人</h2>
-        <GameSetup v-if="editing" v-model="draftSettings" v-model:filter="draftFilters" v-model:empty-selection="draftEmpty" :too-few-people="tooFewDraft" :history="history"><div class="actions"><n-button type="primary" :disabled="busy || draftEmpty || tooFewDraft || !!rangeError(draftFilters.start, draftFilters.end)" @click="saveSettings">保存设置</n-button><n-button quaternary @click="editing = false">取消</n-button></div></GameSetup>
+        <GameSetup v-if="editing" v-model="draftSettings" v-model:filter="draftFilters" :too-few-people="tooFewDraft" :history="history"><div class="actions"><n-button type="primary" :disabled="busy || tooFewDraft || !!rangeError(draftFilters.start, draftFilters.end)" @click="saveSettings">保存设置</n-button><n-button quaternary @click="editing = false">取消</n-button></div></GameSetup>
         <template v-else>
           <div v-if="host" class="actions"><n-button type="primary" :disabled="busy || online < 2" @click="act('start')">开始对战</n-button><n-button :disabled="busy" @click="editSettings">修改设置</n-button></div>
           <p v-else>等待房主开始对战</p>

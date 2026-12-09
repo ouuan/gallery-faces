@@ -16,7 +16,6 @@ import { emptyFilter, type Filter } from './filters';
 const props = defineProps<{ history?: boolean; solo?: boolean; loading?: boolean; tooFewPeople: boolean }>();
 const settings = defineModel<Settings>({ required: true });
 const filter = defineModel<Filter>('filter', { required: true });
-const emptySelection = defineModel<boolean>('emptySelection', { required: true });
 const library = useLibrary(), message = useMessage(), confirm = useConfirm(), id = useId();
 const full = ref(false), rosterReady = ref(false), preferredTeams = ref<number[]>([]);
 const teams = computed(() => coloredTeams(library.people, library.groups));
@@ -49,16 +48,13 @@ const partialTeam = computed(() => {
 });
 const selectableTeam = computed(() => selectedTeams.value.length === 1 ? selectedTeams.value[0] : undefined);
 const memberOptions = computed(() => library.people.filter(person => person.groups.some(group => group.id === memberTeamId.value)));
-const peopleLabel = computed(() => emptySelection.value ? '未选人物' : selectedTeams.value.length ? `${selectedTeams.value.length} 个分组`
+const peopleLabel = computed(() => selectedTeams.value.length ? `${selectedTeams.value.length} 个分组`
   : filter.value.people.length ? `自选 ${filter.value.people.length} 人` : '不限人物');
 const allTeamsSelected = computed(() => teams.value.length > 0 && selectedTeams.value.length === teams.value.length);
 function setPeople(people: number[]) {
-  emptySelection.value = !people.length;
   filter.value = { ...filter.value, people };
 }
 function updateFilter(value: Filter) {
-  if (value.people.length) emptySelection.value = false;
-  else if (!props.history && filter.value.people.length) emptySelection.value = true;
   filter.value = value;
 }
 function setTeams(selection: typeof teams.value) {
@@ -97,7 +93,7 @@ const advancedDetails = computed(() => {
   ].filter(Boolean);
 });
 const summary = computed(() => [hard.value ? '困难' : '简单', roundLabel(round.value), peopleLabel.value, ...advancedDetails.value].join(' · '));
-const customPeople = computed(() => !emptySelection.value && !selectedTeams.value.length && !partialTeam.value);
+const customPeople = computed(() => !selectedTeams.value.length && !partialTeam.value && filter.value.people.length > 0);
 const customRules = computed(() => advancedDetails.value.length > 0 || !rounds.value.includes(round.value) ||
   filter.value.match !== 'any' || filter.value.onlySelected || filter.value.include_no_faces || customPeople.value);
 const ready = computed(() => rosterReady.value && !props.loading);
@@ -118,7 +114,6 @@ async function moveTab(value: boolean) {
       ...roundSettings(rounds.value.includes(round.value) ? round.value : defaults.round_limit) };
     const people = customPeople.value ? teamMembers(teams.value) : filter.value.people;
     filter.value = { ...emptyFilter(), people };
-    emptySelection.value = !people.length;
   }
   full.value = value;
   await nextTick();
@@ -142,7 +137,8 @@ onMounted(async () => {
     <div v-if="ready" :id="`${id}-panel`" role="tabpanel" :aria-labelledby="`${id}-tab-${full}`">
     <div v-if="full" class="setup-panes"><GameRoomSettings v-model="settings" :history="history" :solo="solo" />
       <div><GameFilterEditor :model-value="filter" :face="!history || settings.cropped" @update:model-value="updateFilter" />
-        <button v-if="emptySelection" type="button" class="text-button" @click="emptySelection = false">使用全部人物</button></div>
+        <p v-if="!filter.people.length" class="muted">不选人物时不筛选人物</p>
+      </div>
     </div>
     <div v-else class="setup-panes"><div>
       <fieldset><legend><Gauge :size="17" aria-hidden="true" />难度</legend><div class="difficulty-options">
@@ -166,8 +162,8 @@ onMounted(async () => {
         <div v-else class="team-options"><button v-for="team in teams" :key="team.id" type="button" :aria-pressed="selectedTeams.some(item => item.id === team.id)" :style="{ '--team-color': team.color ?? undefined }" @click="selectTeam(team.id)">
           <i aria-hidden="true" /><span><strong>{{ team.name }}</strong><small>{{ team.members.length }} 人</small></span><Check :size="17" aria-hidden="true" />
         </button></div>
-        <p v-if="history && memberTeam && emptySelection">请至少选择一位人物</p>
-        <p v-else-if="!memberTeam && (emptySelection || !teams.length)">{{ teams.length ? '请选择分组，或在完整设置中选择人物' : '暂无已设色的人物分组，可在完整设置中选择人物' }}</p>
+        <p v-if="!filter.people.length">不选人物时不筛选人物</p>
+        <p v-else-if="!memberTeam && !teams.length">暂无已设色的人物分组，可在完整设置中选择人物</p>
       </fieldset>
     </div>
     </div>
