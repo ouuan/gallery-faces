@@ -2482,8 +2482,6 @@ def tasks(
             listing.order_by(task.id.desc()).limit(page_size).offset((page - 1) * page_size))]
         if items:
             for item in items:
-                if item['retry_info'] is None:
-                    item['retry_info'] = {}
                 if not item.pop('account_ready') and item['status'] == 'queued':
                     item['stage'] = '等待可用下载账号'
             by_id = {item['id']: item for item in items}
