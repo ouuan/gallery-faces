@@ -10,16 +10,16 @@ from app import schema as model
 
 from app import db, main, worker, importer
 from psycopg.types.json import Jsonb as jsonb
-from postgres_fixture import fixture_sql, postgres_schema
+from postgres_fixture import fixture_sql
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, database):
     for module in (db, main, worker, importer):
         monkeypatch.setattr(module, "DATA", tmp_path)
     monkeypatch.setenv("ADMIN_PASSWORD", "test-password")
     monkeypatch.setenv("COOKIE_SECURE", "false")
-    with postgres_schema(), TestClient(main.app) as client:
+    with TestClient(main.app) as client:
         client.post("/api/v1/login", json={"password": "test-password"})
         client.headers["X-Gallery-Request"] = "1"
         yield client

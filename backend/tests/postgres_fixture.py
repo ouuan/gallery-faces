@@ -28,6 +28,8 @@ def postgres_schema():
     with administrator.begin() as connection:
         connection.execute(CreateSchema(schema))
     isolated_url = url.update_query_dict({'options': f'-csearch_path={schema}'})
+    if engine.cache_info().currsize:
+        engine().dispose()
     with patch.dict(os.environ, {'DATABASE_URL': isolated_url.render_as_string(hide_password=False)}):
         engine.cache_clear()
         try:

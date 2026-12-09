@@ -4,7 +4,7 @@ import pytest
 from PIL import Image
 
 from app import db, importer, main
-from postgres_fixture import fixture_sql, postgres_schema
+from postgres_fixture import fixture_sql
 from test_workflows import recycle, client, image
 
 
@@ -149,15 +149,14 @@ def test_deleted_hash_rejected(client):
     assert client.get(url, headers={'If-None-Match': '*'}).status_code == 404
 
 
-def test_static_cache(tmp_path):
+def test_static_cache(tmp_path, database):
     import os
     import subprocess
     import sys
     (tmp_path / 'assets').mkdir()
     (tmp_path / 'assets' / 'index-abc123.js').write_text('export {}')
     (tmp_path / 'index.html').write_text('<html>app</html>')
-    with postgres_schema():
-        subprocess.run([sys.executable, '-c', '''
+    subprocess.run([sys.executable, '-c', '''
 from app.main import app
 from app.db import init
 from fastapi.testclient import TestClient
@@ -175,7 +174,7 @@ for url in ('/assets/missing.js', '/api/missing'):
     response = client.get(url)
     assert response.status_code == 404
     assert response.headers['cache-control'] == 'no-store'
-        '''], check=True, env={**os.environ, 'FRONTEND_DIR': str(tmp_path), 'DATA_DIR': str(tmp_path / 'data')})
+    '''], check=True, env={**os.environ, 'FRONTEND_DIR': str(tmp_path), 'DATA_DIR': str(tmp_path / 'data')})
 
 
 def test_uncaught_errors_never_cached(client, monkeypatch):

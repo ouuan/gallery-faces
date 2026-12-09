@@ -49,11 +49,15 @@ def test_concurrent_replace_and_rollback(client):
     replace = f"{ADMIN}/{original['id']}/replace"
     with db.connect(True) as conn:
         fixture_sql(conn, "ALTER TABLE announcements ADD CONSTRAINT refuse_title CHECK (title <> '失败')")
-    with pytest.raises(IntegrityError, match='refuse_title'):
-        client.post(replace, json={**BODY, 'title': '失败'})
-    assert client.get(ADMIN).json() == [original]
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda title: client.post(replace, json={**BODY, 'title': title}), ['新版一', '新版二']))
-    assert sorted(result.status_code for result in results) == [201, 409]
-    assert len(client.get(ADMIN).json()) == 2
-    assert len(client.get(PUBLIC).json()) == 1
+    try:
+        with pytest.raises(IntegrityError, match='refuse_title'):
+            client.post(replace, json={**BODY, 'title': '失败'})
+        assert client.get(ADMIN).json() == [original]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda title: client.post(replace, json={**BODY, 'title': title}), ['新版一', '新版二']))
+        assert sorted(result.status_code for result in results) == [201, 409]
+        assert len(client.get(ADMIN).json()) == 2
+        assert len(client.get(PUBLIC).json()) == 1
+    finally:
+        with db.connect(True) as conn:
+            fixture_sql(conn, 'ALTER TABLE announcements DROP CONSTRAINT refuse_title')

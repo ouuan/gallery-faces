@@ -187,8 +187,12 @@ def test_failed_transaction_does_not_consume_quota(client):
     target, _ = seed()
     with db.connect(True) as conn:
         fixture_sql(conn, "ALTER TABLE feedback_submissions ADD CONSTRAINT reject_submission CHECK (submitted_at < 'epoch'::timestamptz)")
-    with pytest.raises(IntegrityError, match='reject_submission'):
-        submit(client, target)
-    with db.connect() as conn:
-        assert fixture_sql(conn, 'SELECT count(*) FROM feedback').fetchone()[0] == 0
-        assert fixture_sql(conn, 'SELECT count(*) FROM feedback_submissions').fetchone()[0] == 0
+    try:
+        with pytest.raises(IntegrityError, match='reject_submission'):
+            submit(client, target)
+        with db.connect() as conn:
+            assert fixture_sql(conn, 'SELECT count(*) FROM feedback').fetchone()[0] == 0
+            assert fixture_sql(conn, 'SELECT count(*) FROM feedback_submissions').fetchone()[0] == 0
+    finally:
+        with db.connect(True) as conn:
+            fixture_sql(conn, 'ALTER TABLE feedback_submissions DROP CONSTRAINT reject_submission')
