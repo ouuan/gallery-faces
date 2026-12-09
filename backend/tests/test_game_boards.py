@@ -1,10 +1,13 @@
 from postgres_fixture import fixture_sql
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from threading import Event
 
 import pytest
+from sqlalchemy.orm import Session
 
 from app import db, game_boards, game_rooms, main
+from app.schema import GameRecord
 from psycopg.types.json import Jsonb as jsonb
 from test_face_game import seed
 from test_workflows import client
@@ -63,7 +66,8 @@ def test_face_board_ranks_by_correct_then_grid_cells_only():
         assert (rank(2, 8, 2) == rank(2, 9, 2)) != grid
 
 
-def test_upload_atomic_best_and_time_survive_cleanup(client, monkeypatch):
+@pytest.mark.parametrize('same_match', [False, True])
+def test_upload_atomic_best_and_time_survive_cleanup(client, monkeypatch, same_match):
     monkeypatch.setattr('app.photo_draw.random.random', lambda: 1)
     with db.connect(True) as conn:
         seed(conn)
@@ -86,8 +90,26 @@ def test_upload_atomic_best_and_time_survive_cleanup(client, monkeypatch):
     assert original['updated'] and original['correct'] == 0
     assert upload(low).json() == original | {'updated': False}
     assert upload(low, '乙').status_code == 409
-    with ThreadPoolExecutor(2) as pool:
-        winners = list(pool.map(lambda match: upload(match).json(), [high, tie]))
+    best_read, competing_read = Event(), Event()
+    session_get = Session.get
+    def synchronized_get(session, entity, *args, **kwargs):
+        record = session_get(session, entity, *args, **kwargs)
+        if entity is GameRecord:
+            if best_read.is_set():
+                competing_read.set()
+            else:
+                best_read.set()
+                competing_read.wait(0.5)
+        return record
+    with monkeypatch.context() as patch:
+        patch.setattr(Session, 'get', synchronized_get)
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(upload, high)
+            assert best_read.wait(5)
+            second = pool.submit(upload, high if same_match else tie)
+            responses = [first.result(), second.result()]
+    assert all(response.status_code == 200 for response in responses)
+    winners = [response.json() for response in responses]
     assert sorted(item.pop('updated') for item in winners) == [False, True]
     assert winners[0] == winners[1] and winners[0]['correct'] == 1
     assert datetime.fromisoformat(winners[0]['recorded_at']) > datetime.fromisoformat(original['recorded_at'])

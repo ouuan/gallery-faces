@@ -153,7 +153,7 @@ def router(parse, bounds):
         games.check(request.headers.get('x-gallery-request') == '1', '缺少请求校验', 403)
         with db.connect(True) as conn:
             row = conn.session.scalar(select(GameMatch).where(GameMatch.id == match_id, GameMatch.game == game,
-                                      games.retained_match(games.clock() - games.RETENTION)))
+                                      games.retained_match(games.clock() - games.RETENTION)).with_for_update())
             games.check(row, '对局不存在或已失效', 404)
             state = games.MatchState.model_validate(row.state)
             player = next((member for member in state.players.values() if secrets.compare_digest(member.token.encode(), x_room_token.encode())), None)
@@ -162,6 +162,7 @@ def router(parse, bounds):
             nickname = body.nickname or (player.name if not row.solo else None)
             games.check(nickname, '请填写上榜昵称', 422)
             board = board_for(game, state, parse, bounds)
+            conn.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f'game-record:{board.id}:{nickname}', 0))))
             prior = conn.session.get(GameUpload, (match_id, player.id))
             games.check(not prior or prior.nickname == nickname, '本局成绩已经使用其他昵称上传')
             store_board(conn, board)
