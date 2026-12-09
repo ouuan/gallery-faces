@@ -60,21 +60,24 @@ def startup_phase(name):
 
 
 def init():
-    from .migrate import upgrade
     with startup_phase('database schema upgrade'):
+        from .migrate import upgrade
         upgrade()
-    with engine().connect() as connection:
+    with startup_phase('database schema check'), engine().connect() as connection:
         check_schema(connection)
-    for folder in ('images', 'originals', 'thumbs', 'references', 'models', 'cookies', 'downloads'):
-        (DATA / folder).mkdir(parents=True, exist_ok=True)
-    with connect(True) as db:
+    with startup_phase('data directory setup'):
+        for folder in ('images', 'originals', 'thumbs', 'references', 'models', 'cookies', 'downloads'):
+            (DATA / folder).mkdir(parents=True, exist_ok=True)
+    with startup_phase('database defaults and file recovery'), connect(True) as db:
         db.executemany(pg_insert(model.Setting).on_conflict_do_nothing(), [dict(key=key, value=value) for key, value in DEFAULT_SETTINGS.items()])
         db.execute(pg_insert(model.PrivateConfig).values(key='feedback_secret', value=secrets.token_hex(32)).on_conflict_do_nothing())
         db.execute(sa.delete(model.FeedbackSubmission).where(model.FeedbackSubmission.submitted_at <= sa.func.statement_timestamp() - timedelta(days=1)))
         recover_hidden_files(db)
-    from .download_accounts import migrate_cookies
-    migrate_cookies()
-    backfill_media_hashes()
+    with startup_phase('download cookie migration'):
+        from .download_accounts import migrate_cookies
+        migrate_cookies()
+    with startup_phase('media hash backfill'):
+        backfill_media_hashes()
 
 
 def recover_hidden_files(db):

@@ -11,7 +11,7 @@ import re
 import resource
 import threading
 import time
-from contextlib import asynccontextmanager, ExitStack
+from contextlib import asynccontextmanager, AsyncExitStack, ExitStack
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated, Literal
@@ -58,14 +58,16 @@ from .upserts import replace_on_conflict
 
 @asynccontextmanager
 async def lifespan(app):
-    media_wait_seconds()
-    init()
-    with startup_phase('pending file deletions'):
-        cleanup_deleted_files()
-    feedback_limits()
-    with review_packages.service():
-        async with game_rooms.service():
-            yield
+    async with AsyncExitStack() as services:
+        with startup_phase('total'):
+            media_wait_seconds()
+            init()
+            with startup_phase('pending file deletions'):
+                cleanup_deleted_files()
+            feedback_limits()
+            services.enter_context(review_packages.service())
+            await services.enter_async_context(game_rooms.service())
+        yield
 
 
 app = FastAPI(title="Gallery Faces", version="1.0.0", lifespan=lifespan)
