@@ -5,6 +5,10 @@ import re
 import uuid
 from contextlib import contextmanager
 
+import sqlalchemy as sa
+
+from . import schema as model
+from .upserts import replace_on_conflict
 from . import db as storage
 
 
@@ -21,10 +25,17 @@ def verified_part(active, session, pathfmt, meta):
     media = json.dumps(active.identity(meta))
     with storage.connect(True) as db:
         active.owner(db)
-        row = db.execute('SELECT * FROM download_parts WHERE task_id=? AND media=?', (active.task_id, media)).fetchone()
+        row = db.execute(sa.select(model.DownloadPart).where(model.DownloadPart.task_id == active.task_id, model.DownloadPart.media == media)).fetchone()
         if not row:
             filename = f'partial-{active.task_id}-{uuid.uuid4().hex}'
-            db.execute('INSERT INTO download_parts(task_id,media,filename) VALUES(?,?,?) ON CONFLICT(task_id) DO UPDATE SET media=excluded.media,filename=excluded.filename,validator=excluded.validator,resume_offset=excluded.resume_offset', (active.task_id, media, filename))
+            db.execute(
+                replace_on_conflict(
+                    model.DownloadPart,
+                    dict(task_id=active.task_id, media=media, filename=filename),
+                    key=['task_id'],
+                    replace=['media', 'filename', 'validator', 'resume_offset'],
+                )
+            )
         else:
             filename = row['filename']
     saved = row['validator'] if row else None
@@ -47,8 +58,11 @@ def verified_part(active, session, pathfmt, meta):
                     and validator(response, bounds[3]) == saved):
                 with storage.connect(True) as db:
                     active.owner(db)
-                    db.execute('UPDATE download_parts SET resume_offset=? WHERE task_id=? AND filename=?',
-                               (int(bounds[1]), active.task_id, filename))
+                    db.execute(
+                        sa.update(model.DownloadPart)
+                        .values(resume_offset=int(bounds[1]))
+                        .where(model.DownloadPart.task_id == active.task_id, model.DownloadPart.filename == filename)
+                    )
                 return response
         if response.status_code in (206, 416):
             response.close()
@@ -62,8 +76,11 @@ def verified_part(active, session, pathfmt, meta):
             with storage.connect(True) as db:
                 active.owner(db)
                 path.unlink(missing_ok=True)
-                db.execute('UPDATE download_parts SET validator=?,resume_offset=0 WHERE task_id=? AND filename=?',
-                           (saved, active.task_id, filename))
+                db.execute(
+                    sa.update(model.DownloadPart)
+                    .values(validator=saved, resume_offset=0)
+                    .where(model.DownloadPart.task_id == active.task_id, model.DownloadPart.filename == filename)
+                )
         return response
 
     session.request = fetch

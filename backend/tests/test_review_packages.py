@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import asyncio
 import io
 import json
@@ -11,7 +12,7 @@ import pytest
 from PIL import Image
 
 from app import db, review_packages as packages, review_results as results, worker
-from app.database import jsonb
+from psycopg.types.json import Jsonb as jsonb
 from test_workflows import client, image
 
 BASE = '/api/v1/admin/review-packages'
@@ -141,8 +142,8 @@ def test_scope_rules_and_download_once(client):
         with db.connect() as conn:
             assert [
                 row[0]
-                for row in conn.execute(
-                    'SELECT image_id FROM review_snapshots WHERE batch=? ORDER BY image_id', (batch,)
+                for row in fixture_sql(conn,
+                    'SELECT image_id FROM review_snapshots WHERE batch=%s ORDER BY image_id', (batch,)
                 )
             ] == expected
 
@@ -155,11 +156,11 @@ def test_export_waits_for_references_and_concurrent_display_recovery(client, mon
         for identifier in (first, second, reference):
             source = sources[identifier] = tmp_path / f'input-{identifier}.png'
             Image.new('RGB', (100, 100), (identifier, 0, 0)).save(source)
-            conn.execute('''UPDATE images SET filename=?, original_filename=?, sha256=?, image_evicted=true,
-                original_evicted=true WHERE id=?''', (f'{identifier}.jpg', source.name, db.file_hash(source), identifier))
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
-        conn.execute('''INSERT INTO reference_images(person_id,face_id,image_id,embedding,model_version)
-            SELECT ?,id,image_id,embedding,model_version FROM faces WHERE image_id=?''', (person, reference))
+            fixture_sql(conn, '''UPDATE images SET filename=%s, original_filename=%s, sha256=%s, image_evicted=true,
+                original_evicted=true WHERE id=%s''', (f'{identifier}.jpg', source.name, db.file_hash(source), identifier))
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
+        fixture_sql(conn, '''INSERT INTO reference_images(person_id,face_id,image_id,embedding,model_version)
+            SELECT %s,id,image_id,embedding,model_version FROM faces WHERE image_id=%s''', (person, reference))
 
     concurrent_downloads = threading.Barrier(2)
 
@@ -183,7 +184,7 @@ def test_export_waits_for_references_and_concurrent_display_recovery(client, mon
 def test_export_fails_if_required_display_cannot_be_recovered(client):
     identifier, = seed()
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET filename='missing.jpg', image_evicted=true, original_lost=true WHERE id=?", (identifier,))
+        fixture_sql(conn, "UPDATE images SET filename='missing.jpg', image_evicted=true, original_lost=true WHERE id=%s", (identifier,))
     batch = export(client, expected_status='failed')
     assert not list(packages.directory().glob(batch + '.*'))
 
@@ -193,7 +194,7 @@ def test_transfer_interruption_expiry_and_restart_cleanup(client):
     batch = export(client)
     path = packages.directory() / (batch + '.zip')
     with db.connect() as conn:
-        remaining = conn.execute('SELECT expires FROM review_batches WHERE id=?', (batch,)).fetchone()[0].timestamp() - time.time()
+        remaining = fixture_sql(conn, 'SELECT expires FROM review_batches WHERE id=%s', (batch,)).fetchone()[0].timestamp() - time.time()
         assert 3590 < remaining <= 3600
     scope = dict(type='http', method='GET', headers=[], asgi={'spec_version': '2.4'})
 
@@ -223,7 +224,7 @@ def test_transfer_interruption_expiry_and_restart_cleanup(client):
     stale = export(client)
     path = packages.directory() / (stale + '.zip')
     with db.connect(True) as conn:
-        conn.execute('UPDATE review_batches SET expires=to_timestamp(?) WHERE id=?', (time.time() - 1, stale))
+        fixture_sql(conn, 'UPDATE review_batches SET expires=to_timestamp(%s) WHERE id=%s', (time.time() - 1, stale))
     packages.transfers.add(stale)
     try:
         packages.cleanup()
@@ -254,7 +255,7 @@ def test_optional_agent_confidence(client):
 def test_create_person_with_groups(client):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        group = conn.execute("INSERT INTO groups(name) VALUES('Speakers') RETURNING id").fetchone()[0]
+        group = fixture_sql(conn, "INSERT INTO groups(name) VALUES('Speakers') RETURNING id").fetchone()[0]
     batch = export(client)
     with zipfile.ZipFile(packages.directory() / (batch + '.zip')) as archive:
         manifest = json.loads(archive.read('manifest.json'))
@@ -278,14 +279,14 @@ def test_create_person_with_groups(client):
 def test_create_person_does_not_use_replacement_group(client):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        group = conn.execute("INSERT INTO groups(name) VALUES('Original') RETURNING id").fetchone()[0]
+        group = fixture_sql(conn, "INSERT INTO groups(name) VALUES('Original') RETURNING id").fetchone()[0]
     batch = export(client)
     op = suggestion('create_person', 'person', identifier, person_id='new:p', name='Person',
                     group_ids=[group], new_groups=['Guests'])
     assert upload(client, batch, [op])['added'] == 1
     with db.connect(True) as conn:
-        conn.execute('DELETE FROM groups WHERE id=?', (group,))
-        conn.execute("INSERT INTO groups(id,name) VALUES(?,'Replacement')", (group,))
+        fixture_sql(conn, 'DELETE FROM groups WHERE id=%s', (group,))
+        fixture_sql(conn, "INSERT INTO groups(id,name) VALUES(%s,'Replacement')", (group,))
     item, = queue(client)
     assert 'Original（已删除）' in item['proposed'] and 'Replacement' not in item['proposed']
     assert decide(client, item)['failures']
@@ -299,14 +300,14 @@ def test_export_includes_group_review_evidence(client, encoding, extension):
     (identifier,) = seed()
     Image.new('RGB', (32, 20)).save(db.DATA / 'thumbs' / ('fixture' + extension))
     with db.connect(True) as conn:
-        group = conn.execute('SELECT group_id FROM images WHERE id=?', (identifier,)).fetchone()[0]
+        group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (identifier,)).fetchone()[0]
         member = image(conn, author=None, group=group)
-        conn.execute('UPDATE images SET thumbnail_format=? WHERE id=?', (encoding, member))
+        fixture_sql(conn, 'UPDATE images SET thumbnail_format=%s WHERE id=%s', (encoding, member))
         missing = image(conn, group=group)
-        conn.execute("UPDATE images SET filename='missing.jpg' WHERE id=?", (missing,))
-        conn.execute("UPDATE images SET detection='failed',error='无法解码' WHERE id=?", (identifier,))
-        conn.execute("INSERT INTO feedback(image_id,content) VALUES(?, '请检查发布账号')", (member,))
-        conn.execute("INSERT INTO feedback(image_id,content,status) VALUES(?, '旧反馈','resolved')", (member,))
+        fixture_sql(conn, "UPDATE images SET filename='missing.jpg' WHERE id=%s", (missing,))
+        fixture_sql(conn, "UPDATE images SET detection='failed',error='无法解码' WHERE id=%s", (identifier,))
+        fixture_sql(conn, "INSERT INTO feedback(image_id,content) VALUES(%s, '请检查发布账号')", (member,))
+        fixture_sql(conn, "INSERT INTO feedback(image_id,content,status) VALUES(%s, '旧反馈','resolved')", (member,))
     batch = export(client)
     with zipfile.ZipFile(packages.directory() / (batch + '.zip')) as archive:
         manifest = json.loads(archive.read('manifest.json'))
@@ -330,7 +331,7 @@ def test_localized_person_and_additive_edits(client):
     person = client.post('/api/v1/admin/people', json={'name': '甲', 'new_groups': ['原组'],
                          'accounts': [{'platform': 'x', 'username': 'original'}]}).json()['id']
     with db.connect(True) as conn:
-        group = conn.execute("INSERT INTO groups(name) VALUES('嘉宾') RETURNING id").fetchone()[0]
+        group = fixture_sql(conn, "INSERT INTO groups(name) VALUES('嘉宾') RETURNING id").fetchone()[0]
     batch = export(client)
     account = {'platform': 'instagram', 'username': 'alice'}
     create = suggestion('create_person', 'create', identifier, person_id='new:b', name='乙', name_ja='オツ',
@@ -359,7 +360,7 @@ def test_localized_person_and_additive_edits(client):
 def test_source_correction_and_image_outcomes(client):
     identifier, other = seed(2)
     with db.connect() as conn:
-        post, unrelated = [row[0] for row in conn.execute('SELECT post_id FROM sources ORDER BY image_id')]
+        post, unrelated = [row[0] for row in fixture_sql(conn, 'SELECT post_id FROM sources ORDER BY image_id')]
     batch = export(client, ids=[identifier])
     correct = suggestion('correct_source', 'author', identifier, post_id=post, field='author', value='corrected')
     outcome = suggestion('review_outcome', 'inspection', identifier, outcome='needs_human')
@@ -371,7 +372,7 @@ def test_source_correction_and_image_outcomes(client):
     job = upload(client, batch, edits)
     assert (job['added'], job['recorded'], job['duplicates']) == (2, 1, 0)
     with db.connect(True) as conn:
-        conn.execute("UPDATE posts SET author='manual' WHERE id=?", (post,))
+        fixture_sql(conn, "UPDATE posts SET author='manual' WHERE id=%s", (post,))
     conflict, text, note = queue(client)
     assert note['status'] == 'recorded' and queue(client, 'pending') == [conflict, text]
     assert 'manual' in conflict['current'] and decide(client, conflict)['failures']
@@ -383,8 +384,8 @@ def test_source_correction_and_image_outcomes(client):
     assert [item['id'] for item in queue(client)] == [conflict['id']]
     assert [item['id'] for item in queue(client, 'acknowledged')] == [note['id']]
     with db.connect() as conn:
-        assert tuple(conn.execute('SELECT author,post_text FROM posts WHERE id=?', (post,)).fetchone()) == ('manual', '修正正文')
-        assert conn.execute('SELECT locked FROM faces WHERE image_id=?', (identifier,)).fetchone()[0] == 0
+        assert tuple(fixture_sql(conn, 'SELECT author,post_text FROM posts WHERE id=%s', (post,)).fetchone()) == ('manual', '修正正文')
+        assert fixture_sql(conn, 'SELECT locked FROM faces WHERE image_id=%s', (identifier,)).fetchone()[0] == 0
     assert upload(client, batch, [{**outcome, 'id': 'alias'}])['duplicates'] == 1
     assert [item['id'] for item in queue(client)] == [conflict['id']]
     assert upload(client, batch, [{**outcome, 'id': 'other', 'outcome': 'no_faces'}])['status'] == 'failed'
@@ -403,13 +404,13 @@ def test_import_returns_before_processing_and_resumes_after_restart(client, monk
     assert client.get(BASE + '/imports/' + job_id).json()['status'] == 'queued'
     assert not queue(client)
     with db.connect(True) as conn:
-        conn.execute("UPDATE review_imports SET status='running' WHERE id=?", (job_id,))
+        fixture_sql(conn, "UPDATE review_imports SET status='running' WHERE id=%s", (job_id,))
     with packages.service():
         pass
     job = client.get(BASE + '/imports/' + job_id).json()
     assert job['status'] == 'done' and job['recorded'] == 1
     with db.connect(True) as conn:
-        assert conn.execute('SELECT upload FROM review_imports WHERE id=?', (job_id,)).fetchone()[0] is None
+        assert fixture_sql(conn, 'SELECT upload FROM review_imports WHERE id=%s', (job_id,)).fetchone()[0] is None
 
 
 def test_legacy_snapshot_and_result_keys(client):
@@ -417,10 +418,10 @@ def test_legacy_snapshot_and_result_keys(client):
     batch = export(client)
     original = suggestion('create_person', 'legacy', identifier, person_id='new:legacy', name='Legacy', new_groups=['Guests'])
     with db.connect(True) as conn:
-        conn.execute("UPDATE review_snapshots SET snapshot=snapshot-'sources'-'members' WHERE batch=?", (batch,))
-        identifier_key = conn.execute('''INSERT INTO review_suggestions(batch,key,image_id,payload,fingerprint)
-            VALUES(?,?,?,?,?) RETURNING id''', (batch, original['id'], identifier, jsonb(original), 'legacy')).fetchone()[0]
-        conn.execute('INSERT INTO review_result_keys VALUES(?,?,?,?)', (batch, original['id'],
+        fixture_sql(conn, "UPDATE review_snapshots SET snapshot=snapshot-'sources'-'members' WHERE batch=%s", (batch,))
+        identifier_key = fixture_sql(conn, '''INSERT INTO review_suggestions(batch,key,image_id,payload,fingerprint)
+            VALUES(%s,%s,%s,%s,%s) RETURNING id''', (batch, original['id'], identifier, jsonb(original), 'legacy')).fetchone()[0]
+        fixture_sql(conn, 'INSERT INTO review_result_keys VALUES(%s,%s,%s,%s)', (batch, original['id'],
                      results.digest(results.encode([original, None]).encode()), identifier_key))
     assert upload(client, batch, [original])['duplicates'] == 1
     assert decide(client, queue(client)[0])['applied']
@@ -457,17 +458,17 @@ def test_external_first_reference_and_dependencies(client, monkeypatch):
     assert decide(client, new_item)['applied'] == [new_item['id']]
     assert decide(client, ref_item)['failures']
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM reference_images').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM reference_images').fetchone()[0] == 0
     assert not list((db.DATA / 'references').iterdir())
     assert decide(client, ref_item, face_index=1)['applied'] == [ref_item['id']]
     reviewed = next(item for item in queue(client, 'accepted') if item['id'] == ref_item['id'])
     assert reviewed['attachment']['suggested_index'] == 1
     assert upload(client, batch, [ref], files)['duplicates'] == 1
     with db.connect() as conn:
-        row = conn.execute('SELECT r.*,p.name FROM reference_images r JOIN people p ON p.id=r.person_id').fetchone()
+        row = fixture_sql(conn, 'SELECT r.*,p.name FROM reference_images r JOIN people p ON p.id=r.person_id').fetchone()
         assert row['name'] == 'Alice' and row['box'] == [65, 10, 15, 20]
         assert row['embedding'] == vector and (db.DATA / 'references' / row['filename']).is_file()
-        assert conn.execute("SELECT count(*) FROM tasks WHERE kind='rematch'").fetchone()[0] == 1
+        assert fixture_sql(conn, "SELECT count(*) FROM tasks WHERE kind='rematch'").fetchone()[0] == 1
     response = client.get(f"{BASE}/suggestions/{ref_item['id']}/attachment")
     assert response.status_code == 200 and Image.open(io.BytesIO(response.content)).size == (100, 60)
     client.cookies.clear()
@@ -478,30 +479,30 @@ def test_external_first_reference_and_dependencies(client, monkeypatch):
 def test_rematch_does_not_invalidate_face_suggestion(client, kind):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        auto = conn.execute("INSERT INTO people(name) VALUES('Auto') RETURNING id").fetchone()[0]
-        face = conn.execute('SELECT * FROM faces WHERE image_id=?', (identifier,)).fetchone()
+        auto = fixture_sql(conn, "INSERT INTO people(name) VALUES('Auto') RETURNING id").fetchone()[0]
+        face = fixture_sql(conn, 'SELECT * FROM faces WHERE image_id=%s', (identifier,)).fetchone()
     batch = export(client)
     params = {'person_id': None} if kind == 'match' else {}
     assert upload(client, batch, [suggestion(kind, 'edit', identifier, face_id=face['id'], **params)])['added'] == 1
     with db.connect(True) as conn:
-        conn.execute('INSERT INTO reference_images(person_id,embedding,model_version) VALUES(?,?,?)',
+        fixture_sql(conn, 'INSERT INTO reference_images(person_id,embedding,model_version) VALUES(%s,%s,%s)',
                      (auto, face['embedding'], face['model_version']))
         db.schedule_rematch(conn)
     worker.step()
     with db.connect() as conn:
-        current = conn.execute('SELECT person_id,locked,revision FROM faces WHERE id=?', (face['id'],)).fetchone()
+        current = fixture_sql(conn, 'SELECT person_id,locked,revision FROM faces WHERE id=%s', (face['id'],)).fetchone()
         assert tuple(current) == (auto, 0, face['revision'] + 1)
     assert decide(client, queue(client)[0])['applied']
     with db.connect() as conn:
-        assert tuple(conn.execute('SELECT person_id,locked,ignored FROM faces WHERE id=?', (face['id'],)).fetchone()) == (
+        assert tuple(fixture_sql(conn, 'SELECT person_id,locked,ignored FROM faces WHERE id=%s', (face['id'],)).fetchone()) == (
             None, 1, kind == 'remove_face')
 
 
 def test_manual_confirmation_satisfies_match_and_library_reference(client):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
-        face = conn.execute('SELECT id,revision FROM faces WHERE image_id=?', (identifier,)).fetchone()
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
+        face = fixture_sql(conn, 'SELECT id,revision FROM faces WHERE image_id=%s', (identifier,)).fetchone()
     batch = export(client)
     ops = [suggestion('add_reference', 'ref', identifier, person_id=person, source={'face_id': face['id']}),
            suggestion('match', 'match', identifier, person_id=person, face_id=face['id'])]
@@ -511,28 +512,28 @@ def test_manual_confirmation_satisfies_match_and_library_reference(client):
     assert decide(client, ref)['applied']
     assert decide(client, match)['applied']
     with db.connect() as conn:
-        assert conn.execute('SELECT revision FROM faces WHERE id=?', (face['id'],)).fetchone()[0] == face['revision'] + 1
-        assert conn.execute('SELECT count(*) FROM review_history WHERE face_id=?', (face['id'],)).fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT revision FROM faces WHERE id=%s', (face['id'],)).fetchone()[0] == face['revision'] + 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM review_history WHERE face_id=%s', (face['id'],)).fetchone()[0] == 1
 
 
 @pytest.mark.parametrize('change', ['candidates', 'confirmed_person', 'box'])
 def test_removal_rechecks_exported_human_decision_and_box(client, change):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
-        other = conn.execute("INSERT INTO people(name) VALUES('Bob') RETURNING id").fetchone()[0]
-        face_id = conn.execute('SELECT id FROM faces WHERE image_id=?', (identifier,)).fetchone()[0]
-        conn.execute('UPDATE faces SET locked=true,person_id=? WHERE id=?', (person, face_id))
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
+        other = fixture_sql(conn, "INSERT INTO people(name) VALUES('Bob') RETURNING id").fetchone()[0]
+        face_id = fixture_sql(conn, 'SELECT id FROM faces WHERE image_id=%s', (identifier,)).fetchone()[0]
+        fixture_sql(conn, 'UPDATE faces SET locked=true,person_id=%s WHERE id=%s', (person, face_id))
     batch = export(client)
     assert upload(client, batch, [suggestion('remove_face', 'remove', identifier, face_id=face_id)])['added'] == 1
     with db.connect(True) as conn:
         if change == 'candidates':
-            conn.execute('UPDATE faces SET candidates=?,revision=revision+1 WHERE id=?',
+            fixture_sql(conn, 'UPDATE faces SET candidates=%s,revision=revision+1 WHERE id=%s',
                          (jsonb([dict(person_id=other, score=0.8)]), face_id))
         elif change == 'confirmed_person':
-            conn.execute('UPDATE faces SET person_id=?,revision=revision+1 WHERE id=?', (other, face_id))
+            fixture_sql(conn, 'UPDATE faces SET person_id=%s,revision=revision+1 WHERE id=%s', (other, face_id))
         else:
-            conn.execute("UPDATE faces SET box=ARRAY[1,1,20,20] WHERE id=?", (face_id,))
+            fixture_sql(conn, "UPDATE faces SET box=ARRAY[1,1,20,20] WHERE id=%s", (face_id,))
     item, = queue(client)
     decision = decide(client, item)
     if change == 'candidates':
@@ -540,16 +541,16 @@ def test_removal_rechecks_exported_human_decision_and_box(client, change):
     else:
         assert decision['failures'] and queue(client)[0]['id'] == item['id']
         with db.connect() as conn:
-            assert conn.execute('SELECT ignored FROM faces WHERE id=?', (face_id,)).fetchone()[0] == 0
+            assert fixture_sql(conn, 'SELECT ignored FROM faces WHERE id=%s', (face_id,)).fetchone()[0] == 0
 
 
 def test_library_reference_conflicts_and_recycle(client):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        group = conn.execute('SELECT group_id FROM images WHERE id=?', (identifier,)).fetchone()[0]
+        group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (identifier,)).fetchone()[0]
         member = image(conn, group=group)
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
-        face_id = conn.execute('SELECT id FROM faces WHERE image_id=?', (identifier,)).fetchone()[0]
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
+        face_id = fixture_sql(conn, 'SELECT id FROM faces WHERE image_id=%s', (identifier,)).fetchone()[0]
     batch = export(client)
     operations = [
         suggestion('match', 'lock', identifier, face_id=face_id, person_id=person),
@@ -569,12 +570,12 @@ def test_library_reference_conflicts_and_recycle(client):
     assert decide(client, recycle)['failures']
     assert recycle['member_ids'] == [identifier, member]
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM reference_images WHERE face_id=?', (face_id,)).fetchone()[0] == 1
-        assert conn.execute('SELECT ignored FROM faces WHERE id=?', (face_id,)).fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM reference_images WHERE face_id=%s', (face_id,)).fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT ignored FROM faces WHERE id=%s', (face_id,)).fetchone()[0] == 0
     assert decide(client, recycle, scope_token=recycle['scope_token'])['applied']
     with db.connect(True) as conn:
-        assert conn.execute('SELECT count(*) FILTER (WHERE hidden) FROM images').fetchone()[0] == 2
-        conn.execute('UPDATE images SET hidden=false WHERE id=?', (identifier,))
+        assert fixture_sql(conn, 'SELECT count(*) FILTER (WHERE hidden) FROM images').fetchone()[0] == 2
+        fixture_sql(conn, 'UPDATE images SET hidden=false WHERE id=%s', (identifier,))
         image(conn, group=group)
     history = next(item for item in queue(client, 'accepted') if item['id'] == recycle['id'])
     assert history['member_ids'] == [identifier, member] and history['scope_token'] is None
@@ -603,19 +604,19 @@ def test_reject_unsafe_archives_and_unknown_faces(client, monkeypatch):
 def test_reused_face_and_changed_recycle_scope_remain_pending(client):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
     batch = export(client)
     with db.connect(True) as conn:
-        old = conn.execute('SELECT * FROM faces WHERE image_id=?', (identifier,)).fetchone()
-        token = conn.execute('SELECT token FROM review_face_identity WHERE face_id=?', (old['id'],)).fetchone()[0]
-        conn.execute('DELETE FROM people WHERE id=?', (person,))
-        conn.execute("INSERT INTO people(id,name) VALUES(?,'Replacement')", (person,))
-        conn.execute("INSERT INTO reference_images(person_id,filename,embedding,model_version) VALUES(?,'replacement.jpg',?,?)",
+        old = fixture_sql(conn, 'SELECT * FROM faces WHERE image_id=%s', (identifier,)).fetchone()
+        token = fixture_sql(conn, 'SELECT token FROM review_face_identity WHERE face_id=%s', (old['id'],)).fetchone()[0]
+        fixture_sql(conn, 'DELETE FROM people WHERE id=%s', (person,))
+        fixture_sql(conn, "INSERT INTO people(id,name) VALUES(%s,'Replacement')", (person,))
+        fixture_sql(conn, "INSERT INTO reference_images(person_id,filename,embedding,model_version) VALUES(%s,'replacement.jpg',%s,%s)",
                      (person, old['embedding'], old['model_version']))
-        conn.execute('DELETE FROM faces WHERE id=?', (old['id'],))
-        conn.execute("INSERT INTO faces(id,image_id,box) VALUES(?,?,ARRAY[20,20,2,2])", (old['id'], identifier))
-        conn.execute('INSERT INTO review_face_identity(face_id) VALUES(?)', (old['id'],))
-        group = conn.execute('SELECT group_id FROM images WHERE id=?', (identifier,)).fetchone()[0]
+        fixture_sql(conn, 'DELETE FROM faces WHERE id=%s', (old['id'],))
+        fixture_sql(conn, "INSERT INTO faces(id,image_id,box) VALUES(%s,%s,ARRAY[20,20,2,2])", (old['id'], identifier))
+        fixture_sql(conn, 'INSERT INTO review_face_identity(face_id) VALUES(%s)', (old['id'],))
+        group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (identifier,)).fetchone()[0]
         image(conn, group=group)
     ops = [
         suggestion('remove_face', 'remove', identifier, face_id=old['id']),
@@ -635,14 +636,14 @@ def test_reused_face_and_changed_recycle_scope_remain_pending(client):
     assert decide(client, recycle, scope_token=recycle['scope_token'])['failures']
     assert len(queue(client)) == 2
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FILTER (WHERE hidden) FROM images').fetchone()[0] == 0
-        assert conn.execute('SELECT count(*) FILTER (WHERE ignored) FROM faces').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FILTER (WHERE hidden) FROM images').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FILTER (WHERE ignored) FROM faces').fetchone()[0] == 0
 
 
 def test_attachment_detections_are_versioned_and_reused(client, monkeypatch):
     (identifier,) = seed()
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
     photo = io.BytesIO()
     Image.new('RGB', (20, 20)).save(photo, 'PNG')
     files = {'attachments/photo.png': photo.getvalue()}
@@ -660,7 +661,7 @@ def test_attachment_detections_are_versioned_and_reused(client, monkeypatch):
     assert upload(client, first, [ref], files)['added'] == 1
     db.init()
     with db.connect(True) as conn:
-        conn.execute("UPDATE settings SET value='0.3' WHERE key='detection_threshold'")
+        fixture_sql(conn, "UPDATE settings SET value='0.3' WHERE key='detection_threshold'")
     second = export(client)
     assert upload(client, second, [ref], files)['added'] == 1
     assert upload(client, second, [ref], files)['duplicates'] == 1
@@ -668,14 +669,14 @@ def test_attachment_detections_are_versioned_and_reused(client, monkeypatch):
     assert old['attachment']['boxes'] == [] and new['attachment']['boxes'] == [[1, 2, 3, 4]]
     assert decide(client, old, face_index=0)['failures'] and decide(client, new)['applied']
     with db.connect(True) as conn:
-        conn.execute("UPDATE settings SET value='0.5' WHERE key='detection_threshold'")
+        fixture_sql(conn, "UPDATE settings SET value='0.5' WHERE key='detection_threshold'")
     assert upload(client, export(client), [ref], files)['added'] == 1
     monkeypatch.setattr(results, 'MODEL_VERSION', 'new-model')
     assert upload(client, export(client), [ref], files)['added'] == 1
     assert calls == [(original_model, 0.5), (original_model, 0.3), ('new-model', 0.5)]
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM review_attachments').fetchone()[0] == 1
-        assert conn.execute('SELECT count(DISTINCT detection_id) FROM review_suggestions').fetchone()[0] == 3
+        assert fixture_sql(conn, 'SELECT count(*) FROM review_attachments').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(DISTINCT detection_id) FROM review_suggestions').fetchone()[0] == 3
 
 
 def test_subpixel_crop_exports_and_releases_read_snapshot(client, monkeypatch):
@@ -687,7 +688,7 @@ def test_subpixel_crop_exports_and_releases_read_snapshot(client, monkeypatch):
 
     def crop_after_checkpoint(path, face_box):
         with db.connect(True) as conn:
-            conn.execute("UPDATE review_batches SET done=1 WHERE status='building'")
+            fixture_sql(conn, "UPDATE review_batches SET done=1 WHERE status='building'")
         return crop(path, face_box)
 
     monkeypatch.setattr(main, 'cropped_image', crop_after_checkpoint)

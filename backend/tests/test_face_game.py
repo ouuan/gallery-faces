@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import json
 from collections import Counter
 from types import SimpleNamespace
@@ -6,8 +7,11 @@ import pytest
 from psycopg import Binary
 from fastapi import HTTPException
 
+import sqlalchemy as sa
+from app import schema as model
+
 from app import db, face_draw, game_rooms, main, photo_draw, worker
-from app.database import jsonb
+from psycopg.types.json import Jsonb as jsonb
 from test_photo_draw import photo
 from test_workflows import client
 
@@ -19,21 +23,21 @@ def draw(last_group=None, last_face=None, **filters):
 
 def game_photo(conn, person=1, **kwargs):
     identifier = photo(conn, **kwargs)
-    conn.execute('UPDATE faces SET person_id=?,candidates=? WHERE image_id=?',
+    fixture_sql(conn, 'UPDATE faces SET person_id=%s,candidates=%s WHERE image_id=%s',
                  (person, jsonb([{'person_id': person, 'score': .8}]), identifier))
     return identifier
 
 
 def add_face(conn, image, person, score=.8):
-    return conn.execute("INSERT INTO faces(image_id,person_id,box,embedding,candidates) VALUES(?,?,ARRAY[1,2,3,4],?,?) RETURNING id",
+    return fixture_sql(conn, "INSERT INTO faces(image_id,person_id,box,embedding,candidates) VALUES(%s,%s,ARRAY[1,2,3,4],%s,%s) RETURNING id",
                         (image, person, Binary(b'\x01'), jsonb([{'person_id': person, 'score': score}]))).fetchone()[0]
 
 
 def seed(conn):
-    conn.executemany('INSERT INTO people(id,name) VALUES(?,?)', [(index, f'人{index}') for index in range(1, 9)])
+    conn.executemany(sa.insert(model.Person), [{'id': index, 'name': f'人{index}'} for index in range(1, 9)])
     identifier = photo(conn)
     ranked = [{'person_id': person, 'score': score} for person, score in [(5, .8), (8, .9), (3, .7), (4, .6), (1, .5)]]
-    conn.execute('UPDATE faces SET person_id=1,locked=true,candidates=? WHERE image_id=?', (jsonb(ranked), identifier))
+    fixture_sql(conn, 'UPDATE faces SET person_id=1,locked=true,candidates=%s WHERE image_id=%s', (jsonb(ranked), identifier))
     return identifier
 
 
@@ -67,7 +71,7 @@ def test_keep_recognition_without_four_distinct_alternatives(client, monkeypatch
     with db.connect(True) as conn:
         seed(conn)
         ranked = [{'person_id': person, 'score': .8} for person in [1, 2, 2, 3, 4]]
-        conn.execute('UPDATE faces SET candidates=?', (jsonb(ranked),))
+        fixture_sql(conn, 'UPDATE faces SET candidates=%s', (jsonb(ranked),))
     choices = draw(people='1,2,3,4')['choices']
     assert {choice['id'] for choice in choices} == {1, 2, 3, 4}
 
@@ -91,7 +95,7 @@ def test_filters_rotation_and_empty(client):
     second = draw(last_face=first['face']['id'], publishers='x:alice')
     assert second['image_id'] == target and first['face']['id'] != second['face']['id']
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET ignored=true WHERE person_id IS NOT NULL')
+        fixture_sql(conn, 'UPDATE faces SET ignored=true WHERE person_id IS NOT NULL')
     with pytest.raises(HTTPException) as empty:
         draw(include_no_faces=True)
     assert empty.value.status_code == 404
@@ -106,7 +110,7 @@ def test_skips_unavailable_and_nonrepresentative(client):
     (db.DATA / 'images' / f'{other}.jpg').unlink()
     assert draw(last_group=target)['image_id'] == target
     with db.connect(True) as conn:
-        conn.execute("UPDATE faces SET candidates='[]'")
+        fixture_sql(conn, "UPDATE faces SET candidates='[]'")
     with pytest.raises(HTTPException) as empty:
         draw(people='1')
     assert empty.value.status_code == 404
@@ -121,7 +125,7 @@ def test_person_then_group_are_uniform(client, filters):
                 add_face(conn, group, 2)
     scope = main.game_scope(game_rooms.GameFilters(**filters))
     with db.connect() as conn:
-        conn.execute('SELECT setseed(0.426)')
+        fixture_sql(conn, 'SELECT setseed(0.426)')
         draws = Counter(tuple(face_draw.first_candidate(conn, scope, None))[:2] for _ in range(2000))
     assert set(draws) == {(1, group) for group in common} | {(2, group) for group in common[:2]}
     for (person, _), count in draws.items():
@@ -133,7 +137,7 @@ def test_person_then_group_are_uniform(client, filters):
 def test_filtered_person_group_pairs(client, mode):
     with db.connect(True) as conn:
         first = seed(conn)
-        conn.execute("INSERT INTO accounts(person_id,platform,username) VALUES(1,'x','ALICE')")
+        fixture_sql(conn, "INSERT INTO accounts(person_id,platform,username) VALUES(1,'x','ALICE')")
         second = photo(conn)
         solo = game_photo(conn, 2)
         for person in [2, 3]:
@@ -187,13 +191,13 @@ def test_rechecks_after_pin(client, monkeypatch, change):
         if rep == changed:
             with db.connect(True) as conn:
                 if change == 'source':
-                    conn.execute("UPDATE posts SET author='bob' WHERE id=?", (changed,))
+                    fixture_sql(conn, "UPDATE posts SET author='bob' WHERE id=%s", (changed,))
                 elif change == 'score':
-                    conn.execute("UPDATE faces SET candidates='[]' WHERE image_id=?", (changed,))
+                    fixture_sql(conn, "UPDATE faces SET candidates='[]' WHERE image_id=%s", (changed,))
                 elif change == 'threshold':
-                    conn.execute("UPDATE settings SET value='0.6' WHERE key='face_game_threshold'")
+                    fixture_sql(conn, "UPDATE settings SET value='0.6' WHERE key='face_game_threshold'")
                 else:
-                    conn.execute('UPDATE faces SET person_id=NULL WHERE image_id=?', (changed,))
+                    fixture_sql(conn, 'UPDATE faces SET person_id=NULL WHERE image_id=%s', (changed,))
         return rep
     group, _, face, _ = photo_draw.game_question(scope, None, None, pin)
     assert (group, face['person_id']) == (other, 2)
@@ -202,11 +206,11 @@ def test_rechecks_after_pin(client, monkeypatch, change):
 def test_only_previous_group_prefers_another_face_of_same_person(client):
     with db.connect(True) as conn:
         group = seed(conn)
-        previous = conn.execute('SELECT id FROM faces WHERE image_id=?', (group,)).fetchone()[0]
+        previous = fixture_sql(conn, 'SELECT id FROM faces WHERE image_id=%s', (group,)).fetchone()[0]
         alternate = add_face(conn, group, 1)
     assert draw(group, previous)['face']['id'] == alternate
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET ignored=true WHERE id=?', (alternate,))
+        fixture_sql(conn, 'UPDATE faces SET ignored=true WHERE id=%s', (alternate,))
     assert draw(group, previous)['face']['id'] == previous
 
 
@@ -216,11 +220,11 @@ def test_game_threshold_uses_current_identity_and_requires_detection(client):
     assert float(config['face_game_threshold']) == .3
     with db.connect(True) as conn:
         target = seed(conn)
-        conn.execute('UPDATE faces SET person_id=7')
+        fixture_sql(conn, 'UPDATE faces SET person_id=7')
         boundary = add_face(conn, target, 1, .3)
         weaker = add_face(conn, target, 1, .29)
         manual = add_face(conn, target, 2)
-        conn.execute('UPDATE faces SET embedding=NULL WHERE id=?', (manual,))
+        fixture_sql(conn, 'UPDATE faces SET embedding=NULL WHERE id=%s', (manual,))
         zero = add_face(conn, target, 3, 0)
     scope = main.game_scope(game_rooms.GameFilters(people='1,2,3,7', match='exact'))
     assert [tuple(candidate) for candidate in face_draw.candidates(scope, None, None)] == [(1, target, target)]
@@ -241,10 +245,10 @@ def test_game_threshold_uses_current_identity_and_requires_detection(client):
 def test_redetected_manual_face_enters_game_after_matching(client, monkeypatch):
     with db.connect(True) as conn:
         image_id = seed(conn)
-        face_id, embedding = conn.execute('SELECT id,embedding FROM faces').fetchone()
-        conn.execute('INSERT INTO reference_images(person_id,embedding,model_version) VALUES(1,?,?)',
+        face_id, embedding = fixture_sql(conn, 'SELECT id,embedding FROM faces').fetchone()
+        fixture_sql(conn, 'INSERT INTO reference_images(person_id,embedding,model_version) VALUES(1,%s,%s)',
                      (embedding, worker.MODEL_VERSION))
-        conn.execute("UPDATE faces SET embedding=NULL,model_version=NULL,candidates='[]'")
+        fixture_sql(conn, "UPDATE faces SET embedding=NULL,model_version=NULL,candidates='[]'")
     assert client.post('/api/v1/admin/images/actions', json={'action': 'redetect', 'ids': [image_id]}).status_code == 200
     detected_box = [1, 1, 18, 18]
     monkeypatch.setattr(worker, 'Vision', lambda: SimpleNamespace(detect=lambda *args, **kwargs: [(detected_box, embedding)]))
@@ -275,8 +279,8 @@ def test_feedback_apply_and_undo(client, not_face):
     assert client.post(apply).status_code == 200
     assert client.post(apply).status_code == 409
     with db.connect() as conn:
-        assert tuple(conn.execute('SELECT ignored,person_id,locked FROM faces').fetchone()) == (not_face, None if not_face else 2, 1)
-        assert conn.execute('SELECT status FROM feedback WHERE id=?', (item['id'],)).fetchone()[0] == 'resolved'
+        assert tuple(fixture_sql(conn, 'SELECT ignored,person_id,locked FROM faces').fetchone()) == (not_face, None if not_face else 2, 1)
+        assert fixture_sql(conn, 'SELECT status FROM feedback WHERE id=%s', (item['id'],)).fetchone()[0] == 'resolved'
     assert client.post(f"/api/v1/admin/faces/{face['id']}/undo").status_code == 200
     assert draw()['face']['person_id'] == 1
 
@@ -291,7 +295,7 @@ def test_feedback_cannot_retarget(client):
     item = client.post(f'/api/v1/images/{target}/feedback', json=suggestion).json()
     apply = f"/api/v1/admin/feedback/{item['id']}/apply"
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET revision=revision+1 WHERE id=?', (face['id'],))
+        fixture_sql(conn, 'UPDATE faces SET revision=revision+1 WHERE id=%s', (face['id'],))
     assert client.post(apply).status_code == 409
     client.delete('/api/v1/admin/people/2')
     assert client.post(apply).status_code == 409

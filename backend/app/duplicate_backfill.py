@@ -1,5 +1,9 @@
+from datetime import timedelta
 import logging
 
+import sqlalchemy as sa
+
+from . import schema as model
 from . import db as storage, duplicate_index, importer
 from .media_cache import Unavailable
 
@@ -8,8 +12,20 @@ def step():
     with storage.connect() as db:
         job = None
         for phase in (0, 1):
-            job = db.execute('''SELECT work.phase,images.* FROM duplicate_backfill work JOIN images ON images.id=work.image_id
-                WHERE phase=? AND (retry_at IS NULL OR retry_at<=statement_timestamp()) ORDER BY retry_at NULLS FIRST,image_id LIMIT 1''', (phase,)).fetchone()
+            job = db.execute(
+                sa.select(model.DuplicateBackfill.phase, model.Image)
+                .select_from(model.DuplicateBackfill)
+                .join(model.Image, model.Image.id == model.DuplicateBackfill.image_id)
+                .where(
+                    model.DuplicateBackfill.phase == phase,
+                    sa.or_(
+                        model.DuplicateBackfill.retry_at.is_(None),
+                        model.DuplicateBackfill.retry_at <= sa.func.statement_timestamp(),
+                    ),
+                )
+                .order_by(model.DuplicateBackfill.retry_at, model.DuplicateBackfill.image_id)
+                .limit(1)
+            ).fetchone()
             if job:
                 break
     if not job:
@@ -28,12 +44,20 @@ def step():
         complete = False
     with storage.connect(True) as db:
         if not complete:
-            db.execute("UPDATE duplicate_backfill SET retry_at=statement_timestamp()+interval '1 hour' WHERE image_id=? AND phase=?", (identifier, phase))
+            db.execute(
+                sa.update(model.DuplicateBackfill)
+                .values(retry_at=sa.func.statement_timestamp() + timedelta(hours=1))
+                .where(model.DuplicateBackfill.image_id == identifier, model.DuplicateBackfill.phase == phase)
+            )
         elif phase == 0:
-            db.execute('UPDATE duplicate_backfill SET phase=1,retry_at=NULL WHERE image_id=? AND phase=0', (identifier,))
+            db.execute(
+                sa.update(model.DuplicateBackfill)
+                .values(phase=1, retry_at=None)
+                .where(model.DuplicateBackfill.image_id == identifier, model.DuplicateBackfill.phase == 0)
+            )
         else:
-            db.execute('DELETE FROM duplicate_backfill WHERE image_id=? AND phase=1', (identifier,))
-            db.execute('DELETE FROM pending_deduplications WHERE image_id=?', (identifier,))
+            db.execute(sa.delete(model.DuplicateBackfill).where(model.DuplicateBackfill.image_id == identifier, model.DuplicateBackfill.phase == 1))
+            db.execute(sa.delete(model.PendingDeduplication).where(model.PendingDeduplication.image_id == identifier))
     return True
 
 

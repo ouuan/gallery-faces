@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ def photo(tmp_path, monkeypatch, key="1", color="red"):
     raw = {"category": "twitter", "tweet_id": key, "num": 1, "author": {"name": "alice"}, "date": "2026-01-01T00:00:00Z"}
     identifier = importer.import_file(path, raw)
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET detection='done' WHERE id=?", (identifier,))
+        fixture_sql(conn, "UPDATE images SET detection='done' WHERE id=%s", (identifier,))
     return identifier, path, raw
 
 
@@ -28,7 +29,7 @@ def run_restore(client, identifier, directory=None):
     assert task
     worker.execute(task)
     with db.connect() as conn:
-        return dict(conn.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone())
+        return dict(fixture_sql(conn, "SELECT * FROM tasks WHERE id=%s", (task["id"],)).fetchone())
 
 
 @pytest.mark.parametrize('action', ['delete_a', 'delete_b', 'delete_both'])
@@ -37,20 +38,20 @@ def test_recycle_duplicate_pair_without_deciding(client, tmp_path, monkeypatch, 
     first, _, _ = photo(tmp_path, monkeypatch)
     second, _, _ = photo(tmp_path, monkeypatch, '2', 'blue')
     with db.connect(True) as conn:
-        group = conn.execute('SELECT group_id FROM images WHERE id=?', (first,)).fetchone()[0]
+        group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (first,)).fetchone()[0]
         third = image(conn, group=group)
-        conn.execute("INSERT INTO duplicate_decisions VALUES(?,?,'pending',.9)", (first, second))
-        original_groups = conn.execute('SELECT id,group_id FROM images ORDER BY id').fetchall()
+        fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.9)", (first, second))
+        original_groups = fixture_sql(conn, 'SELECT id,group_id FROM images ORDER BY id').fetchall()
     url = '/api/v1/admin/duplicates'
     selected = {'delete_a': [first], 'delete_b': [second], 'delete_both': [first, second]}[action]
     response = client.post(url, json={'a': first, 'b': second, 'action': action})
     assert response.status_code == 200 and response.json()['ids'] == selected
     assert client.get(url).json() == []
     with db.connect() as conn:
-        assert [row[0] for row in conn.execute('SELECT id FROM images WHERE hidden=true ORDER BY id')] == selected
-        assert conn.execute('SELECT hidden FROM images WHERE id=?', (third,)).fetchone()[0] == 0
-        assert conn.execute('SELECT id,group_id FROM images ORDER BY id').fetchall() == original_groups
-        assert conn.execute('SELECT decision FROM duplicate_decisions').fetchone()[0] == 'pending'
+        assert [row[0] for row in fixture_sql(conn, 'SELECT id FROM images WHERE hidden=true ORDER BY id')] == selected
+        assert fixture_sql(conn, 'SELECT hidden FROM images WHERE id=%s', (third,)).fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT id,group_id FROM images ORDER BY id').fetchall() == original_groups
+        assert fixture_sql(conn, 'SELECT decision FROM duplicate_decisions').fetchone()[0] == 'pending'
     for identifier in selected:
         assert run_restore(client, identifier)['status'] == 'done'
     assert [(row['a'], row['b']) for row in client.get(url).json()] == [(first, second)]
@@ -59,7 +60,7 @@ def test_recycle_duplicate_pair_without_deciding(client, tmp_path, monkeypatch, 
 def test_recycle_duplicate_pair_is_atomic(client):
     with db.connect(True) as conn:
         first, second = image(conn), image(conn)
-        conn.execute("INSERT INTO tasks(kind,image_id,status) VALUES('detect',?,'running')", (second,))
+        fixture_sql(conn, "INSERT INTO tasks(kind,image_id,status) VALUES('detect',%s,'running')", (second,))
     pair = {'a': first, 'b': second}
     url = '/api/v1/admin/duplicates'
     assert client.post(url, json={**pair, 'action': 'delete_both'}).status_code == 409
@@ -77,7 +78,7 @@ def test_group_scope_over_page_limit_and_stale_confirmation(client):
     preview = client.post("/api/v1/admin/images/recycle-preview", json={"ids": [first, first]}).json()
     assert preview["total"] == 506 and preview["groups"] == 1
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET group_id=? WHERE id=?", (first, other))
+        fixture_sql(conn, "UPDATE images SET group_id=%s WHERE id=%s", (first, other))
     result = client.post("/api/v1/admin/images/actions", json={"action": "delete", "ids": [first], "scope_token": preview["scope_token"]})
     assert result.status_code == 409
     assert recycle(client, [first]).json()["deleted"] == 507
@@ -91,17 +92,17 @@ def test_group_running_member_blocks_entire_recycle(client):
     with db.connect(True) as conn:
         first = image(conn)
         second = image(conn, group=first)
-        conn.execute("INSERT INTO tasks(kind,image_id,status) VALUES('detect',?,'running')", (second,))
+        fixture_sql(conn, "INSERT INTO tasks(kind,image_id,status) VALUES('detect',%s,'running')", (second,))
     assert recycle(client, [first]).status_code == 409
     with db.connect() as conn:
-        assert conn.execute("SELECT count(*) FROM images WHERE hidden=true").fetchone()[0] == 0
+        assert fixture_sql(conn, "SELECT count(*) FROM images WHERE hidden=true").fetchone()[0] == 0
 
 
 def test_reimport_never_resurrects_and_remembers_new_source(client, tmp_path, monkeypatch):
     identifier, path, raw = photo(tmp_path, monkeypatch)
     assert recycle(client, [identifier]).status_code == 200
     with db.connect() as conn:
-        before = dict(conn.execute("SELECT * FROM images WHERE id=?", (identifier,)).fetchone())
+        before = dict(fixture_sql(conn, "SELECT * FROM images WHERE id=%s", (identifier,)).fetchone())
     assert not (db.DATA / "images" / before["filename"]).exists()
     assert not list((db.DATA / "originals").iterdir())
     assert (db.DATA / 'thumbs' / db.thumbnails.name(before)).exists()
@@ -110,8 +111,8 @@ def test_reimport_never_resurrects_and_remembers_new_source(client, tmp_path, mo
     assert importer.import_file(path, {**raw, "tweet_id": "2"}, counts=counts) == identifier
     assert counts["skipped_trashed"] == 2
     with db.connect() as conn:
-        assert conn.execute("SELECT count(*) FROM sources WHERE image_id=?", (identifier,)).fetchone()[0] == 2
-        assert dict(conn.execute("SELECT * FROM images WHERE id=?", (identifier,)).fetchone()) == before
+        assert fixture_sql(conn, "SELECT count(*) FROM sources WHERE image_id=%s", (identifier,)).fetchone()[0] == 2
+        assert dict(fixture_sql(conn, "SELECT * FROM images WHERE id=%s", (identifier,)).fetchone()) == before
     assert not (db.DATA / "images" / before["filename"]).exists()
     assert client.get(f"/api/v1/admin/media/{identifier}").status_code == 404
     assert client.get(f"/api/v1/admin/media/{identifier}?thumbnail=true").status_code == 200
@@ -123,8 +124,8 @@ def test_skip_before_media_request_and_restore_only_target(client, monkeypatch, 
     with db.connect(True) as conn:
         existing = image(conn)
         trashed = image(conn)
-        conn.execute("UPDATE images SET hidden=true WHERE id=?", (trashed,))
-        conn.execute("UPDATE posts SET platform=?", ("x" if platform == "twitter" else platform,))
+        fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (trashed,))
+        fixture_sql(conn, "UPDATE posts SET platform=%s", ("x" if platform == "twitter" else platform,))
     calls = []
     monkeypatch.setattr(DownloadJob, "handle_url", lambda self, url, raw: calls.append(raw["num"]))
     original = DownloadJob.handle_url
@@ -152,11 +153,11 @@ def test_restore_local_retains_identity_reviews_and_references(client, tmp_path,
     other, _, _ = photo(tmp_path, monkeypatch, "2", "blue")
     person = client.post("/api/v1/admin/people", json={"name": "Alice"}).json()["id"]
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET group_id=(SELECT group_id FROM images WHERE id=?) WHERE id=?", (identifier, other))
-        conn.execute("INSERT INTO faces(image_id,box,person_id,locked,embedding,model_version) VALUES(?, ARRAY[0,0,10,10], ?,true,?,?)", (identifier, person, bytes(2048), worker.MODEL_VERSION))
-        face = conn.execute("SELECT id FROM faces WHERE image_id=?", (identifier,)).fetchone()[0]
-        conn.execute("INSERT INTO reference_images(person_id,image_id,face_id,embedding,model_version) VALUES(?,?,?,?,?)", (person, identifier, face, bytes(2048), worker.MODEL_VERSION))
-        conn.execute("INSERT INTO review_history(face_id,before_json,after_revision) VALUES(?,'{}',0)", (face,))
+        fixture_sql(conn, "UPDATE images SET group_id=(SELECT group_id FROM images WHERE id=%s) WHERE id=%s", (identifier, other))
+        fixture_sql(conn, "INSERT INTO faces(image_id,box,person_id,locked,embedding,model_version) VALUES(%s, ARRAY[0,0,10,10], %s,true,%s,%s)", (identifier, person, bytes(2048), worker.MODEL_VERSION))
+        face = fixture_sql(conn, "SELECT id FROM faces WHERE image_id=%s", (identifier,)).fetchone()[0]
+        fixture_sql(conn, "INSERT INTO reference_images(person_id,image_id,face_id,embedding,model_version) VALUES(%s,%s,%s,%s,%s)", (person, identifier, face, bytes(2048), worker.MODEL_VERSION))
+        fixture_sql(conn, "INSERT INTO review_history(face_id,before_json,after_revision) VALUES(%s,'{}',0)", (face,))
     assert recycle(client, [identifier]).json()["deleted"] == 2
     assert client.get("/api/v1/people").json()[0]["reference_count"] == 0
     trashed = {item["id"]: item for item in client.get("/api/v1/admin/trash").json()["items"]}
@@ -168,11 +169,11 @@ def test_restore_local_retains_identity_reviews_and_references(client, tmp_path,
     assert result["status"] == "done", result
     assert client.get("/api/v1/people").json()[0]["reference_count"] == 1
     with db.connect() as conn:
-        restored = conn.execute("SELECT * FROM images WHERE id=?", (identifier,)).fetchone()
+        restored = fixture_sql(conn, "SELECT * FROM images WHERE id=%s", (identifier,)).fetchone()
         assert not restored["hidden"] and restored["trashed_at"] is None
-        assert conn.execute("SELECT hidden FROM images WHERE id=?", (other,)).fetchone()[0] == 1
-        assert conn.execute("SELECT person_id,locked FROM faces WHERE id=?", (face,)).fetchone()[:] == (person, 1)
-        assert conn.execute("SELECT count(*) FROM review_history").fetchone()[0] == 1
+        assert fixture_sql(conn, "SELECT hidden FROM images WHERE id=%s", (other,)).fetchone()[0] == 1
+        assert fixture_sql(conn, "SELECT person_id,locked FROM faces WHERE id=%s", (face,)).fetchone()[:] == (person, 1)
+        assert fixture_sql(conn, "SELECT count(*) FROM review_history").fetchone()[0] == 1
     assert path.exists()
     assert client.get(f"/api/v1/admin/media/{identifier}").status_code == 200
 
@@ -181,7 +182,7 @@ def test_restore_scans_selected_directory_and_fails_for_changed_bytes(client, tm
     identifier, path, raw = photo(tmp_path, monkeypatch)
     monkeypatch.setattr(importer, "IMPORT", tmp_path)
     with db.connect(True) as conn:
-        conn.execute("UPDATE posts SET url=NULL")
+        fixture_sql(conn, "UPDATE posts SET url=NULL")
     assert recycle(client, [identifier]).status_code == 200
     path.unlink()
     Image.new("RGB", (32, 24), "blue").save(path)
@@ -222,26 +223,26 @@ def test_cancel_duplicate_restore_and_late_cleanup(client, tmp_path, monkeypatch
     assert client.post(f"/api/v1/admin/tasks/{first}/cancel").status_code == 200
     worker.execute(task)
     with db.connect() as conn:
-        assert conn.execute("SELECT hidden FROM images WHERE id=?", (identifier,)).fetchone()[0] == 1
+        assert fixture_sql(conn, "SELECT hidden FROM images WHERE id=%s", (identifier,)).fetchone()[0] == 1
     assert run_restore(client, identifier)["status"] == "done"
     with db.connect() as conn:
-        assert conn.execute("SELECT count(*) FROM pending_file_deletions").fetchone()[0] == 0
+        assert fixture_sql(conn, "SELECT count(*) FROM pending_file_deletions").fetchone()[0] == 0
 
 
 def test_hidden_members_recover_and_cleanup_idempotently(client, tmp_path, monkeypatch):
     first, _, _ = photo(tmp_path, monkeypatch)
     second, _, _ = photo(tmp_path, monkeypatch, "2", "blue")
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET group_id=(SELECT group_id FROM images WHERE id=?) WHERE id=?", (first, second))
-        conn.execute("UPDATE images SET hidden=true WHERE id=?", (first,))
+        fixture_sql(conn, "UPDATE images SET group_id=(SELECT group_id FROM images WHERE id=%s) WHERE id=%s", (first, second))
+        fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (first,))
     db.init()
     db.cleanup_deleted_files()
     db.init()
     with db.connect() as conn:
-        rows = conn.execute("SELECT * FROM images ORDER BY id").fetchall()
+        rows = fixture_sql(conn, "SELECT * FROM images ORDER BY id").fetchall()
         assert rows[0]["hidden"] and rows[0]["trashed_at"]
         assert not rows[1]["hidden"]
-        assert conn.execute("SELECT count(*) FROM pending_file_deletions").fetchone()[0] == 0
+        assert fixture_sql(conn, "SELECT count(*) FROM pending_file_deletions").fetchone()[0] == 0
     assert not (db.DATA / "images" / rows[0]["filename"]).exists()
     assert (db.DATA / 'thumbs' / db.thumbnails.name(rows[0])).exists()
     assert (db.DATA / "originals" / rows[1]["original_filename"]).exists()
@@ -258,10 +259,10 @@ def test_download_skip_updates_metadata_and_zero_files_is_success(client, ready_
     task_id = client.post("/api/v1/admin/import", json={"urls": ["https://x.com/alice"]}).json()[0]["task_id"]
     worker.execute(worker.claim(("download",)))
     with db.connect() as conn:
-        task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        task = fixture_sql(conn, "SELECT * FROM tasks WHERE id=%s", (task_id,)).fetchone()
         assert task["status"] == "done"
         assert task["result"] == {"imported": 0, "skipped_existing": 1, "skipped_trashed": 0}
-        assert conn.execute("SELECT post_text FROM posts").fetchone()[0] == "updated caption"
+        assert fixture_sql(conn, "SELECT post_text FROM posts").fetchone()[0] == "updated caption"
 
 
 def test_legacy_actions_cannot_delete_files(client):
@@ -312,7 +313,7 @@ def test_cleanup_serializes_with_restore_commit(client, tmp_path, monkeypatch):
         restoring.result(timeout=10)
         assert removing.result(timeout=10) == 0
     with db.connect() as conn:
-        row = conn.execute("SELECT * FROM images WHERE id=?", (identifier,)).fetchone()
+        row = fixture_sql(conn, "SELECT * FROM images WHERE id=%s", (identifier,)).fetchone()
         assert not row["hidden"]
     assert (db.DATA / "originals" / row["original_filename"]).read_bytes() == path.read_bytes()
     assert not (db.DATA / "images" / row["filename"]).exists()
@@ -324,7 +325,7 @@ def test_startup_checks_untracked_restores_once(client, tmp_path, monkeypatch):
     _, active, _ = photo(tmp_path, monkeypatch, '3', 'green')
     assert recycle(client, [identifier, other]).status_code == 200
     with db.connect(True) as conn:
-        row = conn.execute("SELECT * FROM images WHERE id=?", (identifier,)).fetchone()
+        row = fixture_sql(conn, "SELECT * FROM images WHERE id=%s", (identifier,)).fetchone()
     # Simulate a process exit after writing files but before committing activation.
     with importer.prepare_media(path, row['sha256']) as prepared, db.connect(True):
         prepared.publish()
@@ -355,11 +356,11 @@ def test_missing_group_member_prevents_automatic_merge(client, monkeypatch):
         first = image(conn)
         second = image(conn)
         missing = image(conn, group=second)
-        conn.execute("UPDATE images SET phash='0'")
-        conn.execute("UPDATE images SET hidden=true,filename='missing.jpg' WHERE id=?", (missing,))
+        fixture_sql(conn, "UPDATE images SET phash='0'")
+        fixture_sql(conn, "UPDATE images SET hidden=true,filename='missing.jpg' WHERE id=%s", (missing,))
     Image.new('RGB', (100, 100), 'red').save(db.DATA / 'images' / 'fixture.jpg')
     importer.deduplicate(first)
     with db.connect() as conn:
-        assert conn.execute("SELECT count(DISTINCT group_id) FROM images").fetchone()[0] == 2
-        assert conn.execute("SELECT decision FROM duplicate_decisions WHERE a=? AND b=?", (first, second)).fetchone()[0] == "pending"
-        assert not conn.execute("SELECT 1 FROM duplicate_decisions WHERE a=? OR b=?", (missing, missing)).fetchone()
+        assert fixture_sql(conn, "SELECT count(DISTINCT group_id) FROM images").fetchone()[0] == 2
+        assert fixture_sql(conn, "SELECT decision FROM duplicate_decisions WHERE a=%s AND b=%s", (first, second)).fetchone()[0] == "pending"
+        assert not fixture_sql(conn, "SELECT 1 FROM duplicate_decisions WHERE a=%s OR b=%s", (missing, missing)).fetchone()

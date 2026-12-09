@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import json
 import os
 import select
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from app import db, worker
-from app.database import jsonb
+from psycopg.types.json import Jsonb as jsonb
 from app.download_part import verified_part
 from app.download_round import DownloadRound, EMPTY_RESULT, STALL_LIMIT, YieldRound, cleanup_ready
 from app.metadata import metadata
@@ -30,7 +31,7 @@ def test_round_keeps_enqueue_order_across_yield_and_restart(client, ready_accoun
     monkeypatch.setattr(worker, 'import_task', pause)
     worker.execute(task)
     with db.connect() as conn:
-        row = conn.execute('SELECT * FROM tasks WHERE id=?', (first,)).fetchone()
+        row = fixture_sql(conn, 'SELECT * FROM tasks WHERE id=%s', (first,)).fetchone()
         assert row['rounds'] == 1 and row['status'] == 'queued' and not row['finished_at']
     after = enqueue(client, 'carol')
     urgent = enqueue(client, 'bob/status/1')
@@ -95,10 +96,10 @@ die()
         assert active.skip(meta)
         assert active.cursor == ('next-page' if at == 'cursor' else None)
     with db.connect() as conn:
-        row = conn.execute('SELECT done,result FROM tasks WHERE id=?', (identifier,)).fetchone()
+        row = fixture_sql(conn, 'SELECT done,result FROM tasks WHERE id=%s', (identifier,)).fetchone()
         assert row['done'] == row['result']['imported'] == 1
-        assert conn.execute("SELECT count(*) FROM tasks WHERE kind='detect'").fetchone()[0] == 1
-        assert conn.execute('SELECT count(*) FROM sources').fetchone()[0] == 1
+        assert fixture_sql(conn, "SELECT count(*) FROM tasks WHERE kind='detect'").fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM sources').fetchone()[0] == 1
     assert not list((tmp_path / 'downloads').iterdir())
 
 
@@ -128,7 +129,7 @@ def test_partial_requires_same_representation(client, ready_accounts, tmp_path, 
         assert len(responses) == (3 if changed else 2)
         assert Path(fmt.temppath).exists() != changed
     with db.connect() as conn:
-        assert 'secret' not in repr(tuple(conn.execute('SELECT * FROM download_parts').fetchone()))
+        assert 'secret' not in repr(tuple(fixture_sql(conn, 'SELECT * FROM download_parts').fetchone()))
     client.post(f'/api/v1/admin/tasks/{identifier}/cancel')
     worker.recover_tasks()
     cleanup_ready()
@@ -181,7 +182,7 @@ def test_stalled_transfer_bound_and_retry(client, ready_accounts, monkeypatch, m
     def transfer(task):
         with db.connect(True) as conn:
             offset = path.stat().st_size if mode == 'resumed' and path.exists() else 0
-            conn.execute('INSERT INTO download_parts VALUES(?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET media=excluded.media,filename=excluded.filename,validator=excluded.validator,resume_offset=excluded.resume_offset',
+            fixture_sql(conn, 'INSERT INTO download_parts VALUES(%s,%s,%s,%s,%s) ON CONFLICT(task_id) DO UPDATE SET media=excluded.media,filename=excluded.filename,validator=excluded.validator,resume_offset=excluded.resume_offset',
                          (identifier, 'media', path.name, None if mode == 'no-etag' else 'etag', offset))
             path.write_bytes(b'x' * task['rounds'])
         raise YieldRound()
@@ -192,7 +193,7 @@ def test_stalled_transfer_bound_and_retry(client, ready_accounts, monkeypatch, m
             break
         worker.execute(task)
     with db.connect() as conn:
-        row = conn.execute('SELECT * FROM tasks WHERE id=?', (identifier,)).fetchone()
+        row = fixture_sql(conn, 'SELECT * FROM tasks WHERE id=%s', (identifier,)).fetchone()
     if mode == 'resumed':
         assert row['status'] == 'queued' and row['stalled_rounds'] == 0
     else:
@@ -205,20 +206,20 @@ def test_stalled_transfer_bound_and_retry(client, ready_accounts, monkeypatch, m
 def test_legacy_counters_reset_only_on_first_claim(client, ready_accounts):
     identifier = enqueue(client)
     with db.connect(True) as conn:
-        conn.execute('UPDATE tasks SET done=7,total=9,result=? WHERE id=?', (jsonb({'imported': 7}), identifier))
+        fixture_sql(conn, 'UPDATE tasks SET done=7,total=9,result=%s WHERE id=%s', (jsonb({'imported': 7}), identifier))
     worker.claim(('download',))
     with db.connect() as conn:
-        row = conn.execute('SELECT * FROM tasks WHERE id=?', (identifier,)).fetchone()
+        row = fixture_sql(conn, 'SELECT * FROM tasks WHERE id=%s', (identifier,)).fetchone()
         assert (row['done'], row['total'], row['result']) == (0, 0, EMPTY_RESULT)
 
 
 @pytest.mark.parametrize('status', ['done', 'cancelled', 'failed'])
 def test_terminal_monitor_releases_items(client, status):
     with db.connect(True) as conn:
-        task_id = conn.execute("INSERT INTO tasks(kind) VALUES('monitor') RETURNING id").fetchone()[0]
-        conn.execute("INSERT INTO download_items VALUES(?,'x','123','1',NULL)", (task_id,))
-        conn.execute('UPDATE tasks SET status=? WHERE id=?', (status, task_id))
-        assert not conn.execute('SELECT 1 FROM download_items WHERE task_id=?', (task_id,)).fetchone()
+        task_id = fixture_sql(conn, "INSERT INTO tasks(kind) VALUES('monitor') RETURNING id").fetchone()[0]
+        fixture_sql(conn, "INSERT INTO download_items VALUES(%s,'x','123','1',NULL)", (task_id,))
+        fixture_sql(conn, 'UPDATE tasks SET status=%s WHERE id=%s', (status, task_id))
+        assert not fixture_sql(conn, 'SELECT 1 FROM download_items WHERE task_id=%s', (task_id,)).fetchone()
 
 
 def test_corrupt_item_between_good_ones_is_retried_separately(client, ready_accounts, tmp_path, monkeypatch):
@@ -239,13 +240,13 @@ def test_corrupt_item_between_good_ones_is_retried_separately(client, ready_acco
     monkeypatch.setattr(worker, 'import_task', collect)
     worker.execute(worker.claim(('download',)))
     with db.connect() as conn:
-        row = conn.execute('SELECT * FROM tasks WHERE id=?', (identifier,)).fetchone()
+        row = fixture_sql(conn, 'SELECT * FROM tasks WHERE id=%s', (identifier,)).fetchone()
         assert row['status'] == 'failed' and '1 张图片导入失败' in row['error']
         assert row['done'] == 2 and attempted == [1, 2, 3]
     assert client.post(f'/api/v1/admin/tasks/{identifier}/retry').status_code == 200
     worker.execute(worker.claim(('download',)))
     with db.connect() as conn:
-        row = conn.execute('SELECT status,done FROM tasks WHERE id=?', (identifier,)).fetchone()
+        row = fixture_sql(conn, 'SELECT status,done FROM tasks WHERE id=%s', (identifier,)).fetchone()
         assert tuple(row) == ('done', 3) and attempted == [1, 2, 3, 2]
 
 
@@ -314,12 +315,12 @@ raise SystemExit(main())
         DownloadRound(identifier, task['rounds']).checkpoint('expired')
         worker.execute(task)
         with db.connect() as conn:
-            assert conn.execute('SELECT status FROM tasks WHERE id=?', (identifier,)).fetchone()[0] == 'queued'
-            assert not conn.execute('SELECT cursor FROM download_cursors WHERE task_id=?', (identifier,)).fetchone()
+            assert fixture_sql(conn, 'SELECT status FROM tasks WHERE id=%s', (identifier,)).fetchone()[0] == 'queued'
+            assert not fixture_sql(conn, 'SELECT cursor FROM download_cursors WHERE task_id=%s', (identifier,)).fetchone()
         task = worker.claim(('download',))
     worker.execute(task)
     with db.connect() as conn:
-        task = conn.execute('SELECT * FROM tasks WHERE id=?', (identifier,)).fetchone()
+        task = fixture_sql(conn, 'SELECT * FROM tasks WHERE id=%s', (identifier,)).fetchone()
         assert (task['status'], task['error']) == ('failed', '账号非公开或无法确认公开状态')
         assert task['done'] == task['result']['imported'] == 1
-        assert [row[0] for row in conn.execute('SELECT post_key FROM posts')] == ['123']
+        assert [row[0] for row in fixture_sql(conn, 'SELECT post_key FROM posts')] == ['123']

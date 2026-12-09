@@ -14,12 +14,12 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from app import db, duplicate_index, importer, vision
-from postgres_fixture import postgres_schema
+from postgres_fixture import fixture_sql, postgres_schema
 
 
 def add_image(connection, path, group, size, digest):
-    return connection.execute('''INSERT INTO images(sha256,filename,width,height,group_id,phash)
-        VALUES(?,?,?,?,?,?) RETURNING id''', (str(path), str(path), *size, group, digest)).fetchone()[0]
+    return fixture_sql(connection, '''INSERT INTO images(sha256,filename,width,height,group_id,phash)
+        VALUES(%s,%s,%s,%s,%s,%s) RETURNING id''', (str(path), str(path), *size, group, digest)).fetchone()[0]
 
 
 def seed_noise(count, words_per_image):
@@ -27,7 +27,7 @@ def seed_noise(count, words_per_image):
     word_rng = np.random.default_rng(924)
     for start in range(0, count, 250):
         with db.connect(True) as connection:
-            group = connection.execute('INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id').fetchone()[0]
+            group = fixture_sql(connection, 'INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id').fetchone()[0]
             for number in range(start, min(start + 250, count)):
                 identifier = add_image(connection, f'noise-{number}', group, (512, 512), f'{rng.getrandbits(64):016x}')
                 if words_per_image == 24:
@@ -72,11 +72,11 @@ def benchmark(directory, paths, labels, probes, noise, words_per_image):
         for path in paths:
             with Image.open(path) as image:
                 image = ImageOps.exif_transpose(image)
-                group = connection.execute('INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id').fetchone()[0]
+                group = fixture_sql(connection, 'INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id').fetchone()[0]
                 identifier = add_image(connection, path, group, image.size, vision.image_phash(image))
                 by_id[identifier], ids[path] = path, identifier
     with db.connect() as connection:
-        rows = {identifier: connection.execute('SELECT * FROM images WHERE id=?', (identifier,)).fetchone() for identifier in by_id}
+        rows = {identifier: fixture_sql(connection, 'SELECT * FROM images WHERE id=%s', (identifier,)).fetchone() for identifier in by_id}
         config = db.settings(connection)
     reads = Counter()
     def read(row, local):
@@ -110,10 +110,10 @@ def benchmark(directory, paths, labels, probes, noise, words_per_image):
                     totals[kind] += 1
                     found[kind] += other in candidates
                     pair = sorted((identifier, other))
-                    record = connection.execute('SELECT decision FROM duplicate_decisions WHERE a=? AND b=?', pair).fetchone()
+                    record = fixture_sql(connection, 'SELECT decision FROM duplicate_decisions WHERE a=%s AND b=%s', pair).fetchone()
                     verified[kind] += record is not None
                     errors[kind] += bool(record and record[0] == 'auto' and kind not in ('whole', 'padding'))
-            index_bytes = connection.execute("SELECT sum(pgsize) FROM dbstat WHERE name LIKE 'duplicate_%'").fetchone()[0]
+            index_bytes = fixture_sql(connection, "SELECT sum(pg_total_relation_size(relid)) FROM pg_stat_user_tables WHERE schemaname=current_schema() AND relname LIKE 'duplicate_%%'").fetchone()[0]
     burst_ids = {path for left, right, kind in labels if kind == 'burst' for path in (left, right)}
     print(json.dumps(dict(images=len(paths), synthetic_background=noise, noise_words=words_per_image,
                           retrieval_probes=len(retrieval), labels=totals, retrieved=found,

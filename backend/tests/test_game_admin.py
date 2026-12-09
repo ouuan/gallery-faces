@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 from datetime import datetime, timezone
 
 from app import db, game_rooms
@@ -21,7 +22,7 @@ def test_admin_lists_matches_without_advancing_or_touching(client, match):
     now[0] += 100
     def snapshot():
         with db.connect() as conn:
-            return [tuple(row) for row in conn.execute('SELECT * FROM game_matches ORDER BY id')]
+            return [tuple(row) for row in fixture_sql(conn, 'SELECT * FROM game_matches ORDER BY id')]
     before = snapshot()
     listed = client.get(path, params={'game': 'face-game', 'mode': 'multi', 'limit': 1}).json()
     assert listed['total'] == 2 and listed['items'][0]['id'] == second['match_id']

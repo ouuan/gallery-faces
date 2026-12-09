@@ -4,12 +4,20 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from alembic import command
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from app.database import engine
+from app.database import Result, engine
 from app.migration_config import config
+
+
+def fixture_sql(db, statement, params=()):
+    return Result(db.connection.exec_driver_sql(statement, tuple(params)))
+
+
+def trace(db, statements):
+    event.listen(db.connection, 'before_cursor_execute', lambda conn, cursor, statement, params, context, many: statements.append(statement))
 
 
 @contextmanager

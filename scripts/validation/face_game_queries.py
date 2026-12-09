@@ -7,10 +7,13 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest.mock import patch
 
+import sqlalchemy as sa
+
+from app.schema import PublicGroup, PublicGroupPerson
 from app import db, face_draw, game_rooms, main
 from app.list_queries import gallery_matches
 from library_queries import seed
-from postgres_fixture import postgres_schema
+from postgres_fixture import fixture_sql, postgres_schema
 
 
 def cases(size):
@@ -30,22 +33,23 @@ def cases(size):
 
 
 def measure(conn, scope, repeats):
-    matches, args = gallery_matches(*scope)
-    groups = {row[0] for row in conn.execute(matches, args)}
+    matches = gallery_matches(*scope)
+    groups = {row[0] for row in conn.execute(matches)}
     selected = set(scope[0])
-    expected = {(person, group) for person, group in conn.execute('SELECT person_id,group_id FROM public_group_people')
+    expected = {(person, group) for person, group in conn.execute(sa.select(PublicGroupPerson.person_id, PublicGroupPerson.group_id).where(PublicGroupPerson.game_score >= face_draw.threshold))
                 if group in groups and (not selected or person in selected)}
-    pairs, params = face_draw.pair_query(scope, None)
-    assert {tuple(row) for row in conn.execute(pairs, params)} == expected
+    pairs = face_draw.pair_query(scope, None)
+    assert {tuple(row) for row in conn.execute(pairs)} == expected
     last = min((group for _, group in expected), default=None) if len({group for _, group in expected}) > 1 else None
-    baseline = f'SELECT g.group_id,g.representative FROM ({matches}) hit JOIN public_groups g ON g.group_id=hit.group_id'
+    hits = matches.subquery()
+    baseline = sa.select(PublicGroup.group_id, PublicGroup.representative).join(hits, hits.c.group_id == PublicGroup.group_id)
     if not selected:
-        baseline += ' WHERE EXISTS(SELECT 1 FROM public_group_people who WHERE who.group_id=g.group_id)'
-    baseline += ' ORDER BY g.group_id IS ?,random() LIMIT 1'
+        baseline = baseline.where(sa.select(PublicGroupPerson.group_id).where(PublicGroupPerson.group_id == PublicGroup.group_id).exists())
+    baseline = baseline.order_by(PublicGroup.group_id.is_not_distinct_from(last), sa.func.random()).limit(1)
     old, new = [], []
     for trial in range(repeats + 1):
         before = perf_counter()
-        group = conn.execute(baseline, [*args, last]).fetchone()
+        group = conn.execute(baseline).fetchone()
         middle = perf_counter()
         picked = face_draw.first_candidate(conn, scope, last)
         after = perf_counter()
@@ -68,13 +72,13 @@ if __name__ == '__main__':
         db.init()
         seed(args.size)
         with db.connect(True) as conn:
-            conn.executemany("INSERT INTO accounts(person_id,platform,username) VALUES(3,'x',?)", [('u314',), ('u350',)])
-            conn.execute('DELETE FROM faces WHERE image_id%211=0')
-            conn.execute('UPDATE faces SET person_id=NULL WHERE image_id%223=0')
-            conn.execute('UPDATE faces SET ignored=true WHERE image_id%433=0')
-            conn.execute("UPDATE faces SET embedding=decode('01','hex'), candidates=jsonb_build_array(jsonb_build_object('person_id',person_id,'score',0.7))::text")
+            fixture_sql(conn, "INSERT INTO accounts(person_id,platform,username) VALUES(3,'x','u314'),(3,'x','u350')")
+            fixture_sql(conn, 'DELETE FROM faces WHERE image_id%%211=0')
+            fixture_sql(conn, 'UPDATE faces SET person_id=NULL WHERE image_id%%223=0')
+            fixture_sql(conn, 'UPDATE faces SET ignored=true WHERE image_id%%433=0')
+            fixture_sql(conn, "UPDATE faces SET embedding=decode('01','hex'), candidates=jsonb_build_array(jsonb_build_object('person_id',person_id,'score',0.7))")
         with db.connect() as conn:
-            conn.execute('ANALYZE')
+            fixture_sql(conn, 'ANALYZE')
             print(f'{args.size} images; {args.repeats}-run median SQL milliseconds\n{"filter":26} {"before":>8} {"after":>8}')
             for name, options in cases(args.size):
                 old, new = measure(conn, main.game_scope(game_rooms.GameFilters(**options)), args.repeats)

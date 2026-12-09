@@ -1,4 +1,7 @@
 """gallery-dl entry point with compatibility for X's details.full_text payload."""
+import sqlalchemy as sa
+
+from . import schema as model
 
 
 def date_options(start=None, end=None):
@@ -74,8 +77,15 @@ def refresh_list_title(extractor, active):
     if isinstance(title, str) and title.strip():
         with connect(True) as db:
             active.owner(db)
-            db.execute("UPDATE monitors SET list_title=? WHERE id=? AND platform='x' AND username=?",
-                       (title.strip(), active.payload['monitor_id'], 'i/lists/' + extractor.user))
+            db.execute(
+                sa.update(model.Monitor)
+                .values(list_title=title.strip())
+                .where(
+                    model.Monitor.id == active.payload['monitor_id'],
+                    model.Monitor.platform == 'x',
+                    model.Monitor.username == 'i/lists/' + extractor.user,
+                )
+            )
 
 
 def install_policy(report_path=None, feed=None, scope=None, list_monitor=None):

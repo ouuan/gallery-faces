@@ -5,9 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+import sqlalchemy as sa
+from app import schema as model
+
 from app import db, main, worker, importer
-from app.database import jsonb
-from postgres_fixture import postgres_schema
+from psycopg.types.json import Jsonb as jsonb
+from postgres_fixture import fixture_sql, postgres_schema
 
 
 @pytest.fixture
@@ -24,12 +27,12 @@ def client(tmp_path, monkeypatch):
 
 def image(dbh, faces=True, date="2026-01-01T00:00:00Z", author="alice", group=None):
     group = (
-        group or dbh.execute("INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id").fetchone()[0]
+        group or fixture_sql(dbh, "INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id").fetchone()[0]
     )
-    i = dbh.execute(
-        "INSERT INTO images(sha256,filename,width,height,group_id,detection) VALUES(?,?,?,?,?,?) RETURNING id",
+    i = fixture_sql(dbh,
+        "INSERT INTO images(sha256,filename,width,height,group_id,detection) VALUES(%s,%s,%s,%s,%s,%s) RETURNING id",
         (
-            str(dbh.execute("SELECT count(*) FROM images").fetchone()[0]),
+            str(fixture_sql(dbh, "SELECT count(*) FROM images").fetchone()[0]),
             "fixture.jpg",
             100,
             100,
@@ -37,8 +40,8 @@ def image(dbh, faces=True, date="2026-01-01T00:00:00Z", author="alice", group=No
             "done",
         ),
     ).fetchone()[0]
-    p = dbh.execute(
-        "INSERT INTO posts(platform,post_key,author,published_at,url,post_text) VALUES(?,?,?,?,?,?) RETURNING id",
+    p = fixture_sql(dbh,
+        "INSERT INTO posts(platform,post_key,author,published_at,url,post_text) VALUES(%s,%s,%s,%s,%s,%s) RETURNING id",
         (
             "x",
             str(i),
@@ -48,12 +51,12 @@ def image(dbh, faces=True, date="2026-01-01T00:00:00Z", author="alice", group=No
             "hello\nworld 🐈",
         ),
     ).fetchone()[0]
-    dbh.execute(
-        "INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,?)", (i, p, "1")
+    fixture_sql(dbh,
+        "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,%s,%s)", (i, p, "1")
     )
     if faces:
-        dbh.execute(
-            "INSERT INTO faces(image_id,box,embedding,model_version) VALUES(?,?,?,?)",
+        fixture_sql(dbh,
+            "INSERT INTO faces(image_id,box,embedding,model_version) VALUES(%s,%s,%s,%s)",
             (
                 i,
                 [0, 0, 20, 20],
@@ -77,17 +80,17 @@ def test_detection_tracks_image_speed_even_without_faces(client, monkeypatch):
     monkeypatch.setattr(worker, "time", clock)
     with db.connect(True) as conn:
         target = image(conn, faces=False)
-        task_id = conn.execute(
-            "INSERT INTO tasks(kind,image_id) VALUES('detect',?) RETURNING id", (target,)
+        task_id = fixture_sql(conn,
+            "INSERT INTO tasks(kind,image_id) VALUES('detect',%s) RETURNING id", (target,)
         ).fetchone()[0]
 
     with db.connect(True) as conn:
-        conn.execute("UPDATE settings SET value='0.35' WHERE key='detection_threshold'")
+        fixture_sql(conn, "UPDATE settings SET value='0.35' WHERE key='detection_threshold'")
 
     def detect(_, **kwargs):
         assert kwargs["threshold"] == 0.35
         with db.connect() as conn:
-            task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            task = fixture_sql(conn, "SELECT * FROM tasks WHERE id=%s", (task_id,)).fetchone()
             assert (task["done"], task["total"], task["speed"]) == (0, 1, 0)
         clock.monotonic = lambda: 12.0
         return []
@@ -95,10 +98,10 @@ def test_detection_tracks_image_speed_even_without_faces(client, monkeypatch):
     monkeypatch.setattr(worker, "Vision", lambda: SimpleNamespace(detect=detect))
     worker.step()
     with db.connect() as conn:
-        task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        task = fixture_sql(conn, "SELECT * FROM tasks WHERE id=%s", (task_id,)).fetchone()
         assert task["status"] == "done"
         assert (task["done"], task["total"], task["speed"]) == (1, 1, 0.5)
-        assert conn.execute("SELECT count(*) FROM tasks WHERE kind='rematch'").fetchone()[0] == 0
+        assert fixture_sql(conn, "SELECT count(*) FROM tasks WHERE kind='rematch'").fetchone()[0] == 0
 
 
 def test_recycle_unrelated_image_does_not_schedule_rematch(client):
@@ -107,7 +110,7 @@ def test_recycle_unrelated_image_does_not_schedule_rematch(client):
         other = image(conn, faces=False)
     assert recycle(client, [other]).status_code == 200
     with db.connect() as conn:
-        assert conn.execute("SELECT count(*) FROM tasks WHERE kind='rematch'").fetchone()[0] == 0
+        assert fixture_sql(conn, "SELECT count(*) FROM tasks WHERE kind='rematch'").fetchone()[0] == 0
 
 
 @pytest.mark.parametrize("face_count", [0, 2])
@@ -117,19 +120,19 @@ def test_rematch_tracks_face_progress_and_speed(client, monkeypatch, face_count)
     with db.connect(True) as conn:
         target = image(conn, faces=False)
         for _ in range(face_count):
-            conn.execute(
-                "INSERT INTO faces(image_id,box,embedding,model_version) VALUES(?, ARRAY[0,0,20,20], ?, ?)",
+            fixture_sql(conn,
+                "INSERT INTO faces(image_id,box,embedding,model_version) VALUES(%s, ARRAY[0,0,20,20], %s, %s)",
                 (target, np.array([1, 0] + [0] * 510, dtype="float32").tobytes(), worker.MODEL_VERSION),
             )
-        task_id = conn.execute(
-            "INSERT INTO tasks(kind,image_id) VALUES('rematch',?) RETURNING id", (target,)
+        task_id = fixture_sql(conn,
+            "INSERT INTO tasks(kind,image_id) VALUES('rematch',%s) RETURNING id", (target,)
         ).fetchone()[0]
     calls = 0
 
     def candidates(*_):
         nonlocal calls
         with db.connect() as conn:
-            task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            task = fixture_sql(conn, "SELECT * FROM tasks WHERE id=%s", (task_id,)).fetchone()
             assert task["done"] == calls
             assert task["total"] == face_count
             assert task["speed"] == (0.5 if calls else 0)
@@ -140,7 +143,7 @@ def test_rematch_tracks_face_progress_and_speed(client, monkeypatch, face_count)
     monkeypatch.setattr(worker, "candidates", candidates)
     worker.step()
     with db.connect() as conn:
-        task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        task = fixture_sql(conn, "SELECT * FROM tasks WHERE id=%s", (task_id,)).fetchone()
         assert task["status"] == "done"
         assert task["done"] == task["total"] == face_count
         assert task["speed"] == (0.5 if face_count else 0)
@@ -159,12 +162,12 @@ def test_redetect_refreshes_candidates_and_reconsiders_unlocked_labels(
     embedding = np.array([1, 0] + [0] * 510, dtype="float32").tobytes()
     with db.connect(True) as conn:
         target = image(conn, faces=False)
-        a = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
-        b = conn.execute("INSERT INTO people(name) VALUES('B') RETURNING id").fetchone()[0]
+        a = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        b = fixture_sql(conn, "INSERT INTO people(name) VALUES('B') RETURNING id").fetchone()[0]
         if scores:
             for person, score in zip((a, b), scores):
                 feature = np.array([score, np.sqrt(1 - score ** 2)] + [0] * 510, dtype="float32").tobytes()
-                conn.execute("INSERT INTO reference_images(person_id,embedding,model_version) VALUES(?,?,?)",
+                fixture_sql(conn, "INSERT INTO reference_images(person_id,embedding,model_version) VALUES(%s,%s,%s)",
                              (person, feature, worker.MODEL_VERSION))
         old_candidates = [{"person_id": a, "score": 0.123}]
         states = [(a, False, False, embedding), (a, True, False, embedding),
@@ -172,8 +175,8 @@ def test_redetect_refreshes_candidates_and_reconsiders_unlocked_labels(
                   (a, True, False, None), (None, False, False, None)]
         ids = []
         for index, (person, locked, ignored, feature) in enumerate(states):
-            ids.append(conn.execute(
-                "INSERT INTO faces(image_id,box,embedding,model_version,person_id,locked,ignored,candidates) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
+            ids.append(fixture_sql(conn,
+                "INSERT INTO faces(image_id,box,embedding,model_version,person_id,locked,ignored,candidates) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (target, [index * 12, 0, 10, 10], feature, worker.MODEL_VERSION,
                  person, locked, ignored, jsonb(old_candidates if feature else [])),
             ).fetchone()[0])
@@ -181,7 +184,7 @@ def test_redetect_refreshes_candidates_and_reconsiders_unlocked_labels(
     # A reference change can queue a rematch behind detection. Its queue position
     # and unrelated payload must survive promotion to a complete refresh.
     with db.connect(True) as conn:
-        queued = conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?) RETURNING id",
+        queued = fixture_sql(conn, "INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',%s,%s) RETURNING id",
                               (target, jsonb({'existing': True}))).fetchone()[0]
     monkeypatch.setattr(worker, "Vision", lambda: SimpleNamespace(
         detect=lambda *args, **kwargs: [([0, 0, 10, 10], embedding),
@@ -190,7 +193,7 @@ def test_redetect_refreshes_candidates_and_reconsiders_unlocked_labels(
                                        ([80, 0, 10, 10], embedding)]))
     assert worker.step()
     with db.connect() as conn:
-        queued_task = conn.execute("SELECT * FROM tasks WHERE kind='rematch'").fetchone()
+        queued_task = fixture_sql(conn, "SELECT * FROM tasks WHERE kind='rematch'").fetchone()
         assert queued_task['id'] == queued
         assert queued_task['payload'] == {'existing': True, 'refresh_all': True}
     assert worker.step()
@@ -217,7 +220,7 @@ def test_redetect_refreshes_candidates_and_reconsiders_unlocked_labels(
     assert new_face['person_id'] == (b if expected_match else None)
     assert new_face['candidates'] == by_id[ids[0]]['candidates']
     with db.connect() as conn:
-        task = conn.execute('SELECT * FROM tasks WHERE id=?', (queued,)).fetchone()
+        task = fixture_sql(conn, 'SELECT * FROM tasks WHERE id=%s', (queued,)).fetchone()
         assert (task['status'], task['done'], task['total']) == ('done', 6, 6)
 
 
@@ -226,7 +229,7 @@ def test_manual_box_replacement_conflicts_and_boundary(client, replace_manual):
     with db.connect(True) as conn:
         target = image(conn, faces=False)
         def manual(left, ignored=False, embedding=None):
-            return conn.execute('INSERT INTO faces(image_id,box,locked,ignored,embedding) VALUES(?,?,true,?,?) RETURNING id',
+            return fixture_sql(conn, 'INSERT INTO faces(image_id,box,locked,ignored,embedding) VALUES(%s,%s,true,%s,%s) RETURNING id',
                                 (target, [left, 0, 10, 10], ignored, embedding)).fetchone()[0]
         closest, nearby = manual(0, embedding=b''), manual(3)
         boundary, ignored, blocked = manual(20), manual(40, ignored=True), manual(60)
@@ -234,7 +237,7 @@ def test_manual_box_replacement_conflicts_and_boundary(client, replace_manual):
         detections = [([left, 0, 10, 10], bytes([left])) for left in (4, 1, 25, 40, 60)]
         worker.store_detections(conn, target, detections, replace_manual=replace_manual)
         faces = {row['id']: (row['box'][0], row['embedding'], row['revision'])
-                 for row in conn.execute('SELECT * FROM faces WHERE image_id=?', (target,))}
+                 for row in fixture_sql(conn, 'SELECT * FROM faces WHERE image_id=%s', (target,))}
         assert faces.pop(closest) == ((1, b'\x01', 1) if replace_manual else (0, b'', 0))
         assert faces.pop(nearby) == ((4, b'\x04', 1) if replace_manual else (3, None, 0))
         assert faces.pop(boundary) == (20, None, 0)
@@ -249,10 +252,10 @@ def test_manual_box_replacement_conflicts_and_boundary(client, replace_manual):
 def test_full_refresh_reference_races_without_unknown_faces(client, monkeypatch, locked, change):
     with db.connect(True) as conn:
         target = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
-        conn.execute('UPDATE faces SET person_id=?,locked=?', (person, locked))
-        conn.execute('INSERT INTO reference_images(person_id,embedding,model_version) SELECT ?,embedding,model_version FROM faces', (person,))
-        conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?)", (target, jsonb({'refresh_all': True})))
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        fixture_sql(conn, 'UPDATE faces SET person_id=%s,locked=%s', (person, locked))
+        fixture_sql(conn, 'INSERT INTO reference_images(person_id,embedding,model_version) SELECT %s,embedding,model_version FROM faces', (person,))
+        fixture_sql(conn, "INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',%s,%s)", (target, jsonb({'refresh_all': True})))
     original = worker.candidates
     calls = []
 
@@ -264,7 +267,7 @@ def test_full_refresh_reference_races_without_unknown_faces(client, monkeypatch,
                 assert client.delete(f'/api/v1/admin/people/{person}').status_code == 200
             else:
                 with db.connect(True) as conn:
-                    conn.execute('DELETE FROM reference_images')
+                    fixture_sql(conn, 'DELETE FROM reference_images')
                     db.schedule_rematch(conn)
         return result
 
@@ -272,10 +275,10 @@ def test_full_refresh_reference_races_without_unknown_faces(client, monkeypatch,
     worker.step()
     assert len(calls) == 2
     with db.connect() as conn:
-        face = conn.execute('SELECT * FROM faces').fetchone()
+        face = fixture_sql(conn, 'SELECT * FROM faces').fetchone()
         assert face['candidates'] == []
         assert face['person_id'] == (person if locked and change == 'reference' else None)
-        tasks = conn.execute('SELECT * FROM tasks').fetchall()
+        tasks = fixture_sql(conn, 'SELECT * FROM tasks').fetchall()
         assert len(tasks) == 1
         assert (tasks[0]['status'], tasks[0]['processed_version']) == ('done', 1)
 
@@ -284,10 +287,10 @@ def test_full_refresh_reference_races_without_unknown_faces(client, monkeypatch,
 def test_full_refresh_protects_concurrent_decisions_and_cancellation(client, monkeypatch, action):
     with db.connect(True) as conn:
         target = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
-        conn.execute('UPDATE faces SET person_id=?', (person,))
-        face_id = conn.execute('SELECT id FROM faces').fetchone()[0]
-        task_id = conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?) RETURNING id", (target, jsonb({'refresh_all': True}))).fetchone()[0]
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        fixture_sql(conn, 'UPDATE faces SET person_id=%s', (person,))
+        face_id = fixture_sql(conn, 'SELECT id FROM faces').fetchone()[0]
+        task_id = fixture_sql(conn, "INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',%s,%s) RETURNING id", (target, jsonb({'refresh_all': True}))).fetchone()[0]
 
     def concurrent_change(*args):
         if action == 'cancel':
@@ -301,22 +304,22 @@ def test_full_refresh_protects_concurrent_decisions_and_cancellation(client, mon
     monkeypatch.setattr(worker, 'candidates', concurrent_change)
     worker.step()
     with db.connect() as conn:
-        face = conn.execute('SELECT * FROM faces').fetchone()
+        face = fixture_sql(conn, 'SELECT * FROM faces').fetchone()
         assert face['candidates'] == []
         assert face['revision'] == (0 if action == 'cancel' else 1)
         assert face['person_id'] == (None if action == 'ignore' else person)
         assert face['locked'] == (action != 'cancel')
         assert face['ignored'] == (action == 'ignore')
-        assert conn.execute('SELECT status FROM tasks').fetchone()[0] == ('cancelled' if action == 'cancel' else 'done')
+        assert fixture_sql(conn, 'SELECT status FROM tasks').fetchone()[0] == ('cancelled' if action == 'cancel' else 'done')
 
 
 @pytest.mark.parametrize('status', ['failed', 'running'])
 def test_full_refresh_survives_retry_and_recovery(client, status):
     with db.connect(True) as conn:
         target = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
-        conn.execute('UPDATE faces SET person_id=?', (person,))
-        task_id = conn.execute("INSERT INTO tasks(kind,image_id,payload,status) VALUES('rematch',?,?,?) RETURNING id",
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        fixture_sql(conn, 'UPDATE faces SET person_id=%s', (person,))
+        task_id = fixture_sql(conn, "INSERT INTO tasks(kind,image_id,payload,status) VALUES('rematch',%s,%s,%s) RETURNING id",
                                (target, jsonb({'refresh_all': True}), status)).fetchone()[0]
     if status == 'failed':
         assert client.post(f'/api/v1/admin/tasks/{task_id}/retry').status_code == 200
@@ -324,8 +327,8 @@ def test_full_refresh_survives_retry_and_recovery(client, status):
         worker.recover_tasks()
     worker.step()
     with db.connect() as conn:
-        assert conn.execute('SELECT person_id FROM faces').fetchone()[0] is None
-        assert conn.execute('SELECT status FROM tasks').fetchone()[0] == 'done'
+        assert fixture_sql(conn, 'SELECT person_id FROM faces').fetchone()[0] is None
+        assert fixture_sql(conn, 'SELECT status FROM tasks').fetchone()[0] == 'done'
 
 
 @pytest.mark.parametrize('assigned,locked,old_score,new_score,changed', [
@@ -344,24 +347,24 @@ def test_rematch_revision_only_changes_with_assignment(
 ):
     with db.connect(True) as conn:
         target = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
         old_candidates = [] if old_score is None else [{'person_id': person, 'score': old_score}]
         result = [] if new_score is None else [{'person_id': person, 'score': new_score}]
         # JSON whitespace is not a change to the candidates themselves.
-        conn.execute('UPDATE faces SET person_id=?,locked=?,candidates=?',
+        fixture_sql(conn, 'UPDATE faces SET person_id=%s,locked=%s,candidates=%s',
                      (person if assigned else None, locked, jsonb(old_candidates)))
-        face_id = conn.execute('SELECT id FROM faces').fetchone()[0]
-        conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?)",
+        face_id = fixture_sql(conn, 'SELECT id FROM faces').fetchone()[0]
+        fixture_sql(conn, "INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',%s,%s)",
                      (target, jsonb({'refresh_all': True})))
     monkeypatch.setattr(worker, 'candidates', lambda *_: result)
     assert worker.step()
     with db.connect() as conn:
-        face = conn.execute('SELECT * FROM faces').fetchone()
+        face = fixture_sql(conn, 'SELECT * FROM faces').fetchone()
         assert face['revision'] == int(changed)
         assert face['candidates'] == result
         expected_person = (person if assigned else None) if locked else (person if new_score == 1.0 else None)
         assert face['person_id'] == expected_person
-        task = conn.execute('SELECT * FROM tasks').fetchone()
+        task = fixture_sql(conn, 'SELECT * FROM tasks').fetchone()
         assert (task['status'], task['done'], task['total']) == ('done', 1, 1)
     response = client.put(f'/api/v1/admin/faces/{face_id}', json={'revision': 0, 'person_id': person})
     assert response.status_code == (409 if changed else 200)
@@ -370,35 +373,35 @@ def test_rematch_revision_only_changes_with_assignment(
 def test_candidate_refresh_preserves_undo(client):
     with db.connect(True) as conn:
         target = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
-        face_id = conn.execute('SELECT id FROM faces WHERE image_id=?', (target,)).fetchone()[0]
-        conn.execute('INSERT INTO reference_images(person_id,embedding,model_version) '
-                     'SELECT ?,embedding,model_version FROM faces WHERE id=?', (person, face_id))
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
+        face_id = fixture_sql(conn, 'SELECT id FROM faces WHERE image_id=%s', (target,)).fetchone()[0]
+        fixture_sql(conn, 'INSERT INTO reference_images(person_id,embedding,model_version) '
+                     'SELECT %s,embedding,model_version FROM faces WHERE id=%s', (person, face_id))
     endpoint = f'/api/v1/admin/faces/{face_id}'
     assert client.put(endpoint, json={'revision': 0, 'person_id': person}).status_code == 200
     with db.connect(True) as conn:
-        conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?)",
+        fixture_sql(conn, "INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',%s,%s)",
                      (target, '{"refresh_all":true}'))
     assert worker.step()
     assert client.post(endpoint + '/undo').status_code == 200
     with db.connect() as conn:
-        face = conn.execute('SELECT * FROM faces WHERE id=?', (face_id,)).fetchone()
+        face = fixture_sql(conn, 'SELECT * FROM faces WHERE id=%s', (face_id,)).fetchone()
         assert (face['person_id'], face['locked'], face['revision']) == (None, False, 2)
         assert [candidate['person_id'] for candidate in face['candidates']] == [person]
 
 
 def test_reference_changes_only_rematch_unknown_faces(client):
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
         for assigned, locked in [(person, False), (person, True), (None, True), (None, False)]:
             target = image(conn)
-            conn.execute('UPDATE faces SET person_id=?,locked=? WHERE image_id=?', (assigned, locked, target))
-        conn.execute('INSERT INTO reference_images(person_id,embedding,model_version) SELECT ?,embedding,model_version FROM faces LIMIT 1', (person,))
+            fixture_sql(conn, 'UPDATE faces SET person_id=%s,locked=%s WHERE image_id=%s', (assigned, locked, target))
+        fixture_sql(conn, 'INSERT INTO reference_images(person_id,embedding,model_version) SELECT %s,embedding,model_version FROM faces LIMIT 1', (person,))
         db.schedule_rematch(conn)
-        assert conn.execute('SELECT count(*) FROM tasks').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM tasks').fetchone()[0] == 1
     worker.step()
     with db.connect() as conn:
-        faces = conn.execute('SELECT * FROM faces ORDER BY id').fetchall()
+        faces = fixture_sql(conn, 'SELECT * FROM faces ORDER BY id').fetchall()
         assert [face['revision'] for face in faces] == [0, 0, 0, 1]
         assert faces[-1]['person_id'] == person
 
@@ -407,7 +410,7 @@ def test_task_pagination(client):
     empty = client.get("/api/v1/admin/tasks").json()
     assert empty == {"items": [], "total": 0, "page": 1, "page_size": 20}
     with db.connect(True) as conn:
-        conn.executemany("INSERT INTO tasks(kind) VALUES(?)", [("import",)] * 305)
+        conn.executemany(sa.insert(model.Task), [dict(kind=kind) for kind, in [('import',)] * 305])
     first = client.get("/api/v1/admin/tasks").json()
     assert first["total"] == 305
     assert [task["id"] for task in first["items"]] == list(range(305, 285, -1))
@@ -436,13 +439,8 @@ def test_task_pagination_rejects_invalid_parameters(client, query):
 ])
 def test_task_filters(client, query, kinds, statuses):
     with db.connect(True) as conn:
-        conn.executemany("INSERT INTO tasks(kind,status) VALUES(?,?)", [
-            (kind, status)
-            for kind in ("download", "import", "detect", "rematch")
-            for status in ("queued", "running", "done", "failed", "cancelled")
-            for _ in range(7)
-        ])
-        expected_ids = [row["id"] for row in conn.execute("SELECT id,kind,status FROM tasks ORDER BY id DESC")
+        conn.executemany(sa.insert(model.Task), [{'kind': kind, 'status': status} for kind in ('download', 'import', 'detect', 'rematch') for status in ('queued', 'running', 'done', 'failed', 'cancelled') for _ in range(7)])
+        expected_ids = [row["id"] for row in fixture_sql(conn, "SELECT id,kind,status FROM tasks ORDER BY id DESC")
                         if (kinds is None or row["kind"] in kinds)
                         and (statuses is None or row["status"] in statuses)]
     for requested_page in (1, 2, 999):
@@ -455,7 +453,7 @@ def test_task_filters(client, query, kinds, statuses):
 
 def test_task_filters_empty(client):
     with db.connect(True) as conn:
-        conn.execute("INSERT INTO tasks(kind,status) VALUES('import','failed')")
+        fixture_sql(conn, "INSERT INTO tasks(kind,status) VALUES('import','failed')")
     data = client.get("/api/v1/admin/tasks?kind=detect&status=failed&page=999").json()
     assert data == {"items": [], "total": 0, "page": 1, "page_size": 20}
 
@@ -467,12 +465,12 @@ def test_task_filters_reject_invalid_values(client, query):
 
 def test_retry_resets_task_statistics(client):
     with db.connect(True) as conn:
-        task_id = conn.execute(
+        task_id = fixture_sql(conn,
             "INSERT INTO tasks(kind,status,done,total,speed) VALUES('import','failed',2,3,0.5) RETURNING id"
         ).fetchone()[0]
     assert client.post(f"/api/v1/admin/tasks/{task_id}/retry").status_code == 200
     with db.connect() as conn:
-        task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        task = fixture_sql(conn, "SELECT * FROM tasks WHERE id=%s", (task_id,)).fetchone()
         assert task["status"] == "queued"
         assert task["done"] == task["total"] == task["speed"] == 0
 
@@ -554,7 +552,7 @@ def test_no_faces_visibility_and_access(client):
         known = image(conn)
         empty = image(conn, False)
         failed = image(conn, False)
-        conn.execute("UPDATE images SET detection='failed' WHERE id=?", (failed,))
+        fixture_sql(conn, "UPDATE images SET detection='failed' WHERE id=%s", (failed,))
     assert len(client.get("/api/v1/gallery").json()["items"]) == 1
     assert len(client.get("/api/v1/gallery?include_no_faces=true").json()["items"]) == 2
     assert (
@@ -572,10 +570,10 @@ def test_source_filters_and_all_same_image(client):
     with db.connect(True) as conn:
         first = image(conn, date="2025-12-31T16:00:00Z")
         second = image(conn, date="2026-01-03T00:00:00Z", author="bob", group=first)
-        a = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
-        b = conn.execute("INSERT INTO people(name) VALUES('B') RETURNING id").fetchone()[0]
-        conn.execute("UPDATE faces SET person_id=? WHERE image_id=?", (a, first))
-        conn.execute("UPDATE faces SET person_id=? WHERE image_id=?", (b, second))
+        a = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        b = fixture_sql(conn, "INSERT INTO people(name) VALUES('B') RETURNING id").fetchone()[0]
+        fixture_sql(conn, "UPDATE faces SET person_id=%s WHERE image_id=%s", (a, first))
+        fixture_sql(conn, "UPDATE faces SET person_id=%s WHERE image_id=%s", (b, second))
     assert not client.get("/api/v1/gallery?publishers=x:alice&start=2026-01-02T16:00:00Z").json()[
         "items"
     ]
@@ -603,16 +601,15 @@ def test_source_filters_and_all_same_image(client):
 
 def test_people_match_modes_across_gallery_posts_and_review(client):
     with db.connect(True) as conn:
-        conn.execute("INSERT INTO people(id,name) VALUES(1,'A'),(2,'B'),(3,'C')")
+        fixture_sql(conn, "INSERT INTO people(id,name) VALUES(1,'A'),(2,'B'),(3,'C')")
         def photo(people):
             image_id = image(conn, faces=False)
-            conn.executemany("INSERT INTO faces(image_id,box,person_id) VALUES(?,ARRAY[0,0,20,20],?)",
-                             [(image_id, person) for person in people])
+            conn.executemany(sa.insert(model.Face).values(box=[0,0,20,20]), [{'image_id': image_id, 'person_id': person} for person in people])
             return image_id
 
         pair = photo([1, 2])
         with_unknown = photo([1, 2, 2, None])
-        conn.execute("INSERT INTO faces(image_id,box,person_id,ignored) VALUES(?,ARRAY[0,0,20,20],3,true)", (with_unknown,))
+        fixture_sql(conn, "INSERT INTO faces(image_id,box,person_id,ignored) VALUES(%s,ARRAY[0,0,20,20],3,true)", (with_unknown,))
         extra = photo([1, 2, 3])
         partial_extra = photo([1, 3])
         partial = photo([1, None])
@@ -639,9 +636,9 @@ def test_queue_dedup_preserves_position_and_manual_decisions(client, monkeypatch
     with db.connect(True) as conn:
         i = image(conn)
         image(conn, False)
-        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
-        conn.execute(
-            "INSERT INTO reference_images(person_id,embedding,model_version) VALUES(?,?,?)",
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        fixture_sql(conn,
+            "INSERT INTO reference_images(person_id,embedding,model_version) VALUES(%s,%s,%s)",
             (person, np.array([1, 0] + [0] * 510, dtype="float32").tobytes(), worker.MODEL_VERSION),
         )
 
@@ -652,16 +649,16 @@ def test_queue_dedup_preserves_position_and_manual_decisions(client, monkeypatch
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(schedule, range(12)))
     with db.connect() as conn:
-        tasks = conn.execute("SELECT * FROM tasks").fetchall()
+        tasks = fixture_sql(conn, "SELECT * FROM tasks").fetchall()
         assert len(tasks) == 1 and tasks[0]["target_version"] == 12
         task = dict(tasks[0])
-        face = conn.execute("SELECT * FROM faces").fetchone()
+        face = fixture_sql(conn, "SELECT * FROM faces").fetchone()
     original = worker.candidates
 
     def concurrent_edit(embedding, refs):
         with db.connect(True) as conn:
-            conn.execute(
-                "UPDATE faces SET locked=true,revision=revision+1 WHERE id=?",
+            fixture_sql(conn,
+                "UPDATE faces SET locked=true,revision=revision+1 WHERE id=%s",
                 (face["id"],),
             )
             db.schedule_rematch(conn)
@@ -670,10 +667,10 @@ def test_queue_dedup_preserves_position_and_manual_decisions(client, monkeypatch
     monkeypatch.setattr(worker, "candidates", concurrent_edit)
     worker.step()
     with db.connect() as conn:
-        result = conn.execute("SELECT * FROM faces").fetchone()
+        result = fixture_sql(conn, "SELECT * FROM faces").fetchone()
         assert result["person_id"] is None and result["locked"] == 1
-        assert conn.execute("SELECT count(*) FROM tasks").fetchone()[0] == 1
-        assert conn.execute("SELECT status FROM tasks").fetchone()[0] == "done"
+        assert fixture_sql(conn, "SELECT count(*) FROM tasks").fetchone()[0] == 1
+        assert fixture_sql(conn, "SELECT status FROM tasks").fetchone()[0] == "done"
 
 
 def test_running_ref_update_reuses_task(client, monkeypatch):
@@ -693,7 +690,7 @@ def test_running_ref_update_reuses_task(client, monkeypatch):
     worker.step()
     assert len(calls) == 2
     with db.connect() as conn:
-        tasks = conn.execute("SELECT * FROM tasks").fetchall()
+        tasks = fixture_sql(conn, "SELECT * FROM tasks").fetchall()
         assert len(tasks) == 1 and tasks[0]["processed_version"] == 2
 
 
@@ -722,9 +719,9 @@ def test_review_undo_and_ignored_no_faces(client):
 def test_restore_deleted_face(client, keep_history):
     with db.connect(True) as conn:
         image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
-        conn.execute('UPDATE faces SET person_id=?,locked=true', (person,))
-        face = conn.execute('SELECT id FROM faces').fetchone()[0]
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
+        fixture_sql(conn, 'UPDATE faces SET person_id=%s,locked=true', (person,))
+        face = fixture_sql(conn, 'SELECT id FROM faces').fetchone()[0]
     endpoint = f'/api/v1/admin/faces/{face}'
     assert client.put(endpoint, json={'ignored': True, 'revision': 0}).status_code == 200
     if not keep_history:
@@ -733,7 +730,7 @@ def test_restore_deleted_face(client, keep_history):
     assert client.post(endpoint + '/restore', json={'revision': 1}).status_code == 200
     assert client.post(endpoint + '/restore', json={'revision': 2}).status_code == 409
     with db.connect() as conn:
-        row = conn.execute('SELECT ignored,person_id,locked,revision,box FROM faces WHERE id=?', (face,)).fetchone()
+        row = fixture_sql(conn, 'SELECT ignored,person_id,locked,revision,box FROM faces WHERE id=%s', (face,)).fetchone()
         assert tuple(row) == (False, person if keep_history else None, keep_history, 2, [0, 0, 20, 20])
 
 
@@ -770,9 +767,9 @@ def test_import_idempotence_and_text_backfill(client, tmp_path):
     second = importer.import_file(path, raw)
     assert first == second
     with db.connect() as conn:
-        assert conn.execute("SELECT count(*) FROM sources").fetchone()[0] == 1
+        assert fixture_sql(conn, "SELECT count(*) FROM sources").fetchone()[0] == 1
         assert (
-            conn.execute("SELECT post_text FROM posts").fetchone()[0] == "backfilled 🐈"
+            fixture_sql(conn, "SELECT post_text FROM posts").fetchone()[0] == "backfilled 🐈"
         )
 
 
@@ -802,17 +799,17 @@ def test_duplicate_split_memory_and_hidden_member(client):
     )
     with db.connect() as conn:
         assert (
-            conn.execute("SELECT count(DISTINCT group_id) FROM images").fetchone()[0]
+            fixture_sql(conn, "SELECT count(DISTINCT group_id) FROM images").fetchone()[0]
             == 2
         )
         assert (
-            conn.execute("SELECT decision FROM duplicate_decisions").fetchone()[0]
+            fixture_sql(conn, "SELECT decision FROM duplicate_decisions").fetchone()[0]
             == "separate"
         )
     client.post("/api/v1/admin/duplicates", json={"a": a, "b": b, "action": "merge"})
     # A partially restored group may have both visible and trashed members.
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET hidden=true WHERE id=?", (b,))
+        fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (b,))
     detail = client.get(f"/api/v1/gallery/{a}").json()
     assert len(detail["sources"]) == 1 and detail["source_count"] == 1
 
@@ -830,7 +827,7 @@ def test_original_bytes_retained(client, tmp_path):
     }
     i = importer.import_file(path, raw)
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET detection='done' WHERE id=?", (i,))
+        fixture_sql(conn, "UPDATE images SET detection='done' WHERE id=%s", (i,))
     assert client.get(f"/api/v1/media/{i}?download=true").content == path.read_bytes()
 
 
@@ -853,31 +850,31 @@ def test_create_person_from_face_atomic_and_undo(client, monkeypatch):
         client.post(endpoint, json={'name': 'Rollback', 'revision': 0})
     assert client.get('/api/v1/people').json() == []
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM reference_images').fetchone()[0] == 0
-        assert conn.execute('SELECT count(*) FROM review_history').fetchone()[0] == 0
-        assert conn.execute('SELECT revision FROM faces WHERE id=?', (face['id'],)).fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM reference_images').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM review_history').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT revision FROM faces WHERE id=%s', (face['id'],)).fetchone()[0] == 0
     monkeypatch.setattr(main, 'schedule_rematch', original)
     result = client.post(endpoint, json={'name': '  新人物  ', 'revision': 0})
     assert result.status_code == 200
     person = result.json()['id']
     assert client.get('/api/v1/people').json()[0]['name'] == '新人物'
     with db.connect() as conn:
-        saved = conn.execute('SELECT * FROM faces WHERE id=?', (face['id'],)).fetchone()
+        saved = fixture_sql(conn, 'SELECT * FROM faces WHERE id=%s', (face['id'],)).fetchone()
         assert (saved['person_id'], saved['locked'], saved['revision']) == (person, 1, 1)
-        ref = conn.execute('SELECT * FROM reference_images').fetchone()
+        ref = fixture_sql(conn, 'SELECT * FROM reference_images').fetchone()
         assert ref['face_id'] == face['id'] and ref['embedding'] == saved['embedding']
-        assert conn.execute('SELECT count(*) FROM tasks').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM tasks').fetchone()[0] == 1
     assert client.post(endpoint, json={'name': 'Duplicate submit', 'revision': 0}).status_code == 409
     assert len(client.get('/api/v1/people').json()) == 1
     assert client.post(f"/api/v1/admin/faces/{face['id']}/undo").status_code == 200
     with db.connect() as conn:
-        assert conn.execute('SELECT person_id FROM faces WHERE id=?', (face['id'],)).fetchone()[0] is None
+        assert fixture_sql(conn, 'SELECT person_id FROM faces WHERE id=%s', (face['id'],)).fetchone()[0] is None
 
 
 def test_create_person_from_face_without_embedding_and_auth(client):
     with db.connect(True) as conn:
         image(conn)
-        conn.execute('UPDATE faces SET embedding=NULL')
+        fixture_sql(conn, 'UPDATE faces SET embedding=NULL')
     face = client.get('/api/v1/admin/images').json()[0]['faces'][0]
     assert not face['has_embedding']
     endpoint = f"/api/v1/admin/faces/{face['id']}/person"
@@ -903,28 +900,28 @@ def test_delete_person_cleans_labels_candidates_history_and_keeps_images(client)
     with db.connect(True) as conn:
         image(conn)
         image(conn)
-        faces = conn.execute('SELECT id FROM faces ORDER BY id').fetchall()
+        faces = fixture_sql(conn, 'SELECT id FROM faces ORDER BY id').fetchall()
     a, b = [row[0] for row in faces]
     for face_id in (a, b):
         assert client.put(f'/api/v1/admin/faces/{face_id}', json={'revision': 0, 'person_id': person}).status_code == 200
     assert client.put(f'/api/v1/admin/faces/{b}', json={'revision': 1, 'person_id': other}).status_code == 200
     assert client.post(f'/api/v1/admin/people/{person}/references', json={'face_id': a}).status_code == 200
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET candidates=?', (jsonb([{'person_id': person, 'score': 1}, {'person_id': other, 'score': .5}]),))
+        fixture_sql(conn, 'UPDATE faces SET candidates=%s', (jsonb([{'person_id': person, 'score': 1}, {'person_id': other, 'score': .5}]),))
     assert client.delete(f'/api/v1/admin/people/{person}').status_code == 200
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM images').fetchone()[0] == 2
-        assert conn.execute('SELECT count(*) FROM sources').fetchone()[0] == 2
-        assert conn.execute('SELECT count(*) FROM reference_images').fetchone()[0] == 0
-        assert conn.execute('SELECT count(*) FROM accounts').fetchone()[0] == 0
-        assert conn.execute('SELECT count(*) FROM person_groups').fetchone()[0] == 0
-        first = conn.execute('SELECT * FROM faces WHERE id=?', (a,)).fetchone()
+        assert fixture_sql(conn, 'SELECT count(*) FROM images').fetchone()[0] == 2
+        assert fixture_sql(conn, 'SELECT count(*) FROM sources').fetchone()[0] == 2
+        assert fixture_sql(conn, 'SELECT count(*) FROM reference_images').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM accounts').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM person_groups').fetchone()[0] == 0
+        first = fixture_sql(conn, 'SELECT * FROM faces WHERE id=%s', (a,)).fetchone()
         assert (first['person_id'], first['locked'], first['ignored']) == (None, 0, 0)
-        assert conn.execute('SELECT person_id FROM faces WHERE id=?', (b,)).fetchone()[0] == other
-        for face in conn.execute('SELECT candidates FROM faces'):
+        assert fixture_sql(conn, 'SELECT person_id FROM faces WHERE id=%s', (b,)).fetchone()[0] == other
+        for face in fixture_sql(conn, 'SELECT candidates FROM faces'):
             assert face[0] == [{'person_id': other, 'score': .5}]
-        assert conn.execute("SELECT count(*) FROM review_history WHERE ((before_json::jsonb->>'person_id')::bigint)=?", (person,)).fetchone()[0] == 0
-        assert conn.execute("SELECT count(*) FROM tasks WHERE kind='rematch'").fetchone()[0] == 1
+        assert fixture_sql(conn, "SELECT count(*) FROM review_history WHERE ((before_json::jsonb->>'person_id')::bigint)=%s", (person,)).fetchone()[0] == 0
+        assert fixture_sql(conn, "SELECT count(*) FROM tasks WHERE kind='rematch'").fetchone()[0] == 1
     assert client.post(f'/api/v1/admin/faces/{b}/undo').status_code == 409
     assert client.get('/api/v1/groups').json()[0]['name'] == 'Keep group'
     assert client.delete(f'/api/v1/admin/people/{person}').status_code == 404
@@ -933,8 +930,8 @@ def test_delete_person_cleans_labels_candidates_history_and_keeps_images(client)
 def test_delete_person_during_rematch_discards_stale_identity(client, monkeypatch):
     with db.connect(True) as conn:
         image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('Delete') RETURNING id").fetchone()[0]
-        conn.execute('INSERT INTO reference_images(person_id,embedding,model_version) VALUES(?,?,?)',
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('Delete') RETURNING id").fetchone()[0]
+        fixture_sql(conn, 'INSERT INTO reference_images(person_id,embedding,model_version) VALUES(%s,%s,%s)',
                      (person, np.array([1, 0] + [0] * 510, dtype='float32').tobytes(), worker.MODEL_VERSION))
         db.schedule_rematch(conn)
     original = worker.candidates
@@ -950,9 +947,9 @@ def test_delete_person_during_rematch_discards_stale_identity(client, monkeypatc
     monkeypatch.setattr(worker, 'candidates', during_match)
     worker.step()
     with db.connect() as conn:
-        face = conn.execute('SELECT * FROM faces').fetchone()
+        face = fixture_sql(conn, 'SELECT * FROM faces').fetchone()
         assert face['person_id'] is None and face['candidates'] == []
-        assert conn.execute('SELECT status FROM tasks').fetchone()[0] == 'done'
+        assert fixture_sql(conn, 'SELECT status FROM tasks').fetchone()[0] == 'done'
 
 
 def test_person_from_face_groups_accounts_transaction(client):
@@ -985,7 +982,7 @@ def test_publisher_person_matches_all_platforms_and_same_source_date(client):
     with db.connect(True) as conn:
         x = image(conn, author='alice', date='2026-01-01T00:00:00Z')
         ig = image(conn, author='ALICE_IG', date='2026-01-02T00:00:00Z')
-        conn.execute("UPDATE posts SET platform='instagram',author_name='Instagram 昵称' WHERE post_key=?", (str(ig),))
+        fixture_sql(conn, "UPDATE posts SET platform='instagram',author_name='Instagram 昵称' WHERE post_key=%s", (str(ig),))
         unrelated = image(conn, author='alice_ig', date='2026-01-03T00:00:00Z')
         image(conn, author='other', date='2026-01-04T00:00:00Z', group=x)
     query = f'/api/v1/gallery?publishers=person:{person}'
@@ -1013,7 +1010,7 @@ def test_nickname_metadata_backfill_and_actual_publisher(client, tmp_path):
     del raw['author']['nick']
     importer.import_file(path, raw)
     with db.connect() as conn:
-        row = conn.execute('SELECT author,author_name FROM posts').fetchone()
+        row = fixture_sql(conn, 'SELECT author,author_name FROM posts').fetchone()
         assert tuple(row) == ('author', '发布者昵称')
     assert importer.metadata({'category': 'twitter', 'author': {'screen_name': 'handle', 'name': 'X 昵称'}}, 'a')['author_name'] == 'X 昵称'
     assert importer.metadata({'category': 'instagram', 'username': 'ig', 'fullname': 'IG 昵称'}, 'a')['author_name'] == 'IG 昵称'
@@ -1038,7 +1035,7 @@ def test_instagram_coauthor_keeps_primary_nickname_and_detail_authors(client, tm
     }
     image_id = importer.import_file(path, raw)
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET detection='done' WHERE id=?", (image_id,))
+        fixture_sql(conn, "UPDATE images SET detection='done' WHERE id=%s", (image_id,))
     assert importer.metadata(raw, path.name)['author'] == 'main_author'
     assert importer.metadata(raw, path.name)['author_name'] == '主作者昵称'
     detail = client.get(f'/api/v1/gallery/{image_id}').json()
@@ -1058,8 +1055,8 @@ def test_reference_avatars_crop_selected_face_and_recover_legacy_uploads(client,
     photo.save(db.DATA / 'images' / 'fixture.jpg', quality=100)
     with db.connect(True) as conn:
         image(conn)
-        face = conn.execute('SELECT id FROM faces').fetchone()[0]
-        conn.execute("UPDATE faces SET box=ARRAY[50,10,20,30] WHERE id=?", (face,))
+        face = fixture_sql(conn, 'SELECT id FROM faces').fetchone()[0]
+        fixture_sql(conn, "UPDATE faces SET box=ARRAY[50,10,20,30] WHERE id=%s", (face,))
     client.post(f'/api/v1/admin/people/{person}/references', json={'face_id': face})
     avatar = client.get('/api/v1/people').json()[0]['avatar_reference_id']
     crop_url = f'/api/v1/admin/references/{avatar}/crop'
@@ -1081,7 +1078,7 @@ def test_reference_avatars_crop_selected_face_and_recover_legacy_uploads(client,
     assert Image.open(io.BytesIO(client.get(url).content)).size == (20, 30)
     # Existing uploaded references recover the selected face by embedding.
     with db.connect(True) as conn:
-        conn.execute('UPDATE reference_images SET box=NULL WHERE id=?', (uploaded,))
+        fixture_sql(conn, 'UPDATE reference_images SET box=NULL WHERE id=%s', (uploaded,))
     calls = []
     class FakeVision:
         def detect(self, path, **kwargs):
@@ -1104,11 +1101,11 @@ def test_recycle_preserves_records_and_other_groups(client):
         first = image(conn)
         second = image(conn, group=first)
         third = image(conn)
-        conn.execute("UPDATE images SET filename='deleted.jpg' WHERE id=?", (first,))
-        conn.execute('INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,?)', (second, first, 'shared'))
-        face = conn.execute('SELECT id FROM faces WHERE image_id=?', (first,)).fetchone()[0]
-        conn.execute('INSERT INTO duplicate_decisions(a,b,decision) VALUES(?,?,?)', (first, second, 'separate'))
-        conn.execute("INSERT INTO tasks(kind,image_id) VALUES('detect',?)", (first,))
+        fixture_sql(conn, "UPDATE images SET filename='deleted.jpg' WHERE id=%s", (first,))
+        fixture_sql(conn, 'INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,%s,%s)', (second, first, 'shared'))
+        face = fixture_sql(conn, 'SELECT id FROM faces WHERE image_id=%s', (first,)).fetchone()[0]
+        fixture_sql(conn, 'INSERT INTO duplicate_decisions(a,b,decision) VALUES(%s,%s,%s)', (first, second, 'separate'))
+        fixture_sql(conn, "INSERT INTO tasks(kind,image_id) VALUES('detect',%s)", (first,))
     client.put(f'/api/v1/admin/faces/{face}', json={'person_id': person, 'revision': 0})
     client.post(f'/api/v1/admin/people/{person}/references', json={'face_id': face})
     for relative in ('images/deleted.jpg', 'thumbs/deleted.jpg', 'originals/0.png'):
@@ -1124,22 +1121,22 @@ def test_recycle_preserves_records_and_other_groups(client):
         assert not (db.DATA / relative).exists()
     assert keep.read_bytes() == b'keep me'
     with db.connect() as conn:
-        assert {r[0] for r in conn.execute('SELECT id FROM images')} == {first, second, third}
-        assert {r[0] for r in conn.execute('SELECT id FROM images WHERE hidden=true')} == {first, second}
-        assert conn.execute('SELECT count(*) FROM people').fetchone()[0] == 1
-        assert conn.execute('SELECT count(*) FROM reference_images').fetchone()[0] == 1
-        assert conn.execute('SELECT count(*) FROM review_history').fetchone()[0] == 1
-        assert conn.execute('SELECT count(*) FROM duplicate_decisions').fetchone()[0] == 1
-        assert not conn.execute("SELECT 1 FROM tasks WHERE image_id=? AND status IN ('queued','running')", (first,)).fetchone()
-        assert not conn.execute("SELECT 1 FROM tasks WHERE image_id=? AND status IN ('queued','running')", (second,)).fetchone()
-        assert conn.execute('SELECT 1 FROM posts WHERE id=?', (first,)).fetchone()
+        assert {r[0] for r in fixture_sql(conn, 'SELECT id FROM images')} == {first, second, third}
+        assert {r[0] for r in fixture_sql(conn, 'SELECT id FROM images WHERE hidden=true')} == {first, second}
+        assert fixture_sql(conn, 'SELECT count(*) FROM people').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM reference_images').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM review_history').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM duplicate_decisions').fetchone()[0] == 1
+        assert not fixture_sql(conn, "SELECT 1 FROM tasks WHERE image_id=%s AND status IN ('queued','running')", (first,)).fetchone()
+        assert not fixture_sql(conn, "SELECT 1 FROM tasks WHERE image_id=%s AND status IN ('queued','running')", (second,)).fetchone()
+        assert fixture_sql(conn, 'SELECT 1 FROM posts WHERE id=%s', (first,)).fetchone()
     assert client.get(f'/api/v1/admin/media/{first}').status_code == 404
     assert client.get(f'/api/v1/admin/faces/{face}/crop').status_code == 404
     assert recycle(client, [second, third]).status_code == 200
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM images WHERE hidden=false').fetchone()[0] == 0
-        assert conn.execute('SELECT count(*) FROM posts').fetchone()[0] == 3
-        assert conn.execute('SELECT count(*) FROM duplicate_groups').fetchone()[0] == 2
+        assert fixture_sql(conn, 'SELECT count(*) FROM images WHERE hidden=false').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM posts').fetchone()[0] == 3
+        assert fixture_sql(conn, 'SELECT count(*) FROM duplicate_groups').fetchone()[0] == 2
     assert not keep.exists()
 
 
@@ -1153,11 +1150,11 @@ def test_delete_images_is_atomic_and_blocks_running_work(client, monkeypatch):
     body['scope_token'] = client.post('/api/v1/admin/images/recycle-preview', json={'ids': body['ids']}).json()['scope_token']
     for kind, image_id in [('detect', first), ('rematch', second), ('import', None), ('download', None)]:
         with db.connect(True) as conn:
-            task = conn.execute("INSERT INTO tasks(kind,image_id,status) VALUES(?,?,'running') RETURNING id", (kind, image_id)).fetchone()[0]
+            task = fixture_sql(conn, "INSERT INTO tasks(kind,image_id,status) VALUES(%s,%s,'running') RETURNING id", (kind, image_id)).fetchone()[0]
         assert client.post('/api/v1/admin/images/actions', json=body).status_code == 409
         with db.connect(True) as conn:
-            assert conn.execute('SELECT count(*) FROM images').fetchone()[0] == 2
-            conn.execute('DELETE FROM tasks WHERE id=?', (task,))
+            assert fixture_sql(conn, 'SELECT count(*) FROM images').fetchone()[0] == 2
+            fixture_sql(conn, 'DELETE FROM tasks WHERE id=%s', (task,))
     client.cookies.clear()
     assert client.post('/api/v1/admin/images/actions', json=body).status_code == 401
 
@@ -1185,7 +1182,7 @@ def test_deleted_file_cleanup_retries_and_protects_reimport(client, tmp_path, mo
     monkeypatch.setattr(Path, 'unlink', original_unlink)
     assert db.cleanup_deleted_files() == 0
     with db.connect() as conn:
-        filename = conn.execute('SELECT original_filename FROM images WHERE id=?', (reimported,)).fetchone()[0]
+        filename = fixture_sql(conn, 'SELECT original_filename FROM images WHERE id=%s', (reimported,)).fetchone()[0]
     assert (db.DATA/'originals'/filename).exists()
     assert recycle(client, [reimported]).status_code == 200
     assert not (db.DATA/'originals'/filename).exists() and source.exists()
@@ -1195,7 +1192,7 @@ def test_image_delete_rolls_back_on_reference_update_failure(client, monkeypatch
     person = client.post('/api/v1/admin/people', json={'name':'A'}).json()['id']
     with db.connect(True) as conn:
         i = image(conn)
-        face = conn.execute('SELECT id FROM faces').fetchone()[0]
+        face = fixture_sql(conn, 'SELECT id FROM faces').fetchone()[0]
     client.post(f'/api/v1/admin/people/{person}/references', json={'face_id':face})
     asset = db.DATA/'images'/'fixture.jpg'
     asset.write_bytes(b'original')
@@ -1206,14 +1203,14 @@ def test_image_delete_rolls_back_on_reference_update_failure(client, monkeypatch
         recycle(client, [i])
     assert asset.read_bytes() == b'original'
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM images').fetchone()[0] == 1
-        assert conn.execute('SELECT count(*) FROM reference_images').fetchone()[0] == 1
-        assert conn.execute('SELECT count(*) FROM pending_file_deletions').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM images').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM reference_images').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM pending_file_deletions').fetchone()[0] == 0
 
 
 def test_default_review_includes_all_unresolved_categories(client):
     with db.connect(True) as conn:
-        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
         unknown = image(conn)
         automatic = image(conn)
         no_faces = image(conn, False)
@@ -1224,14 +1221,14 @@ def test_default_review_includes_all_unresolved_categories(client):
         skipped = image(conn)
         ignored = image(conn)
         hidden = image(conn)
-        conn.execute('UPDATE faces SET person_id=? WHERE image_id=?', (person, automatic))
-        conn.execute("UPDATE images SET detection='failed' WHERE id=?", (failed,))
-        conn.execute("UPDATE images SET detection='pending' WHERE id=?", (pending,))
-        conn.execute('DELETE FROM sources WHERE image_id=?', (incomplete,))
-        conn.execute('UPDATE faces SET person_id=?,locked=true WHERE image_id IN (?,?)', (person, confirmed, incomplete))
-        conn.execute('UPDATE faces SET locked=true WHERE image_id=?', (skipped,))
-        conn.execute('UPDATE faces SET ignored=true,locked=true WHERE image_id=?', (ignored,))
-        conn.execute('UPDATE images SET hidden=true WHERE id=?', (hidden,))
+        fixture_sql(conn, 'UPDATE faces SET person_id=%s WHERE image_id=%s', (person, automatic))
+        fixture_sql(conn, "UPDATE images SET detection='failed' WHERE id=%s", (failed,))
+        fixture_sql(conn, "UPDATE images SET detection='pending' WHERE id=%s", (pending,))
+        fixture_sql(conn, 'DELETE FROM sources WHERE image_id=%s', (incomplete,))
+        fixture_sql(conn, 'UPDATE faces SET person_id=%s,locked=true WHERE image_id IN (%s,%s)', (person, confirmed, incomplete))
+        fixture_sql(conn, 'UPDATE faces SET locked=true WHERE image_id=%s', (skipped,))
+        fixture_sql(conn, 'UPDATE faces SET ignored=true,locked=true WHERE image_id=%s', (ignored,))
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (hidden,))
     expected = {unknown, automatic, no_faces, failed, pending, incomplete}
     assert {row['id'] for row in client.get('/api/v1/admin/images').json()} == expected
     assert {row['id'] for row in client.get('/api/v1/admin/images?state=review').json()} == expected
@@ -1280,8 +1277,8 @@ def test_x_import_text_fallback_does_not_use_image_alt_text(client, tmp_path):
     importer.import_file(path,{**base,'content':'','details':{'full_text':'补全正文'}})
     importer.import_file(path,{**base,'content':'   '})
     with db.connect() as conn:
-        assert conn.execute('SELECT post_text FROM posts').fetchone()[0] == '补全正文'
-        assert conn.execute('SELECT count(*) FROM images').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT post_text FROM posts').fetchone()[0] == '补全正文'
+        assert fixture_sql(conn, 'SELECT count(*) FROM images').fetchone()[0] == 1
 
 
 def test_edit_person_references_atomic(client):
@@ -1291,8 +1288,8 @@ def test_edit_person_references_atomic(client):
     with db.connect(True) as conn:
         image(conn)
         image(conn)
-        faces = [r[0] for r in conn.execute('SELECT id FROM faces ORDER BY id')]
-        conn.execute('UPDATE faces SET person_id=?,locked=true', (person,))
+        faces = [r[0] for r in fixture_sql(conn, 'SELECT id FROM faces ORDER BY id')]
+        fixture_sql(conn, 'UPDATE faces SET person_id=%s,locked=true', (person,))
     endpoint = f'/api/v1/admin/people/{person}'
     client.post(f'/api/v1/admin/people/{person}/references', json={'face_id': faces[0]})
     reference = client.get(endpoint + '/references').json()[0]['id']
@@ -1308,7 +1305,7 @@ def test_edit_person_references_atomic(client):
     assert staged.exists()
     assert [r['id'] for r in client.get(endpoint + '/references').json()] == [reference]
     with db.connect() as conn:
-        assert conn.execute('SELECT name FROM people WHERE id=?', (person,)).fetchone()[0] == 'Before'
+        assert fixture_sql(conn, 'SELECT name FROM people WHERE id=%s', (person,)).fetchone()[0] == 'Before'
     body['uploaded_references'][0]['index'] = 0
     assert client.put(endpoint, json=body).status_code == 200
     refs = client.get(endpoint + '/references').json()
@@ -1322,25 +1319,24 @@ def test_detection_upgrade_append_retry(client):
         target = image(conn, faces=False)
         first = db.schedule_detection(conn, target)
         assert db.schedule_detection(conn, target, 'highres') == first
-        assert conn.execute('SELECT payload FROM tasks WHERE id=?', (first,)).fetchone()[0]['mode'] == 'highres'
-        conn.execute("UPDATE tasks SET payload='{}'::jsonb,status='running' WHERE id=?", (first,))
+        assert fixture_sql(conn, 'SELECT payload FROM tasks WHERE id=%s', (first,)).fetchone()[0]['mode'] == 'highres'
+        fixture_sql(conn, "UPDATE tasks SET payload='{}'::jsonb,status='running' WHERE id=%s", (first,))
         second = db.schedule_detection(conn, target, 'highres')
         assert second != first
         assert db.schedule_detection(conn, target, 'highres') == second
-        conn.execute("UPDATE tasks SET status='failed' WHERE id=?", (second,))
+        fixture_sql(conn, "UPDATE tasks SET status='failed' WHERE id=%s", (second,))
     assert client.post(f'/api/v1/admin/tasks/{second}/retry').status_code == 200
     with db.connect() as conn:
-        assert conn.execute('SELECT payload FROM tasks WHERE id=?', (second,)).fetchone()[0]['mode'] == 'highres'
+        assert fixture_sql(conn, 'SELECT payload FROM tasks WHERE id=%s', (second,)).fetchone()[0]['mode'] == 'highres'
     assert worker.claim(('detect',)) is None
 
 
 @pytest.mark.parametrize('kinds', [(('download', 'import', 'restore', 'monitor', 'avatar'),), ()], ids=['io', 'all'])
 def test_claim_prioritizes_publisher_avatars(client, kinds):
     with db.connect(True) as conn:
-        conn.executemany('INSERT INTO tasks(kind,queue_rank_at) VALUES(?,?)', [('import', 2), ('download', 1)])
-        conn.executemany("INSERT INTO tasks(kind,payload,queue_rank_at) VALUES('avatar',?,3)",
-                         [(jsonb({'username': 'alice'}),), (jsonb({'username': 'bob'}),)])
-        expected = [row[0] for row in conn.execute('SELECT id FROM tasks ORDER BY id')]
+        conn.executemany(sa.insert(model.Task), [dict(kind=kind, queue_rank_at=queue_rank_at) for kind, queue_rank_at in [('import', 2), ('download', 1)]])
+        conn.executemany(sa.insert(model.Task).values(kind='avatar', queue_rank_at=3), [dict(payload=payload) for payload, in [({'username': 'alice'},), ({'username': 'bob'},)]])
+        expected = [row[0] for row in fixture_sql(conn, 'SELECT id FROM tasks ORDER BY id')]
     imported, download, first_avatar, second_avatar = expected
     assert [worker.claim(*kinds)['id'] for _ in expected] == [first_avatar, second_avatar, download, imported]
 
@@ -1350,23 +1346,23 @@ def test_claim_prioritizes_manual_redetection_then_ordinary_rematches(client, ki
     with db.connect(True) as conn:
         first_image = image(conn)
         first_detect = db.schedule_detection(conn, first_image)
-        blocked = conn.execute("INSERT INTO tasks(kind,image_id) VALUES('rematch',?) RETURNING id", (first_image,)).fetchone()[0]
+        blocked = fixture_sql(conn, "INSERT INTO tasks(kind,image_id) VALUES('rematch',%s) RETURNING id", (first_image,)).fetchone()[0]
         second_detect = db.schedule_detection(conn, image(conn))
-        ready = [conn.execute("INSERT INTO tasks(kind,image_id,tier) VALUES('rematch',?,'bulk') RETURNING id", (image(conn),)).fetchone()[0] for _ in range(2)]
+        ready = [fixture_sql(conn, "INSERT INTO tasks(kind,image_id,tier) VALUES('rematch',%s,'bulk') RETURNING id", (image(conn),)).fetchone()[0] for _ in range(2)]
         target = image(conn)
         manual = db.schedule_detection(conn, target)
         assert db.schedule_detection(conn, target, 'highres') == manual
-        refresh = conn.execute("INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',?,?) RETURNING id",
+        refresh = fixture_sql(conn, "INSERT INTO tasks(kind,image_id,payload) VALUES('rematch',%s,%s) RETURNING id",
                                (target, jsonb({'refresh_all': True}))).fetchone()[0]
 
     assert worker.claim(*kinds)['id'] == manual
     with db.connect(True) as conn:
-        conn.execute("UPDATE tasks SET status='done' WHERE id=?", (manual,))
+        fixture_sql(conn, "UPDATE tasks SET status='done' WHERE id=%s", (manual,))
     assert worker.claim(*kinds)['id'] == refresh
     assert [worker.claim(*kinds)['id'] for _ in range(4)] == [*ready, first_detect, second_detect]
     assert worker.claim(*kinds) is None
     with db.connect(True) as conn:
-        conn.execute("UPDATE tasks SET status='done' WHERE id=?", (first_detect,))
+        fixture_sql(conn, "UPDATE tasks SET status='done' WHERE id=%s", (first_detect,))
     assert worker.claim(*kinds)['id'] == blocked
 
 
@@ -1380,10 +1376,10 @@ def test_worker_parallel_slots_and_order(client, monkeypatch):
     with db.connect(True) as conn:
         first, second = image(conn, False), image(conn, False)
         db.schedule_detection(conn, first)
-        conn.execute("INSERT INTO tasks(kind,image_id) VALUES('rematch',?)", (first,))
+        fixture_sql(conn, "INSERT INTO tasks(kind,image_id) VALUES('rematch',%s)", (first,))
         db.schedule_detection(conn, second)
-        conn.execute("INSERT INTO tasks(kind) VALUES('import')")
-        conn.execute("INSERT INTO tasks(kind) VALUES('download')")
+        fixture_sql(conn, "INSERT INTO tasks(kind) VALUES('import')")
+        fixture_sql(conn, "INSERT INTO tasks(kind) VALUES('download')")
     def work(task):
         category = 'compute' if task['image_id'] else 'io'
         with entered:
@@ -1405,7 +1401,7 @@ def test_worker_parallel_slots_and_order(client, monkeypatch):
     def rematch(task):
         work(task)
         with db.connect(True) as conn:
-            conn.execute("UPDATE tasks SET status='done' WHERE id=?", (task['id'],))
+            fixture_sql(conn, "UPDATE tasks SET status='done' WHERE id=%s", (task['id'],))
         stop.set()
     monkeypatch.setattr(worker, 'rematch', rematch)
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -1419,8 +1415,8 @@ def test_worker_parallel_slots_and_order(client, monkeypatch):
         future.result(timeout=10)
     assert history.index(('rematch', first)) > history.index(('detect', first))
     with db.connect() as conn:
-        assert conn.execute("SELECT status FROM tasks WHERE kind='detect' AND image_id=?", (first,)).fetchone()[0] == 'failed'
-        assert conn.execute("SELECT status FROM tasks WHERE kind='detect' AND image_id=?", (second,)).fetchone()[0] == 'done'
+        assert fixture_sql(conn, "SELECT status FROM tasks WHERE kind='detect' AND image_id=%s", (first,)).fetchone()[0] == 'failed'
+        assert fixture_sql(conn, "SELECT status FROM tasks WHERE kind='detect' AND image_id=%s", (second,)).fetchone()[0] == 'done'
 
 
 def test_cancel_detection_before_write(client, monkeypatch):
@@ -1431,21 +1427,21 @@ def test_cancel_detection_before_write(client, monkeypatch):
     def detect(*args, **kwargs):
         assert kwargs['mode'] == 'auto'
         with db.connect(True) as conn:
-            conn.execute('UPDATE tasks SET cancel_requested=true WHERE id=?', (task_id,))
+            fixture_sql(conn, 'UPDATE tasks SET cancel_requested=true WHERE id=%s', (task_id,))
         return []
     monkeypatch.setattr(worker, 'Vision', lambda: SimpleNamespace(detect=detect))
     worker.step()
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM faces').fetchone()[0] == 1
-        assert conn.execute('SELECT status FROM tasks WHERE id=?', (task_id,)).fetchone()[0] == 'cancelled'
+        assert fixture_sql(conn, 'SELECT count(*) FROM faces').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT status FROM tasks WHERE id=%s', (task_id,)).fetchone()[0] == 'cancelled'
 
 
 def test_reject_old_face_and_staged_features(client):
     with db.connect(True) as conn:
         target = image(conn)
-        conn.execute("UPDATE faces SET model_version='old'")
-        face_id = conn.execute('SELECT id FROM faces').fetchone()[0]
-        person = conn.execute("INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        fixture_sql(conn, "UPDATE faces SET model_version='old'")
+        face_id = fixture_sql(conn, 'SELECT id FROM faces').fetchone()[0]
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
         db.schedule_rematch(conn)
     assert client.post(f'/api/v1/admin/people/{person}/references', json={'face_id': face_id}).status_code == 400
     token = 'b' * 32
@@ -1453,7 +1449,7 @@ def test_reject_old_face_and_staged_features(client):
     assert client.post(f'/api/v1/admin/people/{person}/uploaded-reference', json={'token': token, 'index': 0}).status_code == 400
     worker.step()
     with db.connect() as conn:
-        assert conn.execute('SELECT status FROM tasks WHERE image_id=?', (target,)).fetchone()[0] == 'failed'
+        assert fixture_sql(conn, 'SELECT status FROM tasks WHERE image_id=%s', (target,)).fetchone()[0] == 'failed'
 
 
 def test_recovery_preserves_payload_and_cancellation(client):
@@ -1461,11 +1457,11 @@ def test_recovery_preserves_payload_and_cancellation(client):
         first, second = image(conn, False), image(conn, False)
         a = db.schedule_detection(conn, first, 'highres')
         b = db.schedule_detection(conn, second)
-        conn.execute("UPDATE tasks SET status='running'")
-        conn.execute('UPDATE tasks SET cancel_requested=true WHERE id=?', (b,))
+        fixture_sql(conn, "UPDATE tasks SET status='running'")
+        fixture_sql(conn, 'UPDATE tasks SET cancel_requested=true WHERE id=%s', (b,))
     worker.recover_tasks()
     with db.connect() as conn:
-        rows = {row['id']: row for row in conn.execute('SELECT * FROM tasks')}
+        rows = {row['id']: row for row in fixture_sql(conn, 'SELECT * FROM tasks')}
         assert rows[a]['status'] == 'queued'
         assert rows[a]['payload']['mode'] == 'highres'
         assert rows[b]['status'] == 'cancelled'
@@ -1477,7 +1473,7 @@ def test_reference_upload_uses_highres(client, monkeypatch):
     content = io.BytesIO()
     Image.new('RGB', (100, 100)).save(content, format='PNG')
     with db.connect(True) as conn:
-        conn.execute("UPDATE settings SET value='0.3' WHERE key='detection_threshold'")
+        fixture_sql(conn, "UPDATE settings SET value='0.3' WHERE key='detection_threshold'")
     def detect(path, mode, threshold):
         assert threshold == 0.3
         assert mode == 'highres'
@@ -1509,25 +1505,25 @@ def test_detection_threshold_settings_and_migration(client):
 def test_representative_original_size(client):
     with db.connect(True) as conn:
         first = image(conn)
-        group = conn.execute("SELECT group_id FROM images WHERE id=?", (first,)).fetchone()[0]
+        group = fixture_sql(conn, "SELECT group_id FROM images WHERE id=%s", (first,)).fetchone()[0]
         second = image(conn, group=group)
         hidden = image(conn, group=group)
-        conn.execute("UPDATE images SET width=2000,file_size=10 WHERE id=?", (first,))
-        conn.execute("UPDATE images SET file_size=20 WHERE id=?", (second,))
-        conn.execute("UPDATE images SET file_size=100,hidden=true WHERE id=?", (hidden,))
+        fixture_sql(conn, "UPDATE images SET width=2000,file_size=10 WHERE id=%s", (first,))
+        fixture_sql(conn, "UPDATE images SET file_size=20 WHERE id=%s", (second,))
+        fixture_sql(conn, "UPDATE images SET file_size=100,hidden=true WHERE id=%s", (hidden,))
     assert client.get(f"/api/v1/gallery/{group}").json()["image_id"] == second
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET file_size=20 WHERE id=?", (first,))
+        fixture_sql(conn, "UPDATE images SET file_size=20 WHERE id=%s", (first,))
     assert client.get(f"/api/v1/gallery/{group}").json()["image_id"] == first
 
 
 def test_title_uses_representative_face_centers(client):
     with db.connect(True) as conn:
         first = image(conn, faces=False)
-        group = conn.execute("SELECT group_id FROM images WHERE id=?", (first,)).fetchone()[0]
+        group = fixture_sql(conn, "SELECT group_id FROM images WHERE id=%s", (first,)).fetchone()[0]
         second = image(conn, faces=False, group=group)
         for name in ("wide", "left", "ignored", "other"):
-            conn.execute("INSERT INTO people(name) VALUES(?)", (name,))
+            fixture_sql(conn, "INSERT INTO people(name) VALUES(%s)", (name,))
         for target, person, box, ignored in [
             (first, 1, [0, 0, 100, 10], False),
             (first, 2, [20, 0, 10, 10], False),
@@ -1535,7 +1531,7 @@ def test_title_uses_representative_face_centers(client):
             (first, 3, [0, 0, 1, 1], True),
             (second, 4, [0, 0, 1, 1], False),
         ]:
-            conn.execute("INSERT INTO faces(image_id,person_id,box,ignored) VALUES(?,?,?,?)",
+            fixture_sql(conn, "INSERT INTO faces(image_id,person_id,box,ignored) VALUES(%s,%s,%s,%s)",
                          (target, person, box, ignored))
     detail = client.get(f"/api/v1/gallery/{group}").json()
     assert [p["name"] for p in detail["people"]] == ["left", "wide"]
@@ -1545,12 +1541,12 @@ def test_title_uses_representative_face_centers(client):
 def test_detail_sources_dimensions(client):
     with db.connect(True) as conn:
         first = image(conn)
-        group = conn.execute("SELECT group_id FROM images WHERE id=?", (first,)).fetchone()[0]
+        group = fixture_sql(conn, "SELECT group_id FROM images WHERE id=%s", (first,)).fetchone()[0]
         second = image(conn, group=group)
         hidden = image(conn, group=group)
-        conn.execute("UPDATE images SET width=200 WHERE id=?", (second,))
-        conn.execute("UPDATE images SET hidden=true WHERE id=?", (hidden,))
-        conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,1,'extra')", (second,))
+        fixture_sql(conn, "UPDATE images SET width=200 WHERE id=%s", (second,))
+        fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (hidden,))
+        fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,1,'extra')", (second,))
     detail = client.get(f"/api/v1/gallery/{group}?matched_post=2").json()
     assert [s["id"] for s in detail["sources"]] == [1, 2]
     assert detail["sources"][0]["images"] == [
@@ -1563,8 +1559,8 @@ def test_detail_sources_dimensions(client):
 def test_duplicate_sources_open_the_corresponding_posts(client):
     with db.connect(True) as conn:
         first, second = image(conn), image(conn)
-        conn.execute("UPDATE posts SET url='https://example.com/archived' WHERE id=?", (second,))
-        conn.execute("INSERT INTO duplicate_decisions VALUES(?,?,'pending',.9)", (first, second))
+        fixture_sql(conn, "UPDATE posts SET url='https://example.com/archived' WHERE id=%s", (second,))
+        fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.9)", (first, second))
     pair, = client.get('/api/v1/admin/duplicates').json()
     sources = [member['sources'][0] for member in pair['images']]
     assert [source['key'] for source in sources] == [f'x:{first}', f'x:record:{second}']
@@ -1578,10 +1574,8 @@ def test_duplicate_review_follows_current_groups(client, monkeypatch, separate_f
     url = '/api/v1/admin/duplicates'
     with db.connect(True) as conn:
         left, other, copy = [image(conn) for _ in range(3)]
-        conn.execute("UPDATE images SET phash='0'")
-        conn.executemany("INSERT INTO duplicate_decisions VALUES(?,?,'pending',?)", [
-            (left, other, .95), (other, copy, .8),
-        ])
+        fixture_sql(conn, "UPDATE images SET phash='0'")
+        conn.executemany(sa.insert(model.DuplicateDecision).values(decision='pending'), [dict(a=a, b=b, score=score) for a, b, score in [(left, other, 0.95), (other, copy, 0.8)]])
         config = db.settings(conn)
 
     def decide(first, second, action):
@@ -1614,13 +1608,11 @@ def test_duplicate_review_ranks_eligible_pairs_only(client):
         first, second = image(conn), image(conn)
         third = image(conn, group=first)
         fourth = image(conn, group=second)
-        conn.executemany("INSERT INTO duplicate_decisions VALUES(?,?,'pending',?)", [
-            (first, second, None), (first, third, 1), (first, fourth, .9), (second, third, .9),
-        ])
+        conn.executemany(sa.insert(model.DuplicateDecision).values(decision='pending'), [dict(a=a, b=b, score=score) for a, b, score in [(first, second, None), (first, third, 1), (first, fourth, 0.9), (second, third, 0.9)]])
     url = '/api/v1/admin/duplicates?decision=pending'
     assert [(row['a'], row['b']) for row in client.get(url).json()] == [(first, fourth)]
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true WHERE id=?', (fourth,))
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (fourth,))
     assert [(row['a'], row['b']) for row in client.get(url).json()] == [(second, third)]
     assert client.post('/api/v1/admin/duplicates', json={'a': second, 'b': third, 'action': 'merge'}).status_code == 200
     assert client.get(url).json() == []
@@ -1629,13 +1621,11 @@ def test_duplicate_review_ranks_eligible_pairs_only(client):
 def test_duplicate_review_can_scope_to_an_image_group_and_review_counts_are_grouped(client):
     with db.connect(True) as conn:
         first = image(conn)
-        member = image(conn, group=conn.execute("SELECT group_id FROM images WHERE id=?", (first,)).fetchone()[0])
+        member = image(conn, group=fixture_sql(conn, "SELECT group_id FROM images WHERE id=%s", (first,)).fetchone()[0])
         other = image(conn)
         unrelated = image(conn)
-        conn.executemany("INSERT INTO duplicate_decisions VALUES(?,?,'pending',?)", [
-            (member, other, 0), (first, other, -.01), (other, unrelated, .7),
-        ])
-        conn.execute("INSERT INTO duplicate_decisions VALUES(?,?,'auto',.99)", (first, member))
+        conn.executemany(sa.insert(model.DuplicateDecision).values(decision='pending'), [dict(a=a, b=b, score=score) for a, b, score in [(member, other, 0), (first, other, -0.01), (other, unrelated, 0.7)]])
+        fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'auto',.99)", (first, member))
 
     url = '/api/v1/admin/duplicates'
     def scoped(**params):
@@ -1664,7 +1654,7 @@ def test_duplicate_review_score_order_and_status_filters(client):
     with db.connect(True) as conn:
         ids = [image(conn) for _ in range(8)]
         for i, (decision, score) in enumerate([('pending', None), ('pending', -.1), ('pending', .5), ('pending', .5), ('auto', .4), ('merge', .3), ('separate', None)]):
-            conn.execute('INSERT INTO duplicate_decisions VALUES(?,?,?,?)', (ids[0], ids[i+1], decision, score))
+            fixture_sql(conn, 'INSERT INTO duplicate_decisions VALUES(%s,%s,%s,%s)', (ids[0], ids[i+1], decision, score))
     url = '/api/v1/admin/duplicates'
     for scope in ({}, {'image_id': ids[0]}):
         params = {**scope, 'decision': 'pending'}
@@ -1690,26 +1680,26 @@ def test_duplicate_threshold_classification(client, monkeypatch, score, phash, w
     Image.new('RGB', (100, 100), 'red').save(db.DATA / 'images' / 'fixture.jpg')
     with db.connect(True) as conn:
         a, b = image(conn), image(conn)
-        conn.execute("UPDATE images SET phash='0' WHERE id=?", (a,))
-        conn.execute('UPDATE images SET phash=?,width=? WHERE id=?', (phash, width, b))
+        fixture_sql(conn, "UPDATE images SET phash='0' WHERE id=%s", (a,))
+        fixture_sql(conn, 'UPDATE images SET phash=%s,width=%s WHERE id=%s', (phash, width, b))
     monkeypatch.setattr(importer, 'pair_match', lambda *_: importer.duplicate_vision.Match('whole', score))
     importer.deduplicate(b)
     with db.connect() as conn:
-        assert conn.execute('SELECT decision FROM duplicate_decisions').fetchone()[0] == decision
+        assert fixture_sql(conn, 'SELECT decision FROM duplicate_decisions').fetchone()[0] == decision
     assert [row['decision'] for row in client.get('/api/v1/admin/duplicates').json()] == [decision]
     client.post('/api/v1/admin/duplicates', json={'a': a, 'b': b, 'action': 'separate'})
     importer.deduplicate(b)
     with db.connect() as conn:
-        assert conn.execute('SELECT decision FROM duplicate_decisions').fetchone()[0] == 'separate'
-        assert conn.execute('SELECT count(DISTINCT group_id) FROM images').fetchone()[0] == 2
+        assert fixture_sql(conn, 'SELECT decision FROM duplicate_decisions').fetchone()[0] == 'separate'
+        assert fixture_sql(conn, 'SELECT count(DISTINCT group_id) FROM images').fetchone()[0] == 2
 
 
 def test_batch_face_edit_partial_failure_retry_and_undo(client):
     with db.connect(True) as conn:
         for _ in range(4):
             image(conn)
-        ids = [row[0] for row in conn.execute("SELECT id FROM faces ORDER BY id")]
-        person = conn.execute("INSERT INTO people(name) VALUES('Batch') RETURNING id").fetchone()[0]
+        ids = [row[0] for row in fixture_sql(conn, "SELECT id FROM faces ORDER BY id")]
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('Batch') RETURNING id").fetchone()[0]
     edits = [{"id": id, "revision": 0, "person_id": person} for id in ids]
     edits[1]["revision"] = 1
     edits[2]["person_id"] = person + 100
@@ -1720,25 +1710,25 @@ def test_batch_face_edit_partial_failure_retry_and_undo(client):
     assert result["saved"] == [ids[0], ids[3]]
     assert [(f["id"], f["status"]) for f in result["failures"]] == [(ids[1], 409), (ids[2], 400), (9999, 404)]
     with db.connect() as conn:
-        assert [r[0] for r in conn.execute("SELECT revision FROM faces ORDER BY id")] == [1, 0, 0, 1]
-        assert conn.execute("SELECT count(*) FROM review_history").fetchone()[0] == 2
+        assert [r[0] for r in fixture_sql(conn, "SELECT revision FROM faces ORDER BY id")] == [1, 0, 0, 1]
+        assert fixture_sql(conn, "SELECT count(*) FROM review_history").fetchone()[0] == 2
     retry = [{"id": id, "revision": 0, "person_id": person} for id in ids[1:3]]
     assert client.put('/api/v1/admin/faces', json={"faces": retry}).json() == {"saved": ids[1:3], "failures": []}
     for id in ids:
         assert client.post(f'/api/v1/admin/faces/{id}/undo').status_code == 200
     with db.connect() as conn:
-        assert all(r[0] is None and not r[1] for r in conn.execute("SELECT person_id,locked FROM faces"))
+        assert all(r[0] is None and not r[1] for r in fixture_sql(conn, "SELECT person_id,locked FROM faces"))
 
 
 def test_batch_face_edit_validation_and_auth(client):
     with db.connect(True) as conn:
         image(conn)
-        id = conn.execute("SELECT id FROM faces").fetchone()[0]
+        id = fixture_sql(conn, "SELECT id FROM faces").fetchone()[0]
     edit = {"id": id, "revision": 0}
     assert client.put('/api/v1/admin/faces', json={"faces": []}).status_code == 422
     assert client.put('/api/v1/admin/faces', json={"faces": [edit, edit]}).status_code == 400
     with db.connect() as conn:
-        assert conn.execute("SELECT revision FROM faces").fetchone()[0] == 0
-        assert conn.execute("SELECT count(*) FROM review_history").fetchone()[0] == 0
+        assert fixture_sql(conn, "SELECT revision FROM faces").fetchone()[0] == 0
+        assert fixture_sql(conn, "SELECT count(*) FROM review_history").fetchone()[0] == 0
     client.cookies.clear()
     assert client.put('/api/v1/admin/faces', json={"faces": [edit]}).status_code == 401

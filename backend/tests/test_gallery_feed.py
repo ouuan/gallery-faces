@@ -1,6 +1,10 @@
+from postgres_fixture import fixture_sql
 import subprocess
 from types import SimpleNamespace
 from xml.etree import ElementTree as XML
+
+import sqlalchemy as sa
+from app import schema as model
 
 from app import db, publisher_avatars, worker
 from test_workflows import client, image
@@ -10,12 +14,12 @@ def test_feed_matching_images_and_complete_post(client):
     with db.connect(True) as conn:
         for _ in range(5):
             image(conn)
-        conn.execute("UPDATE posts SET url='https://twitter.com/alice/status/1/photo/1' WHERE id=2")
-        conn.execute("UPDATE posts SET post_text='<tag> & 正文\n下一行' WHERE id=1")
-        conn.executemany("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,1,?)", [(3,'3'), (4,'4'), (5,'5')])
-        conn.execute('UPDATE images SET hidden=true WHERE id=5')
-        conn.execute("INSERT INTO people(id,name) VALUES(1,'Alice')")
-        conn.execute('UPDATE faces SET person_id=1 WHERE image_id=1')
+        fixture_sql(conn, "UPDATE posts SET url='https://twitter.com/alice/status/1/photo/1' WHERE id=2")
+        fixture_sql(conn, "UPDATE posts SET post_text='<tag> & 正文\n下一行' WHERE id=1")
+        conn.executemany(sa.insert(model.Source).values(post_id=1), [dict(image_id=image_id, media_key=media_key) for image_id, media_key in [(3, '3'), (4, '4'), (5, '5')]])
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=5')
+        fixture_sql(conn, "INSERT INTO people(id,name) VALUES(1,'Alice')")
+        fixture_sql(conn, 'UPDATE faces SET person_id=1 WHERE image_id=1')
     client.cookies.clear()
     response = client.get('/api/v1/gallery/rss.xml?people=1&match=exact&photo=3&sort=oldest')
     assert response.headers['content-type'].startswith('application/rss+xml')
@@ -33,7 +37,7 @@ def test_feed_matching_images_and_complete_post(client):
     assert item.findtext('guid') in [entry.text for entry in XML.fromstring(client.get('/api/v1/gallery/rss.xml').content).findall('.//guid')]
     assert not XML.fromstring(client.get('/api/v1/gallery/rss.xml?people=2').content).findall('.//item')
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true')
+        fixture_sql(conn, 'UPDATE images SET hidden=true')
     assert client.get('/api/v1/posts/x:1').status_code == 404
 
 
@@ -41,12 +45,11 @@ def test_post_retains_only_eligible_trash_thumbnails(client):
     with db.connect(True) as conn:
         for _ in range(7):
             image(conn)
-        conn.execute("UPDATE posts SET url='https://x.com/alice/status/1/photo/2' WHERE id=2")
-        conn.executemany('INSERT INTO sources(image_id,post_id,media_key) VALUES(?,1,?)',
-                         [(identifier, str(identifier)) for identifier in (3, 4, 5, 6)])
-        conn.execute("UPDATE images SET hidden=true,filename=id::text||'.jpg' WHERE id IN (2,4,5,6)")
-        conn.execute("UPDATE images SET detection='pending' WHERE id=6")
-        conn.execute('UPDATE images SET group_id=3 WHERE id=5')
+        fixture_sql(conn, "UPDATE posts SET url='https://x.com/alice/status/1/photo/2' WHERE id=2")
+        conn.executemany(sa.insert(model.Source).values(post_id=1), [{'image_id': identifier, 'media_key': str(identifier)} for identifier in (3, 4, 5, 6)])
+        fixture_sql(conn, "UPDATE images SET hidden=true,filename=id::text||'.jpg' WHERE id IN (2,4,5,6)")
+        fixture_sql(conn, "UPDATE images SET detection='pending' WHERE id=6")
+        fixture_sql(conn, 'UPDATE images SET group_id=3 WHERE id=5')
     for name in ('2.jpg', '5.jpg', '6.jpg'):
         (db.DATA / 'thumbs' / name).write_bytes(name.encode())
     client.cookies.clear()
@@ -65,7 +68,7 @@ def test_post_retains_only_eligible_trash_thumbnails(client):
     entry = next(item for item in feed.findall('.//item') if item.findtext('link').endswith('/posts/x:1'))
     assert entry.findtext('description').count('<img ') == 2
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true WHERE id IN (1,3)')
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id IN (1,3)')
     assert client.get(detail).status_code == client.get(url).status_code == 404
 
 
@@ -73,8 +76,8 @@ def test_feed_latest_twenty_after_dedup_and_fallback_identity(client):
     with db.connect(True) as conn:
         for day in range(1, 24):
             image(conn, date=f'2026-01-{day:02}T00:00:00Z')
-        conn.execute("UPDATE posts SET url='https://x.com/alias/status/22' WHERE id=23")
-        conn.execute("UPDATE posts SET url='https://x.com/alice' WHERE id=21")
+        fixture_sql(conn, "UPDATE posts SET url='https://x.com/alias/status/22' WHERE id=23")
+        fixture_sql(conn, "UPDATE posts SET url='https://x.com/alice' WHERE id=21")
     items = XML.fromstring(client.get('/api/v1/gallery/rss.xml').content).findall('.//item')
     assert len(items) == 20
     assert [item.findtext('link').split('/')[-1] for item in items[:2]] == ['x:22', 'x:record:21']
@@ -91,7 +94,7 @@ def test_avatar_refresh_lifecycle(client, monkeypatch):
     for _ in range(3):
         assert client.get(endpoint).json() == {'pending': True, 'image_url': None}
     with db.connect() as conn:
-        assert conn.execute("SELECT count(*) FROM tasks WHERE kind='avatar'").fetchone()[0] == 1
+        assert fixture_sql(conn, "SELECT count(*) FROM tasks WHERE kind='avatar'").fetchone()[0] == 1
     monkeypatch.setattr(subprocess, 'run', lambda *args, **kw: SimpleNamespace(stdout=b'avatar'))
     worker.execute(worker.claim(('avatar',)))
     state = client.get(endpoint).json()
@@ -99,7 +102,7 @@ def test_avatar_refresh_lifecycle(client, monkeypatch):
     image_url = state['image_url']
     assert client.get(image_url).content == b'avatar'
     with db.connect() as conn:
-        deadline = conn.execute('SELECT next_check FROM publisher_avatars').fetchone()[0]
+        deadline = fixture_sql(conn, 'SELECT next_check FROM publisher_avatars').fetchone()[0]
         assert abs(deadline.timestamp() - publisher_avatars.time.time() - 86400) < 5
     with monkeypatch.context() as clock:
         clock.setattr(publisher_avatars.time, 'time', lambda: deadline.timestamp() - 1)
@@ -112,12 +115,12 @@ def test_avatar_refresh_lifecycle(client, monkeypatch):
     worker.execute(worker.claim(('avatar',)))
     assert client.get(endpoint).json() == state
     with db.connect(True) as conn:
-        conn.execute("UPDATE publisher_avatars SET next_check='epoch'::timestamptz")
+        fixture_sql(conn, "UPDATE publisher_avatars SET next_check='epoch'::timestamptz")
     client.get(endpoint)
     monkeypatch.setattr(subprocess, 'run', lambda *args, **kw: SimpleNamespace(stdout=b'new avatar'))
     worker.execute(worker.claim(('avatar',)))
     changed = client.get(endpoint).json()['image_url']
     assert changed != image_url and client.get(changed).content == b'new avatar'
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true')
+        fixture_sql(conn, 'UPDATE images SET hidden=true')
     assert client.get(changed).status_code == client.get(endpoint).status_code == 404

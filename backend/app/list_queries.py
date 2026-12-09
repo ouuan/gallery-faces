@@ -1,9 +1,41 @@
-"""Index-backed listing queries. SQL fragments use internal identifiers only."""
+"""Index-backed gallery, post and activity queries."""
 
-import json
+from dataclasses import dataclass
+from datetime import datetime
+
+import sqlalchemy as sa
+from sqlalchemy.orm import aliased
+
+from .schema import Account, Post, PublicGroup, PublicGroupPerson, PublicGroupPost
 
 
 SPARSE_LIMIT = 512
+
+
+@dataclass(frozen=True)
+class SourceFilter:
+    publishers: list[tuple[str, str]]
+    start: datetime | None
+    end: datetime | None
+
+    def __bool__(self):
+        return bool(self.publishers or self.start or self.end)
+
+    def conditions(self, post=Post):
+        if self.start:
+            yield post.published_at >= self.start
+        if self.end:
+            yield post.published_at < self.end
+        accounts = [(platform, author.lower()) for platform, author in self.publishers if platform != 'person']
+        people = [int(author) for platform, author in self.publishers if platform == 'person']
+        identity = sa.tuple_(post.platform, sa.func.lower(post.author))
+        matches = []
+        if accounts:
+            matches.append(identity.in_(accounts))
+        if people:
+            matches.append(identity.in_(sa.select(Account.platform, sa.func.lower(Account.username)).where(Account.person_id.in_(people))))
+        if matches:
+            yield sa.or_(*matches)
 
 
 def canonical_people_match(count, match):
@@ -14,162 +46,130 @@ def canonical_people_match(count, match):
     return match
 
 
-def matching_groups(scope, people, match, *, group_id=None):
-    table = f'{scope}_group_people'
-    marks = ','.join('?' for _ in people)
-    args = list(people)
-    if group_id is not None:
-        chosen = f'SELECT group_id FROM {table} WHERE group_id=? AND person_id IN ({marks}) GROUP BY group_id'
-        args.insert(0, group_id)
+def matching_groups(member, people, match, *, group_id=None):
+    base = sa.select(member.group_id)
+    if group_id is None and match in ('all', 'exact') and 1 < len(people) <= 8:
+        chosen = sa.intersect(*(base.where(member.person_id == person) for person in people))
+    else:
+        chosen = base.where(member.person_id.in_(people))
+        if group_id is not None:
+            chosen = chosen.where(member.group_id == group_id)
         if match in ('all', 'exact'):
-            chosen += ' HAVING count(*)=?'
-            args.append(len(people))
-    elif match in ('all', 'exact') and len(people) <= 8:
-        chosen = ' INTERSECT '.join(f'SELECT group_id FROM {table} WHERE person_id=?' for _ in people)
-    elif match in ('all', 'exact'):
-        chosen = f'SELECT group_id FROM {table} WHERE person_id IN ({marks}) GROUP BY group_id HAVING count(*)=?'
-        args.append(len(people))
-    else:
-        chosen = f'SELECT DISTINCT group_id FROM {table} WHERE person_id IN ({marks})'
+            chosen = chosen.group_by(member.group_id).having(sa.func.count() == len(people))
+        else:
+            chosen = chosen.distinct()
     if match in ('exact', 'subset'):
-        chosen = f'''SELECT hit.group_id FROM ({chosen}) hit WHERE NOT EXISTS(SELECT 1 FROM {table} outsider
-            WHERE outsider.group_id=hit.group_id AND outsider.person_id NOT IN ({marks}))'''
-        args.extend(people)
-    return chosen, args
+        hit = chosen.subquery()
+        outsiders = base.where(member.group_id == hit.c.group_id, member.person_id.not_in(people))
+        chosen = sa.select(hit.c.group_id).where(~outsiders.exists())
+    return chosen
 
 
-def gallery_matches(people, match, source, source_args, include_no_faces, group_id=None, *, first_source=False,
+def gallery_matches(people, match, source, include_no_faces, group_id=None, *, first_source=False,
                     required=(), required_exact=False):
-    conditions, args = [], []
+    conditions = []
     if people:
-        selected, args = matching_groups('public', people, match)
-        conditions.append(f'g.group_id IN ({selected})')
+        conditions.append(PublicGroup.group_id.in_(matching_groups(PublicGroupPerson, people, match)))
     elif not include_no_faces:
-        conditions.append('g.has_face=1')
+        conditions.append(PublicGroup.has_face)
     if required:
-        selected, values = matching_groups('public', required, 'exact' if required_exact else 'all')
-        conditions.append(f'g.group_id IN ({selected})')
-        args.extend(values)
+        conditions.append(PublicGroup.group_id.in_(matching_groups(PublicGroupPerson, required, 'exact' if required_exact else 'all')))
     if group_id is not None:
-        conditions.append('g.group_id=?')
-        args.append(group_id)
-    if source and first_source:
-        conditions.append(source)
-        matches = ('SELECT g.group_id,g.first_post,g.stamp::timestamptz AS stamp FROM public_groups g JOIN posts p ON p.id=g.first_post WHERE '
-                   + ' AND '.join(conditions))
-        args.extend(source_args)
-    elif source:
-        conditions.append(source)
-        args.extend(source_args)
-        links = ('public_groups g JOIN public_group_posts link ON link.group_id=g.group_id JOIN posts p ON p.id=link.post_id'
-                 if people or required or group_id is not None else 'posts p JOIN public_group_posts link ON link.post_id=p.id JOIN public_groups g ON g.group_id=link.group_id')
-        matches = f'''SELECT group_id,first_post,stamp FROM (SELECT g.group_id,p.id first_post,p.published_at AS stamp,
-            row_number() OVER(PARTITION BY g.group_id ORDER BY p.published_at,p.id) AS rank
-            FROM {links} WHERE ''' + ' AND '.join(conditions) + ') WHERE rank=1'
-    else:
-        matches = 'SELECT group_id,first_post,stamp::timestamptz AS stamp FROM public_groups g'
-        if conditions:
-            matches += ' WHERE ' + ' AND '.join(conditions)
-    return matches, args
+        conditions.append(PublicGroup.group_id == group_id)
+    base = sa.select(PublicGroup.group_id, PublicGroup.first_post, PublicGroup.stamp).where(*conditions)
+    if not source:
+        return base
+    if first_source:
+        return base.join(Post, Post.id == PublicGroup.first_post).where(*source.conditions())
+    rank = sa.func.row_number().over(partition_by=PublicGroup.group_id, order_by=(Post.published_at, Post.id))
+    ranked = (sa.select(PublicGroup.group_id, Post.id.label('first_post'), Post.published_at.label('stamp'), rank.label('rank'))
+              .join(PublicGroupPost, PublicGroupPost.group_id == PublicGroup.group_id)
+              .join(Post, Post.id == PublicGroupPost.post_id).where(*conditions, *source.conditions()).subquery())
+    return sa.select(ranked.c.group_id, ranked.c.first_post, ranked.c.stamp).where(ranked.c.rank == 1)
 
 
-def gallery_rows(db, people, match, source, source_args, include_no_faces, order, edge, limit, total,
-                 *, required=(), required_exact=False):
-    matches, args = gallery_matches(people, match, source, source_args, include_no_faces,
-                                   required=required, required_exact=required_exact)
-    direction, comparison = ('DESC', '<') if order == 'newest' else ('ASC', '>')
-    boundary = f'WHERE (stamp,group_id) {comparison} (?,?)' if edge else ''
-    materialize = 'MATERIALIZED' if total and (people or required or source) else 'NOT MATERIALIZED'
-    count = '(SELECT count(*) FROM matches)' if total else 'NULL'
-    rows = db.execute(f'''WITH matches AS {materialize} ({matches}), page AS MATERIALIZED (
-        SELECT * FROM matches {boundary} ORDER BY stamp {direction},group_id {direction} LIMIT ?)
-        SELECT t.total,page.group_id,page.stamp,p.id post_id,p.platform,p.author,p.author_name,p.published_at,p.url
-        FROM (SELECT {count} AS total) t LEFT JOIN page ON true LEFT JOIN posts p ON p.id=page.first_post
-        ORDER BY page.stamp {direction},page.group_id {direction}''', [*args, *edge, limit + 1])
-    items, count = [], None
+def page_order(order, *columns):
+    return [column.desc() if order == 'newest' else column for column in columns]
+
+
+def page_query(query, order, edge, limit, stamp, identifier):
+    if edge:
+        key = sa.tuple_(stamp, identifier)
+        query = query.where(key < edge if order == 'newest' else key > edge)
+    return query.order_by(*page_order(order, stamp, identifier)).limit(limit + 1)
+
+
+def gallery_rows(db, people, match, source, include_no_faces, order, edge, limit, total, *, required=(), required_exact=False):
+    matches = gallery_matches(people, match, source, include_no_faces, required=required, required_exact=required_exact).cte('matches')
+    matches = matches.prefix_with('MATERIALIZED' if total and (people or required or source) else 'NOT MATERIALIZED', dialect='postgresql')
+    page = page_query(sa.select(matches), order, edge, limit, matches.c.stamp, matches.c.group_id).cte('page')
+    count = sa.select(sa.func.count()).select_from(matches).scalar_subquery() if total else sa.null()
+    tally = sa.select(count.label('total')).subquery()
+    rows = db.execute(sa.select(tally.c.total, page.c.group_id, page.c.stamp, Post.id.label('post_id'), Post.platform,
+                                Post.author, Post.author_name, Post.published_at, Post.url)
+                      .select_from(tally).outerjoin(page, sa.true()).outerjoin(Post, Post.id == page.c.first_post)
+                      .order_by(*page_order(order, page.c.stamp, page.c.group_id)))
+    items, total_count = [], None
     for row in rows:
         item = dict(row)
-        count = item.pop('total')
+        total_count = item.pop('total')
         if item['group_id'] is not None:
             items.append(item)
-    return items, count
+    return items, total_count
 
 
-def post_matches(db, people, match, source_template, source_args, include_no_faces):
-    def probe(sql, args):
-        rows = [row[0] for row in db.execute(sql + ' LIMIT ?', [*args, SPARSE_LIMIT + 1])]
+def post_matches(db, people, match, source, include_no_faces):
+    def probe(query):
+        rows = db.connection.scalars(query.limit(SPARSE_LIMIT + 1)).all()
         return rows if len(rows) <= SPARSE_LIMIT else None
 
-    source = source_template.format(post='p')
-    posts = probe('SELECT p.id FROM posts p WHERE ' + source, source_args) if source else None
-    selected, person_args = matching_groups('public', people, match) if people else ('', [])
-    groups = probe(selected, person_args) if people and (posts is None or len(posts) > 32) else None
-    columns = "id,platform || ':' || coalesce(embed_id,'record:' || id) AS key,platform,url,embed_id,author,author_name,published_at"
-    supported = "p.platform IN ('x','instagram')"
-
-    def eligible(alias):
-        conditions = [f'link.post_id={alias}.id']
-        values = []
+    def eligible(post):
+        links = sa.select(PublicGroupPost.group_id).where(PublicGroupPost.post_id == post.id)
         if people:
-            marks = ','.join('?' for _ in people)
-            member = 'FROM public_group_people who WHERE who.group_id=link.group_id'
+            member = sa.select(PublicGroupPerson.person_id).where(PublicGroupPerson.group_id == PublicGroupPost.group_id)
+            inside = member.where(PublicGroupPerson.person_id.in_(people))
             if match in ('all', 'exact'):
-                conditions.append(f'(SELECT count(*) {member} AND who.person_id IN ({marks}))=?')
-                values.extend([*people, len(people)])
+                links = links.where(inside.with_only_columns(sa.func.count()).scalar_subquery() == len(people))
             else:
-                conditions.append(f'EXISTS(SELECT 1 {member} AND who.person_id IN ({marks}))')
-                values.extend(people)
-            if match in ('subset', 'exact'):
-                conditions.append(f'NOT EXISTS(SELECT 1 {member} AND who.person_id NOT IN ({marks}))')
-                values.extend(people)
+                links = links.where(inside.exists())
+            if match in ('exact', 'subset'):
+                links = links.where(~member.where(PublicGroupPerson.person_id.not_in(people)).exists())
         elif not include_no_faces:
-            conditions.append('EXISTS(SELECT 1 FROM public_groups g WHERE g.group_id=link.group_id AND g.has_face=1)')
-        return 'EXISTS(SELECT 1 FROM public_group_posts link WHERE ' + ' AND '.join(conditions) + ')', values
+            links = links.where(sa.select(PublicGroup.group_id).where(PublicGroup.group_id == PublicGroupPost.group_id,
+                                                                      PublicGroup.has_face).exists())
+        return links.exists()
 
+    posts = probe(sa.select(Post.id).where(*source.conditions())) if source else None
+    groups = probe(matching_groups(PublicGroupPerson, people, match)) if people and (posts is None or len(posts) > 32) else None
+    supported = Post.platform.in_(['x', 'instagram'])
     if posts is not None and (groups is None or len(posts) <= len(groups)):
-        condition, values = eligible('p')
-        chosen = f'SELECT p.id FROM jsonb_array_elements_text(?::jsonb) seed JOIN posts p ON p.id=seed.value::bigint WHERE {supported} AND {condition}'
-        args = [json.dumps(posts), *values]
+        chosen = sa.select(Post).where(supported, Post.id.in_(posts), eligible(Post))
     elif groups is not None:
-        chosen = f'''SELECT DISTINCT p.id FROM jsonb_array_elements_text(?::jsonb) seed JOIN public_group_posts link ON link.group_id=seed.value::bigint
-            JOIN posts p ON p.id=link.post_id WHERE {supported}'''
-        args = [json.dumps(groups)]
-        if source:
-            chosen += ' AND ' + source
-            args.extend(source_args)
+        chosen = sa.select(Post).where(supported, *source.conditions(), Post.id.in_(
+            sa.select(PublicGroupPost.post_id).where(PublicGroupPost.group_id.in_(groups))))
     else:
-        condition, values = eligible('p')
-        other, other_values = eligible('other')
-        where = f'{supported} AND {condition}'
-        args = list(values)
-        if source:
-            where += ' AND ' + source
-            args.extend(source_args)
-            other += ' AND ' + source_template.format(post='other')
-            other_values.extend(source_args)
-        sql = f'''SELECT {columns} FROM posts p WHERE {where} AND (embed_id IS NULL OR NOT EXISTS(
-            SELECT 1 FROM posts other WHERE other.platform=p.platform AND other.embed_id=p.embed_id AND other.id<p.id AND {other}))'''
-        return sql, [*args, *other_values]
-    sql = f'''WITH chosen AS MATERIALIZED ({chosen}), ranked AS (SELECT p.*,
-        row_number() OVER(PARTITION BY platform,embed_id,CASE WHEN embed_id IS NULL THEN p.id END ORDER BY p.id) AS rank
-        FROM chosen JOIN posts p ON p.id=chosen.id) SELECT {columns} FROM ranked WHERE rank=1'''
-    return sql, args
+        other = aliased(Post)
+        earlier = sa.select(other.id).where(other.platform == Post.platform, other.embed_id == Post.embed_id,
+                                            other.id < Post.id, eligible(other), *source.conditions(other))
+        chosen = sa.select(Post).where(supported, eligible(Post), *source.conditions(), sa.or_(Post.embed_id.is_(None), ~earlier.exists()))
+        return chosen
+    rank = sa.func.row_number().over(partition_by=(Post.platform, Post.embed_id, sa.case((Post.embed_id.is_(None), Post.id))), order_by=Post.id)
+    ranked = chosen.add_columns(rank.label('rank')).subquery()
+    return sa.select(aliased(Post, ranked)).where(ranked.c.rank == 1)
 
 
-def post_rows(db, people, match, source_template, source_args, include_no_faces, order, edge, limit):
-    sql, args = post_matches(db, people, match, source_template, source_args, include_no_faces)
-    direction, comparison = ('DESC', '<') if order == 'newest' else ('ASC', '>')
-    boundary = f' AND (published_at,id) {comparison} (?,?)' if edge else ''
-    tail = f' ORDER BY published_at {direction},id {direction} LIMIT ?'
-    return db.execute(sql + boundary + tail, [*args, *edge, limit + 1])
+def post_rows(db, people, match, source, include_no_faces, order, edge, limit):
+    hit = post_matches(db, people, match, source, include_no_faces).subquery()
+    key = hit.c.platform + ':' + sa.func.coalesce(hit.c.embed_id, 'record:' + sa.cast(hit.c.id, sa.Text))
+    query = sa.select(hit.c.id, key.label('key'), hit.c.platform, hit.c.url, hit.c.embed_id, hit.c.author, hit.c.author_name, hit.c.published_at)
+    return db.execute(page_query(query, order, edge, limit, hit.c.published_at, hit.c.id))
 
 
-def heatmap_days(db, people, match, source_template, source_args, include_no_faces, zone):
-    photos, photo_args = gallery_matches(people, match, source_template.format(post='p'), source_args, include_no_faces)
-    posts, post_args = post_matches(db, people, match, source_template, source_args, include_no_faces)
-    return [dict(row) for row in db.execute(f'''WITH activity AS (
-        SELECT stamp::timestamptz, 1 AS new_photos, 0 AS posts FROM ({photos}) AS photos
-        UNION ALL SELECT published_at, 0, 1 FROM ({posts}) AS posts
-    ) SELECT to_char(stamp::timestamptz AT TIME ZONE ?, 'YYYY-MM-DD') AS date,
-      sum(new_photos) AS new_photos, sum(posts) AS posts FROM activity GROUP BY date ORDER BY date''',
-                                            [*photo_args, *post_args, zone.key])]
+def heatmap_days(db, people, match, source, include_no_faces, zone):
+    photos = gallery_matches(people, match, source, include_no_faces).subquery()
+    posts = post_matches(db, people, match, source, include_no_faces).subquery()
+    activity = sa.union_all(sa.select(photos.c.stamp, sa.literal(1).label('photos'), sa.literal(0).label('posts')),
+                            sa.select(posts.c.published_at, sa.literal(0), sa.literal(1))).subquery()
+    day = sa.func.to_char(sa.func.timezone(zone.key, activity.c.stamp), 'YYYY-MM-DD').label('date')
+    return db.connection.execute(sa.select(day, sa.func.sum(activity.c.photos).label('new_photos'), sa.func.sum(activity.c.posts).label('posts'))
+                                 .group_by(day).order_by(day)).mappings().all()

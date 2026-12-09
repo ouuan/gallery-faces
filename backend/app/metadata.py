@@ -1,10 +1,12 @@
 """Lightweight metadata shared by extraction and import."""
 from datetime import datetime, timezone
-import json
 import re
 from urllib.parse import urlparse
 
-from .database import jsonb
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from . import schema as model
 
 
 def validate_url(value):
@@ -154,20 +156,26 @@ def metadata(raw, filename):
 
 def source_image(db, meta):
     return db.execute(
-        "SELECT i.* FROM sources s JOIN posts p ON p.id=s.post_id JOIN images i ON i.id=s.image_id WHERE p.platform=? AND p.post_key=? AND s.media_key=?",
-        (meta["platform"], meta["key"], meta["media"]),
+        sa.select(model.Image)
+        .select_from(model.Source)
+        .join(model.Post, model.Post.id == model.Source.post_id)
+        .join(model.Image, model.Image.id == model.Source.image_id)
+        .where(
+            model.Post.platform == meta['platform'],
+            model.Post.post_key == meta['key'],
+            model.Source.media_key == meta['media'],
+        ),
     ).fetchone()
 
 
 def publisher_blocked(db, meta):
     author = meta.get('author')
     if not author:
-        post = db.execute('SELECT author FROM posts WHERE platform=? AND post_key=?', (meta['platform'], meta['key'])).fetchone()
+        post = db.execute(sa.select(model.Post.author).where(model.Post.platform == meta['platform'], model.Post.post_key == meta['key'])).fetchone()
         if not post or not post['author']:
             return False
         author = post['author']
-    row = db.execute('SELECT blocked FROM publisher_rules WHERE platform=? AND username=?',
-                     (meta['platform'], author.lower())).fetchone()
+    row = db.execute(sa.select(model.PublisherRule.blocked).where(model.PublisherRule.platform == meta['platform'], model.PublisherRule.username == author.lower())).fetchone()
     if not row:
         return False
     blocked = row[0]
@@ -175,13 +183,17 @@ def publisher_blocked(db, meta):
 
 
 def save_source(db, image_id, meta):
-    coauthors = jsonb(meta["coauthors"]) if meta.get("coauthors") is not None else None
-    db.execute(
-        "INSERT INTO posts(platform,post_key,author,author_name,published_at,url,post_text,collected_account,coauthors) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(platform,post_key) DO UPDATE SET author=COALESCE(excluded.author,posts.author), author_name=CASE WHEN lower(excluded.author)<>lower(posts.author) THEN excluded.author_name ELSE COALESCE(excluded.author_name,posts.author_name) END, published_at=COALESCE(excluded.published_at,posts.published_at),url=COALESCE(excluded.url,posts.url),post_text=COALESCE(NULLIF(excluded.post_text,''),posts.post_text),coauthors=COALESCE(excluded.coauthors,posts.coauthors)",
-        tuple(meta[k] for k in ("platform", "key", "author", "author_name", "date", "url", "text", "collected")) + (coauthors,),
-    )
-    post_id = db.execute("SELECT id FROM posts WHERE platform=? AND post_key=?", (meta["platform"], meta["key"])).fetchone()[0]
-    db.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,?) ON CONFLICT DO NOTHING", (image_id, post_id, meta["media"]))
+    post = pg_insert(model.Post).values(platform=meta['platform'], post_key=meta['key'], author=meta['author'],
+        author_name=meta['author_name'], published_at=meta['date'], url=meta['url'], post_text=meta['text'],
+        collected_account=meta['collected'], coauthors=meta.get('coauthors'))
+    incoming = post.excluded
+    updates = {key: sa.func.coalesce(incoming[key], getattr(model.Post, key)) for key in ('author', 'published_at', 'url', 'coauthors')}
+    updates['author_name'] = sa.case((sa.func.lower(incoming.author) != sa.func.lower(model.Post.author), incoming.author_name),
+                                     else_=sa.func.coalesce(incoming.author_name, model.Post.author_name))
+    updates['post_text'] = sa.func.coalesce(sa.func.nullif(incoming.post_text, ''), model.Post.post_text)
+    post_id = db.connection.scalar(post.on_conflict_do_update(index_elements=[model.Post.platform, model.Post.post_key],
+                                                              set_=updates).returning(model.Post.id))
+    db.execute(pg_insert(model.Source).values(image_id=image_id, post_id=post_id, media_key=meta['media']).on_conflict_do_nothing())
 
 
 def in_date_range(meta, start=None, end=None):

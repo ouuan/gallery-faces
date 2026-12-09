@@ -16,6 +16,10 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, Up
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, Field, ValidationError
 
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from . import schema as model
 from . import db as storage, review_packages, trash
 from .importer import atomic_asset
 from .metadata import post_identity
@@ -39,7 +43,6 @@ from .review_format import (
 )
 from .review_packages import PREFIX
 from .vision import MODEL_VERSION, Vision, validate_embedding
-from .database import json as pg_json, jsonb
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_JSON = 4 * 1024 * 1024
@@ -161,14 +164,25 @@ def face_identifier(op):
 
 
 def roster_groups(db, batch, ids):
-    return {row['exported_id']: row for row in db.execute('''SELECT r.exported_id,r.name,r.group_id,g.name AS current_name,g.name_ja
-        FROM review_group_roster r LEFT JOIN groups g ON g.id=r.group_id
-        WHERE batch=? AND exported_id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb))''', (batch, encode(ids)))}
+    return {
+        row['exported_id']: row
+        for row in db.execute(
+            sa.select(
+                model.ReviewGroupRoster.exported_id,
+                model.ReviewGroupRoster.name,
+                model.ReviewGroupRoster.group_id,
+                model.Group.name.label('current_name'),
+                model.Group.name_ja,
+            )
+            .outerjoin(model.Group, model.Group.id == model.ReviewGroupRoster.group_id)
+            .where(model.ReviewGroupRoster.batch == batch, model.ReviewGroupRoster.exported_id.in_(ids))
+        )
+    }
 
 
 def validate_scope(db, batch, op):
     row = db.execute(
-        'SELECT snapshot FROM review_snapshots WHERE batch=? AND image_id=?', (batch, op.image_id)
+        sa.select(model.ReviewSnapshot.snapshot).where(model.ReviewSnapshot.batch == batch, model.ReviewSnapshot.image_id == op.image_id)
     ).fetchone()
     if not row:
         fail('图片不在本批导出范围内')
@@ -181,7 +195,11 @@ def validate_scope(db, batch, op):
     person = getattr(op, 'person_id', None)
     if (
         isinstance(person, int)
-        and not db.execute('SELECT 1 FROM review_roster WHERE batch=? AND exported_id=?', (batch, person)).fetchone()
+        and not db.execute(
+            sa.select(sa.literal(1))
+            .select_from(model.ReviewRoster)
+            .where(model.ReviewRoster.batch == batch, model.ReviewRoster.exported_id == person)
+        ).fetchone()
     ):
         fail('目标人物不在本批名册中')
     group_ids = op.group_ids if isinstance(op, CreatePerson) else [op.group_id] if isinstance(op, (GroupNameJa, AddPersonGroup)) else []
@@ -207,8 +225,8 @@ class ImportJob(BaseModel):
 def run_import(identifier):
     try:
         with storage.connect(True) as db:
-            db.execute("UPDATE review_imports SET status='running' WHERE id=?", (identifier,))
-            row = db.execute('SELECT extension,upload FROM review_imports WHERE id=?', (identifier,)).fetchone()
+            db.execute(sa.update(model.ReviewImport).values(status='running').where(model.ReviewImport.id == identifier))
+            row = db.execute(sa.select(model.ReviewImport.extension, model.ReviewImport.upload).where(model.ReviewImport.id == identifier)).fetchone()
         import_file(identifier, *row)
     except Exception as error:
         if isinstance(error, HTTPException):
@@ -217,7 +235,7 @@ def run_import(identifier):
             logging.getLogger(__name__).exception('Review result import failed: %s', identifier)
             detail = '导入失败，请检查文件后重试'
         with storage.connect(True) as db:
-            db.execute("UPDATE review_imports SET status='failed',error=?,upload=NULL WHERE id=?", (detail, identifier))
+            db.execute(sa.update(model.ReviewImport).values(status='failed', error=detail, upload=None).where(model.ReviewImport.id == identifier))
 
 
 def import_file(job_id, extension, raw):
@@ -225,7 +243,7 @@ def import_file(job_id, extension, raw):
     batch = result.batch
     hashes = {path: digest(data) for path, data in attachments.items()}
     with storage.connect() as db:
-        job = db.execute('SELECT status FROM review_batches WHERE id=?', (batch,)).fetchone()
+        job = db.execute(sa.select(model.ReviewBatch.status).where(model.ReviewBatch.id == batch)).fetchone()
         if not job or job['status'] not in ('ready', 'expired', 'downloaded'):
             fail('无效或未完成的导出批次')
         for op in result.suggestions:
@@ -242,10 +260,17 @@ def import_file(job_id, extension, raw):
             if key in detections:
                 continue
             with storage.connect() as db:
-                if db.execute('SELECT 1 FROM review_detections WHERE attachment=? AND model=? AND threshold=?',
-                              (key, MODEL_VERSION, threshold)).fetchone():
+                if db.execute(
+                    sa.select(sa.literal(1))
+                    .select_from(model.ReviewDetection)
+                    .where(
+                        model.ReviewDetection.attachment == key,
+                        model.ReviewDetection.model == MODEL_VERSION,
+                        model.ReviewDetection.threshold == threshold,
+                    )
+                ).fetchone():
                     continue
-                existing = db.execute('SELECT jpeg FROM review_attachments WHERE digest=?', (key,)).fetchone()
+                existing = db.execute(sa.select(model.ReviewAttachment.jpeg).where(model.ReviewAttachment.digest == key)).fetchone()
             if existing:
                 jpeg = existing[0]
             else:
@@ -257,11 +282,10 @@ def import_file(job_id, extension, raw):
         with storage.connect(True) as db:
             for key, (staging, width, height) in prepared.items():
                 db.execute(
-                    'INSERT INTO review_attachments VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
-                    (key, staging.read_bytes(), width, height),
+                    pg_insert(model.ReviewAttachment).values(digest=key, jpeg=staging.read_bytes(), width=width, height=height).on_conflict_do_nothing(),
                 )
-            db.executemany('INSERT INTO review_detections(attachment,model,threshold,detections) VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
-                           ((key, MODEL_VERSION, threshold, pg_json(faces)) for key, faces in detections.items()))
+            db.executemany(pg_insert(model.ReviewDetection).on_conflict_do_nothing(),
+                           (dict(attachment=key, model=MODEL_VERSION, threshold=threshold, detections=faces) for key, faces in detections.items()))
             for op in result.suggestions:
                 payload = op.model_dump(mode='json')
                 if op.confidence is None:
@@ -289,14 +313,21 @@ def import_file(job_id, extension, raw):
                 if isinstance(op, AddReference) and isinstance(op.source, ExternalReference):
                     key = hashes[op.source.attachment]
                     width, height, detection_id = db.execute(
-                        'SELECT width,height,id FROM review_attachments JOIN review_detections ON attachment=digest WHERE digest=? AND model=? AND threshold=?', (key, MODEL_VERSION, threshold)
+                        sa.select(model.ReviewAttachment.width, model.ReviewAttachment.height, model.ReviewDetection.id)
+                        .select_from(model.ReviewAttachment)
+                        .join(model.ReviewDetection, model.ReviewDetection.attachment == model.ReviewAttachment.digest)
+                        .where(
+                            model.ReviewAttachment.digest == key,
+                            model.ReviewDetection.model == MODEL_VERSION,
+                            model.ReviewDetection.threshold == threshold,
+                        )
                     ).fetchone()
                     if op.source.box and not fits(op.source.box, width, height):
                         fail('目标人脸框超出附件范围')
                     identity['source'] = dict(attachment=key, box=op.source.box)
                 content = digest(encode([payload, key]).encode())
                 previous = db.execute(
-                    'SELECT content FROM review_result_keys WHERE batch=? AND key=?', (batch, op.id)
+                    sa.select(model.ReviewResultKey.content).where(model.ReviewResultKey.batch == batch, model.ReviewResultKey.key == op.id)
                 ).fetchone()
                 if previous:
                     if previous[0] != content:
@@ -304,7 +335,7 @@ def import_file(job_id, extension, raw):
                     continue
                 fingerprint = digest(encode(identity).encode())
                 duplicate = db.execute(
-                    'SELECT id FROM review_suggestions WHERE batch=? AND fingerprint=?', (batch, fingerprint)
+                    sa.select(model.ReviewSuggestion.id).where(model.ReviewSuggestion.batch == batch, model.ReviewSuggestion.fingerprint == fingerprint)
                 ).fetchone()
                 if duplicate:
                     identifier = duplicate[0]
@@ -312,33 +343,68 @@ def import_file(job_id, extension, raw):
                     if isinstance(op, CreatePerson) and temporary_person(db, batch, op.person_id):
                         fail('临时人物编号已被使用', 409)
                     note = isinstance(op, ReviewOutcome)
-                    if note and db.execute("""SELECT 1 FROM review_suggestions WHERE batch=? AND image_id=?
-                        AND status IN ('recorded','acknowledged','accepted') AND payload->>'kind'='review_outcome'""",
-                        (batch, op.image_id)).fetchone():
+                    if (
+                        note
+                        and db.execute(
+                            sa.select(sa.literal(1))
+                            .select_from(model.ReviewSuggestion)
+                            .where(
+                                model.ReviewSuggestion.batch == batch,
+                                model.ReviewSuggestion.image_id == op.image_id,
+                                model.ReviewSuggestion.status.in_(['recorded', 'acknowledged', 'accepted']),
+                                model.ReviewSuggestion.payload['kind'].as_string() == 'review_outcome',
+                            )
+                        ).fetchone()
+                    ):
                         fail(f'本批次的图片 #{op.image_id} 已有审核结论', 409)
                     identifier = db.execute(
-                        '''INSERT INTO review_suggestions(batch,key,image_id,payload,fingerprint,attachment,detection_id,status)
-                        VALUES(?,?,?,?,?,?,?,?) RETURNING id''',
-                        (batch, op.id, op.image_id, jsonb(payload), fingerprint, key, detection_id, 'recorded' if note else 'pending'),
+                        sa.insert(model.ReviewSuggestion)
+                        .values(
+                            batch=batch,
+                            key=op.id,
+                            image_id=op.image_id,
+                            payload=payload,
+                            fingerprint=fingerprint,
+                            attachment=key,
+                            detection_id=detection_id,
+                            status='recorded' if note else 'pending',
+                        )
+                        .returning(model.ReviewSuggestion.id),
                     ).fetchone()[0]
                     if note:
                         recorded += 1
                     else:
                         added += 1
-                db.execute('INSERT INTO review_result_keys VALUES(?,?,?,?)', (batch, op.id, content, identifier))
-            db.execute("UPDATE review_imports SET status='done',added=?,recorded=?,duplicates=?,upload=NULL WHERE id=?",
-                       (added, recorded, len(result.suggestions) - added - recorded, job_id))
+                db.execute(sa.insert(model.ReviewResultKey).values(batch=batch, key=op.id, content=content, suggestion=identifier))
+            db.execute(
+                sa.update(model.ReviewImport)
+                .values(
+                    status='done',
+                    added=added,
+                    recorded=recorded,
+                    duplicates=len(result.suggestions) - added - recorded,
+                    upload=None,
+                )
+                .where(model.ReviewImport.id == job_id)
+            )
 
 
 def temporary_person(db, batch, key):
     return db.execute(
-        "SELECT created_person,status,payload->>'name' name FROM review_suggestions WHERE batch=? AND payload->>'kind'='create_person' AND payload->>'person_id'=?",
-        (batch, key),
+        sa.select(
+            model.ReviewSuggestion.created_person,
+            model.ReviewSuggestion.status,
+            model.ReviewSuggestion.payload['name'].as_string().label('name'),
+        ).where(
+            model.ReviewSuggestion.batch == batch,
+            model.ReviewSuggestion.payload['kind'].as_string() == 'create_person',
+            model.ReviewSuggestion.payload['person_id'].as_string() == key,
+        ),
     ).fetchone()
 
 
 def roster_person(db, batch, key):
-    row = db.execute('SELECT person_id FROM review_roster WHERE batch=? AND exported_id=?', (batch, key)).fetchone()
+    row = db.execute(sa.select(model.ReviewRoster.person_id).where(model.ReviewRoster.batch == batch, model.ReviewRoster.exported_id == key)).fetchone()
     return row[0] if row else None
 
 
@@ -408,7 +474,7 @@ class QueuePage(BaseModel):
 def name(db, key):
     if key is None:
         return '未知人物'
-    row = db.execute('SELECT name FROM people WHERE id=?', (key,)).fetchone()
+    row = db.execute(sa.select(model.Person.name).where(model.Person.id == key)).fetchone()
     return f'{row[0]} (#{key})' if row else f'已删除人物 #{key}'
 
 
@@ -416,8 +482,12 @@ def snapshot_face(db, image, face_id):
     old = next((item for item in image['faces'] if item['id'] == face_id), None)
     if not old:
         return None, None
-    face = db.execute('''SELECT f.* FROM faces f JOIN review_face_identity ON face_id=f.id
-        WHERE f.id=? AND image_id=? AND token=?''', (face_id, image['id'], old['token'])).fetchone()
+    face = db.execute(
+        sa.select(model.Face)
+        .select_from(model.Face)
+        .join(model.ReviewFaceIdentity, model.ReviewFaceIdentity.face_id == model.Face.id)
+        .where(model.Face.id == face_id, model.Face.image_id == image['id'], model.ReviewFaceIdentity.token == old['token'])
+    ).fetchone()
     return old, face
 
 
@@ -430,10 +500,22 @@ def source_target(db, image, post_id):
     if not sources:
         return None, None
     old = sources[0]
-    current = db.execute('''SELECT p.* FROM posts p WHERE p.id=? AND p.platform=? AND p.post_key=? AND EXISTS(
-        SELECT 1 FROM sources s JOIN images i ON i.id=s.image_id WHERE s.post_id=p.id AND i.hidden=false AND i.group_id=?
-        AND i.id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb)))''', (post_id, old['platform'], old['post_key'], image['group_id'],
-                                                          encode([source['image_id'] for source in sources]))).fetchone()
+    current = db.execute(
+        sa.select(model.Post).where(
+            model.Post.id == post_id,
+            model.Post.platform == old['platform'],
+            model.Post.post_key == old['post_key'],
+            sa.select(model.Source.id)
+            .join(model.Image, model.Image.id == model.Source.image_id)
+            .where(
+                model.Source.post_id == model.Post.id,
+                ~model.Image.hidden,
+                model.Image.group_id == image['group_id'],
+                model.Image.id.in_([source['image_id'] for source in sources]),
+            )
+            .exists(),
+        )
+    ).fetchone()
     return old, current
 
 
@@ -459,8 +541,7 @@ def queue_item(db, row):
     refs = [
         ref[0]
         for ref in db.execute(
-            f'SELECT id FROM reference_images WHERE person_id=? AND {storage.ACTIVE_REFERENCE} ORDER BY id LIMIT 3',
-            (person,),
+            sa.select(model.ReferenceImage.id).where(model.ReferenceImage.person_id == person, storage.active_reference).order_by(model.ReferenceImage.id).limit(3),
         )
     ]
     source = payload.get('source', {})
@@ -470,7 +551,10 @@ def queue_item(db, row):
     attachment = None
     if row['attachment']:
         data = db.execute(
-            'SELECT width,height,detections FROM review_detections JOIN review_attachments ON digest=attachment WHERE id=?', (row['detection_id'],)
+            sa.select(model.ReviewAttachment.width, model.ReviewAttachment.height, model.ReviewDetection.detections)
+            .select_from(model.ReviewDetection)
+            .join(model.ReviewAttachment, model.ReviewAttachment.digest == model.ReviewDetection.attachment)
+            .where(model.ReviewDetection.id == row['detection_id'])
         ).fetchone()
         detections = data['detections']
         index = row['chosen_face'] if row['chosen_face'] is not None else suggested_index(detections, source.get('box'))
@@ -496,7 +580,7 @@ def queue_item(db, row):
         proposed = target + ' · 已确认' if kind == 'match' else '移除误检'
     elif kind == 'add_reference':
         count = db.execute(
-            f'SELECT count(*) FROM reference_images WHERE person_id=? AND {storage.ACTIVE_REFERENCE}', (person,)
+            sa.select(sa.func.count()).where(model.ReferenceImage.person_id == person, storage.active_reference)
         ).fetchone()[0]
         current, proposed = f'{target} · {count} 张参考图', f'添加至 {target} 的参考图'
         if face_id and not face:
@@ -526,17 +610,28 @@ def queue_item(db, row):
             current = f"{label} · {group['name_ja'] or '未填写日语名'}" if group['group_id'] else f'{label} · 已删除'
             proposed = f"{label} · 日语名：{payload['name_ja']}"
         else:
-            member = db.execute('SELECT 1 FROM person_groups WHERE person_id=? AND group_id=?', (person, group['group_id'])).fetchone()
+            member = db.execute(
+                sa.select(sa.literal(1))
+                .select_from(model.PersonGroup)
+                .where(model.PersonGroup.person_id == person, model.PersonGroup.group_id == group['group_id'])
+            ).fetchone()
             current = f"{target} · {'已加入' if member else '未加入'}{label}" if group['group_id'] else f'{label} · 已删除'
             proposed = f'{target} · 加入分组：{label}'
     elif kind == 'set_person_name_ja':
-        entry = db.execute('SELECT name_ja FROM people WHERE id=?', (person,)).fetchone()
+        entry = db.execute(sa.select(model.Person.name_ja).where(model.Person.id == person)).fetchone()
         current = f"{target} · {entry[0] or '未填写日语名'}" if entry else target
         proposed = f"{target} · 日语名：{payload['name_ja']}"
     elif kind == 'add_person_account':
         account = payload['account']
-        exists = db.execute('SELECT 1 FROM accounts WHERE person_id=? AND platform=? AND username=?',
-                            (person, account['platform'], account['username'])).fetchone()
+        exists = db.execute(
+            sa.select(sa.literal(1))
+            .select_from(model.Account)
+            .where(
+                model.Account.person_id == person,
+                model.Account.platform == account['platform'],
+                model.Account.username == account['username'],
+            )
+        ).fetchone()
         current = f"{target} · {'已关联' if exists else '未关联'} {account_label(account)}"
         proposed = f'{target} · 关联账号：{account_label(account)}'
     elif kind == 'correct_source':
@@ -619,7 +714,7 @@ def apply(db, row, choice, created_files):
             fail('指定分组已不存在，请重新导出', 409)
         person = write_person(db, PersonInput(name=payload['name'], name_ja=payload.get('name_ja'), accounts=payload.get('accounts', []),
                                              group_ids=[groups[identifier]['group_id'] for identifier in ids], new_groups=payload.get('new_groups', [])))
-        db.execute('UPDATE review_suggestions SET created_person=? WHERE id=?', (person, choice.id))
+        db.execute(sa.update(model.ReviewSuggestion).values(created_person=person).where(model.ReviewSuggestion.id == choice.id))
         return
     person = resolve_person(db, batch, payload.get('person_id'))
     if kind in ('set_group_name_ja', 'add_person_group'):
@@ -627,24 +722,34 @@ def apply(db, row, choice, created_files):
         if group['group_id'] is None:
             fail('指定分组已不存在，请重新导出', 409)
         if kind == 'add_person_group':
-            db.execute('INSERT INTO person_groups(person_id,group_id) VALUES(?,?) ON CONFLICT DO NOTHING', (person, group['group_id']))
-        elif not db.execute('UPDATE groups SET name_ja=? WHERE id=? AND (name_ja IS NULL OR name_ja=?)',
-                            (payload['name_ja'], group['group_id'], payload['name_ja'])).rowcount:
+            db.execute(pg_insert(model.PersonGroup).values(person_id=person, group_id=group['group_id']).on_conflict_do_nothing())
+        elif not db.execute(
+            sa.update(model.Group)
+            .values(name_ja=payload['name_ja'])
+            .where(
+                model.Group.id == group['group_id'],
+                sa.or_(model.Group.name_ja.is_(None), model.Group.name_ja == payload['name_ja']),
+            )
+        ).rowcount:
             fail('分组已有其他日语名，不会覆盖', 409)
     elif kind == 'set_person_name_ja':
-        if not db.execute('UPDATE people SET name_ja=? WHERE id=? AND (name_ja IS NULL OR name_ja=?)',
-                          (payload['name_ja'], person, payload['name_ja'])).rowcount:
+        if not db.execute(
+            sa.update(model.Person)
+            .values(name_ja=payload['name_ja'])
+            .where(
+                model.Person.id == person, sa.or_(model.Person.name_ja.is_(None), model.Person.name_ja == payload['name_ja'])
+            )
+        ).rowcount:
             fail('人物已有其他日语名，不会覆盖', 409)
     elif kind == 'add_person_account':
         account = payload['account']
-        db.execute('INSERT INTO accounts(person_id,platform,username) VALUES(?,?,?) ON CONFLICT DO NOTHING',
-                   (person, account['platform'], account['username']))
+        db.execute(pg_insert(model.Account).values(person_id=person, platform=account['platform'], username=account['username']).on_conflict_do_nothing())
     elif kind == 'correct_source':
         old, post = source_target(db, snap, payload['post_id'])
         field = payload['field']
         if not post or field not in SOURCE_FIELDS or post[field] not in (old[field], payload['value']):
             fail('来源已移除或字段已更改，请重新导出', 409)
-        db.execute(f'UPDATE posts SET {field}=? WHERE id=?', (payload['value'], post['id']))
+        db.execute(sa.update(model.Post).where(model.Post.id == post['id']).values({field: payload['value']}))
     elif kind in ('match', 'remove_face'):
         ignored = kind == 'remove_face'
         if face['locked'] and face['ignored'] == ignored and face['person_id'] == person:
@@ -659,15 +764,14 @@ def apply(db, row, choice, created_files):
             fail('人脸框超出当前图片范围', 409)
         existing = [
             dict(box=item[0])
-            for item in db.execute('SELECT box FROM faces WHERE image_id=? AND ignored=false', (image_id,))
+            for item in db.execute(sa.select(model.Face.box).where(model.Face.image_id == image_id, model.Face.ignored.is_(False)))
         ]
         if any(suggested_index([item], box) == 0 for item in existing):
             fail('相同位置已有人脸框', 409)
         db.execute(
-            'INSERT INTO faces(image_id,box,person_id,locked) VALUES(?,?,?,?)',
-            (image_id, box, person, person is not None),
+            sa.insert(model.Face).values(image_id=image_id, box=box, person_id=person, locked=person is not None),
         )
-        db.execute("UPDATE images SET detection='done',error=NULL WHERE id=?", (image_id,))
+        db.execute(sa.update(model.Image).values(detection='done', error=None).where(model.Image.id == image_id))
     elif kind == 'recycle':
         rows, actual = trash.scope(db, [image_id])
         if choice.scope_token != actual or actual != snap['scope_token']:
@@ -678,15 +782,19 @@ def apply(db, row, choice, created_files):
             fail('库内参考须为该人物已确认且有有效特征的人脸', 409)
         validate_embedding(face['embedding'], face['model_version'])
         if not db.execute(
-            'SELECT 1 FROM reference_images WHERE face_id=? AND person_id=?', (face_id, person)
+            sa.select(sa.literal(1)).select_from(model.ReferenceImage).where(model.ReferenceImage.face_id == face_id, model.ReferenceImage.person_id == person)
         ).fetchone():
             db.execute(
-                'INSERT INTO reference_images(person_id,image_id,face_id,embedding,model_version) VALUES(?,?,?,?,?)',
-                (person, image_id, face_id, face['embedding'], face['model_version']),
+                sa.insert(model.ReferenceImage).values(person_id=person, image_id=image_id, face_id=face_id, embedding=face['embedding'], model_version=face['model_version']),
             )
             storage.schedule_rematch(db)
     else:
-        data = db.execute('SELECT jpeg,detections,model FROM review_detections JOIN review_attachments ON digest=attachment WHERE id=?', (row['detection_id'],)).fetchone()
+        data = db.execute(
+            sa.select(model.ReviewAttachment.jpeg, model.ReviewDetection.detections, model.ReviewDetection.model)
+            .select_from(model.ReviewDetection)
+            .join(model.ReviewAttachment, model.ReviewAttachment.digest == model.ReviewDetection.attachment)
+            .where(model.ReviewDetection.id == row['detection_id'])
+        ).fetchone()
         faces = data['detections']
         index = choice.face_index if choice.face_index is not None else suggested_index(faces, source.get('box'))
         if index is None or index >= len(faces):
@@ -700,16 +808,14 @@ def apply(db, row, choice, created_files):
                 temp.write_bytes(data['jpeg'])
             created_files.append(path)
         db.execute(
-            'INSERT INTO reference_images(person_id,filename,box,embedding,model_version) VALUES(?,?,?,?,?)',
-            (person, filename, faces[index]['box'], embedding, data['model']),
+            sa.insert(model.ReferenceImage).values(person_id=person, filename=filename, box=faces[index]['box'], embedding=embedding, model_version=data['model']),
         )
-        db.execute('UPDATE review_suggestions SET chosen_face=? WHERE id=?', (index, choice.id))
+        db.execute(sa.update(model.ReviewSuggestion).values(chosen_face=index).where(model.ReviewSuggestion.id == choice.id))
         storage.schedule_rematch(db)
 
 
-JOIN_SNAPSHOT = (
-    '''FROM review_suggestions s JOIN review_snapshots snap ON snap.batch=s.batch AND snap.image_id=s.image_id'''
-)
+suggestions = (sa.select(model.ReviewSuggestion, model.ReviewSnapshot.snapshot).join(model.ReviewSnapshot, sa.and_(
+    model.ReviewSnapshot.batch == model.ReviewSuggestion.batch, model.ReviewSnapshot.image_id == model.ReviewSuggestion.image_id)))
 
 
 def queue_pages(image_counts, page_size):
@@ -740,15 +846,23 @@ def install(app, admin):
             fail('结果 JSON 过大' if extension == '.json' else '结果文件超过 20 MiB', 413)
         job = ImportJob(id=secrets.token_hex(16), status='queued')
         with storage.connect(True) as db:
-            db.execute('INSERT INTO review_imports(id,status,extension,upload) VALUES(?,?,?,?)',
-                       (job.id, job.status, extension, raw))
+            db.execute(sa.insert(model.ReviewImport).values(id=job.id, status=job.status, extension=extension, upload=raw))
         review_packages.executor.submit(run_import, job.id)
         return job
 
     @router.get('/imports/{identifier}', response_model=ImportJob)
     def import_status(identifier: str):
         with storage.connect() as db:
-            row = db.execute('SELECT id,status,added,recorded,duplicates,error FROM review_imports WHERE id=?', (identifier,)).fetchone()
+            row = db.execute(
+                sa.select(
+                    model.ReviewImport.id,
+                    model.ReviewImport.status,
+                    model.ReviewImport.added,
+                    model.ReviewImport.recorded,
+                    model.ReviewImport.duplicates,
+                    model.ReviewImport.error,
+                ).where(model.ReviewImport.id == identifier)
+            ).fetchone()
             if not row:
                 fail('导入任务不存在', 404)
             return dict(row)
@@ -759,13 +873,11 @@ def install(app, admin):
         page: int = Query(1, ge=1),
         page_size: int = Query(20, ge=1, le=100, description='每页目标记录数；单张图片的记录不拆分'),
     ):
-        with storage.connect() as db:
-            db.execute('BEGIN')
-            condition, params = ("status IN ('pending','recorded')", ()) if status == 'review' else ('status=?', (status,))
-            image_counts = db.execute(
-                f'SELECT image_id,count(*) FROM review_suggestions WHERE {condition} GROUP BY image_id ORDER BY image_id',
-                params,
-            )
+        with storage.connect(snapshot=True) as db:
+            suggestion = model.ReviewSuggestion
+            condition = suggestion.status.in_(['pending', 'recorded']) if status == 'review' else suggestion.status == status
+            image_counts = db.execute(sa.select(suggestion.image_id, sa.func.count()).where(condition)
+                                      .group_by(suggestion.image_id).order_by(suggestion.image_id))
             total = total_images = 0
             page_count = 1
             selected_images = []
@@ -775,10 +887,7 @@ def install(app, admin):
                 if page_count <= page:
                     selected_images = images
             rows = db.execute(
-                'SELECT s.*,snap.snapshot '
-                + JOIN_SNAPSHOT
-                + f' WHERE {condition} AND s.image_id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb)) ORDER BY s.image_id,s.id',
-                (*params, encode(selected_images)),
+                suggestions.where(condition, suggestion.image_id.in_(selected_images)).order_by(suggestion.image_id, suggestion.id),
             )
             return QueuePage(items=[queue_item(db, row) for row in rows], total=total, total_images=total_images,
                              page=min(page, page_count), page_count=page_count, page_size=page_size)
@@ -791,8 +900,10 @@ def install(app, admin):
     def review_attachment(identifier: Identifier):
         with storage.connect() as db:
             row = db.execute(
-                'SELECT jpeg FROM review_attachments a JOIN review_suggestions s ON s.attachment=a.digest WHERE s.id=?',
-                (identifier,),
+                sa.select(model.ReviewAttachment.jpeg)
+                .select_from(model.ReviewAttachment)
+                .join(model.ReviewSuggestion, model.ReviewSuggestion.attachment == model.ReviewAttachment.digest)
+                .where(model.ReviewSuggestion.id == identifier),
             ).fetchone()
             if not row:
                 fail('附件不存在', 404)
@@ -809,8 +920,9 @@ def install(app, admin):
             with storage.connect() as db:
                 kinds = dict(
                     db.execute(
-                        "SELECT id,payload->>'kind' FROM review_suggestions WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb))",
-                        (encode([item.id for item in choices]),),
+                        sa.select(model.ReviewSuggestion.id, model.ReviewSuggestion.payload['kind'].as_string()).where(
+                            model.ReviewSuggestion.id.in_([item.id for item in choices])
+                        ),
                     )
                 )
             order = {'create_person': 0, 'match': 1, 'add_reference': 2, 'recycle': 3}
@@ -820,7 +932,7 @@ def install(app, admin):
             try:
                 with storage.connect(True) as db:
                     row = db.execute(
-                        'SELECT s.*,snap.snapshot ' + JOIN_SNAPSHOT + ' WHERE s.id=?', (choice.id,)
+                        suggestions.where(model.ReviewSuggestion.id == choice.id)
                     ).fetchone()
                     if body.decision == 'acknowledge':
                         if not row or row['status'] != 'recorded' or row['payload']['kind'] != 'review_outcome':
@@ -833,7 +945,7 @@ def install(app, admin):
                         status = 'accepted'
                     else:
                         status = 'rejected'
-                    db.execute('UPDATE review_suggestions SET status=? WHERE id=?', (status, choice.id))
+                    db.execute(sa.update(model.ReviewSuggestion).values(status=status).where(model.ReviewSuggestion.id == choice.id))
                 applied.append(choice.id)
                 recycle |= status == 'accepted' and row['payload']['kind'] == 'recycle'
             except (HTTPException, ValueError) as error:
@@ -845,7 +957,7 @@ def install(app, admin):
                     with storage.connect(True) as db:
                         for path in created_files:
                             if not db.execute(
-                                'SELECT 1 FROM reference_images WHERE filename=?', (path.name,)
+                                sa.select(sa.literal(1)).select_from(model.ReferenceImage).where(model.ReferenceImage.filename == path.name)
                             ).fetchone():
                                 path.unlink(missing_ok=True)
         if recycle:

@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import hashlib
 from io import BytesIO
 import threading
@@ -14,7 +15,7 @@ from test_workflows import client, image
 
 def get_row(identifier):
     with db.connect() as conn:
-        return conn.execute('SELECT * FROM images WHERE id=?', (identifier,)).fetchone()
+        return fixture_sql(conn, 'SELECT * FROM images WHERE id=%s', (identifier,)).fetchone()
 
 
 def legacy(hidden=False):
@@ -23,7 +24,7 @@ def legacy(hidden=False):
         name = f'legacy-{identifier}.jpg'
         path = db.DATA / 'thumbs' / name
         Image.new('RGB', (40, 30), 'red').save(path)
-        conn.execute('UPDATE images SET filename=?,thumbnail_sha256=?,hidden=? WHERE id=?',
+        fixture_sql(conn, 'UPDATE images SET filename=%s,thumbnail_sha256=%s,hidden=%s WHERE id=%s',
                      (name, db.file_hash(path), hidden, identifier))
     return get_row(identifier), path
 
@@ -37,8 +38,10 @@ def test_crash_migration_and_pinned_reads(client, tmp_path, phase):
 import os
 from pathlib import Path
 from app import db, thumbnails
+from app.schema import Image
+from sqlalchemy import select
 with db.connect() as conn:
-    row = conn.execute('SELECT * FROM images').fetchone()
+    row = conn.execute(select(Image)).fetchone()
 if {phase!r} == 'temporary':
     Path.replace = lambda *_: os._exit(73)
 elif {phase!r} == 'published':
@@ -74,7 +77,7 @@ os._exit(73)
     thumbnails.migrate(threading.Event())
     assert path.stat().st_ino == before.st_ino
     with db.connect() as conn:
-        assert not conn.execute('SELECT 1 FROM tasks').fetchone()
+        assert not fixture_sql(conn, 'SELECT 1 FROM tasks').fetchone()
 
 
 @pytest.mark.parametrize('source', ['original', 'mounted', 'display', 'thumbnail'])
@@ -95,11 +98,11 @@ def test_source_priority_and_hidden_previews(client, tmp_path, monkeypatch, sour
         Image.new('RGB', geometry['display']).save(display)
     monkeypatch.setattr(importer, 'IMPORT', tmp_path)
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET original_filename=?,sha256=? WHERE id=?',
+        fixture_sql(conn, 'UPDATE images SET original_filename=%s,sha256=%s WHERE id=%s',
                      (original.name, db.file_hash(mounted) if source == 'mounted' else 'other', row['id']))
-        conn.execute('INSERT INTO import_locations VALUES(?,?)', (row['id'], mounted.name))
+        fixture_sql(conn, 'INSERT INTO import_locations VALUES(%s,%s)', (row['id'], mounted.name))
         public = image(conn, faces=False)
-        conn.execute('INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,?)', (row['id'], public, 'hidden'))
+        fixture_sql(conn, 'INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,%s,%s)', (row['id'], public, 'hidden'))
     thumbnails.migrate(threading.Event())
     db.cleanup_deleted_files()
     post_url = f'/api/v1/posts/x:{public}/thumbnails/{row["group_id"]}'
@@ -145,7 +148,7 @@ def test_concurrent_change_wins_over_migration(client, tmp_path, monkeypatch, ac
     source = tmp_path / 'source.png'
     Image.new('RGB', (12, 22)).save(source)
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET sha256=? WHERE id=?', (db.file_hash(source), row['id']))
+        fixture_sql(conn, 'UPDATE images SET sha256=%s WHERE id=%s', (db.file_hash(source), row['id']))
     monkeypatch.setattr(importer, 'IMPORT', tmp_path)
     encoded, resume = threading.Event(), threading.Event()
     encode = thumbnails.encode

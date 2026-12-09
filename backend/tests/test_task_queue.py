@@ -1,8 +1,9 @@
+from postgres_fixture import fixture_sql
 import json
 from types import SimpleNamespace
 
 from app import db, importer, monitors, worker
-from app.database import jsonb
+from psycopg.types.json import Jsonb as jsonb
 from app.download_round import DownloadRound
 from app.metadata import metadata
 from test_monitors import create, get_task
@@ -36,7 +37,7 @@ def test_io_origin_rotation_and_derived_work(client, ready_accounts, tmp_path, m
     monitors.schedule_due()
     assert get_task(initial['id']) == initial
     with db.connect(True) as conn:
-        conn.execute("UPDATE tasks SET status='done' WHERE id=?", (initial['id'],))
+        fixture_sql(conn, "UPDATE tasks SET status='done' WHERE id=%s", (initial['id'],))
     monitors.schedule_due()
     scheduled = get_task(monitors.listing()[0]['active_task_id'])
     assert monitors.batch(monitors.Batch(action='update', ids=[monitor['id']]))[0]['task_id'] == scheduled['id']
@@ -59,7 +60,7 @@ def test_io_origin_rotation_and_derived_work(client, ready_accounts, tmp_path, m
     with db.connect(True) as conn:
         bulk = db.schedule_detection(conn, image(conn))
         highres = db.schedule_detection(conn, image(conn), 'highres')
-        conn.execute("UPDATE tasks SET status='failed' WHERE id=?", (task['id'],))
+        fixture_sql(conn, "UPDATE tasks SET status='failed' WHERE id=%s", (task['id'],))
     retry = client.post(f"{api}/tasks/{task['id']}/retry").json()['task_id']
     assert (get_task(retry)['tier'], get_task(retry)['payload']) == ('scheduled', task['payload'])
     assert worker.claim(('detect', 'rematch'))['id'] == highres
@@ -83,7 +84,7 @@ def test_only_blocking_library_match_is_expedited(client):
     assert (prerequisite['image_id'], prerequisite['kind'], prerequisite['tier']) == (target, 'rematch', 'maintenance')
     assert worker.claim(kinds)['id'] == scheduled
     with db.connect(True) as conn:
-        conn.execute("UPDATE tasks SET status='done' WHERE id=?", (prerequisite['id'],))
+        fixture_sql(conn, "UPDATE tasks SET status='done' WHERE id=%s", (prerequisite['id'],))
     assert worker.claim(kinds)['id'] == manual
     assert worker.claim(kinds)['image_id'] == other
 
@@ -127,7 +128,7 @@ def test_filter_unions_intersections_count_and_page(client):
             ('monitor', {}, 'failed', 'bulk', 2), ('download', {'url': 'https://x.com/a/status/2'}, 'failed', 'bulk', 1),
             ('download', {'url': 'https://x.com/a'}, 'failed', 'bulk', 3), ('import', {}, 'done', 'bulk', 1),
             ('download', {'url': 'https://x.com/a/status/3'}, 'failed', 'single', 1), ('monitor', {}, 'failed', 'bulk', 0)]:
-            conn.execute('INSERT INTO tasks(kind,payload,status,tier,result) VALUES(?,?,?,?,?)',
+            fixture_sql(conn, 'INSERT INTO tasks(kind,payload,status,tier,result) VALUES(%s,%s,%s,%s,%s)',
                          (kind, jsonb(payload), status, tier, jsonb({'imported': count, 'skipped_trashed': 1})))
     query = '/api/v1/admin/tasks?kind=monitor&subtype=post&tier=bulk&status=failed&has_imported=true&page_size=1'
     for page, kind in [(1, 'download'), (2, 'monitor'), (3, 'monitor')]:

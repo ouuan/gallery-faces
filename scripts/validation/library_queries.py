@@ -12,28 +12,28 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app import db, main
-from postgres_fixture import postgres_schema
+from postgres_fixture import fixture_sql, postgres_schema, trace
 
 
 def seed(size):
     with db.connect(True) as conn:
-        conn.execute('CREATE TEMP TABLE samples(id BIGINT PRIMARY KEY) ON COMMIT DROP')
-        conn.executemany('INSERT INTO samples VALUES(?)', ((number,) for number in range(1, size + 1)))
-        conn.execute('INSERT INTO duplicate_groups SELECT id FROM samples WHERE id%5<>0')
-        conn.execute("""INSERT INTO images(id,sha256,filename,width,height,group_id,detection,hidden,file_size)
-            SELECT id,lpad(to_hex(id),64,'0'),'sample.jpg',1200,800,id-(id%5=0)::int,'done',(id%20=1)::int,id FROM samples""")
-        conn.execute("""INSERT INTO posts(id,platform,post_key,author,url,published_at)
-            SELECT id,'x',id::text,'u'||(id%400),'https://x.com/u/status/'||id,
-            to_char(timestamp '2024-01-01' + (id%800)*interval '1 day','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') FROM samples""")
-        conn.execute("INSERT INTO sources(image_id,post_id,media_key) SELECT id,id,'1' FROM samples")
+        fixture_sql(conn, 'CREATE TEMP TABLE samples(id BIGINT PRIMARY KEY) ON COMMIT DROP')
+        fixture_sql(conn, 'INSERT INTO samples SELECT generate_series(1,%s)', (size,))
+        fixture_sql(conn, 'INSERT INTO duplicate_groups SELECT id FROM samples WHERE id%%5<>0')
+        fixture_sql(conn, """INSERT INTO images(id,sha256,filename,width,height,group_id,detection,hidden,file_size)
+            SELECT id,lpad(to_hex(id),64,'0'),'sample.jpg',1200,800,id-(id%%5=0)::int,'done',(id%%20=1),id FROM samples""")
+        fixture_sql(conn, """INSERT INTO posts(id,platform,post_key,author,url,published_at)
+            SELECT id,'x',id::text,'u'||(id%%400),'https://x.com/u/status/'||id,
+            timestamptz '2024-01-01 00:00+00' + (id%%800)*interval '1 day' FROM samples""")
+        fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) SELECT id,id,'1' FROM samples")
         people = max(1, size // 100)
-        conn.execute("INSERT INTO people(id,name) SELECT id,'person'||id FROM samples WHERE id<=?", (people,))
-        conn.execute("INSERT INTO faces(image_id,person_id,box) SELECT id,1+id%?,'[1,2,3,4]' FROM samples", (people,))
+        fixture_sql(conn, "INSERT INTO people(id,name) SELECT id,'person'||id FROM samples WHERE id<=%s", (people,))
+        fixture_sql(conn, "INSERT INTO faces(image_id,person_id,box) SELECT id,1+id%%%s,ARRAY[1,2,3,4] FROM samples", (people,))
         if people >= 2:
-            conn.execute("INSERT INTO faces(image_id,person_id,box) SELECT id,1+id%2,'[4,3,2,1]' FROM samples")
-            conn.execute("INSERT INTO faces(image_id,person_id,box) SELECT id,2-id%2,'[4,3,2,1]' FROM samples WHERE id%997=0")
-        conn.execute("INSERT INTO reference_images(person_id,image_id,embedding,model_version) SELECT 1+id%?,id,decode('01','hex'),'v' FROM samples WHERE id<=?", (people, 2 * people))
-        conn.execute("INSERT INTO duplicate_decisions(a,b,decision,score) SELECT id-1,id,'auto',.99 FROM samples WHERE id%5=0")
+            fixture_sql(conn, "INSERT INTO faces(image_id,person_id,box) SELECT id,1+id%%2,ARRAY[4,3,2,1] FROM samples")
+            fixture_sql(conn, "INSERT INTO faces(image_id,person_id,box) SELECT id,2-id%%2,ARRAY[4,3,2,1] FROM samples WHERE id%%997=0")
+        fixture_sql(conn, "INSERT INTO reference_images(person_id,image_id,embedding,model_version) SELECT 1+id%%%s,id,decode('01','hex'),'v' FROM samples WHERE id<=%s", (people, 2 * people))
+        fixture_sql(conn, "INSERT INTO duplicate_decisions(a,b,decision,score) SELECT id-1,id,'auto',.99 FROM samples WHERE id%%5=0")
 
 
 def measure(client, name, endpoint, repeats, **params):
@@ -46,9 +46,9 @@ def measure(client, name, endpoint, repeats, **params):
     statements = []
 
     @contextmanager
-    def traced():
-        with db.connect() as conn:
-            conn.trace = statements.append
+    def traced(**options):
+        with db.connect(**options) as conn:
+            trace(conn, statements)
             yield conn
 
     with patch.object(main, 'connect', traced):
@@ -82,7 +82,7 @@ def benchmark(size, repeats):
             measure(client, endpoint, endpoint, repeats, page=1)
         measure(client, 'people', 'people', repeats)
         with db.connect(True) as conn:
-            conn.execute("UPDATE posts SET published_at='2025-01-01T00:00:00Z'")
+            fixture_sql(conn, "UPDATE posts SET published_at='2025-01-01T00:00:00Z'")
         tied = measure(client, 'gallery tied dates', 'gallery', repeats)
         measure(client, 'gallery tied cursor', 'gallery', repeats, cursor=tied['next_cursor'], include_total=False)
 

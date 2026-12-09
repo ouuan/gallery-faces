@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import json
 from datetime import timedelta
 
@@ -16,10 +17,10 @@ def test_import_task_ranges(client):
     second = client.post('/api/v1/admin/import', json={**body, 'start': ''}).json()[0]
     assert second['status'] == 'queued' and second['task_id'] != first['task_id']
     with db.connect(True) as conn:
-        payload = conn.execute('SELECT payload FROM tasks WHERE id=?', (first['task_id'],)).fetchone()[0]
+        payload = fixture_sql(conn, 'SELECT payload FROM tasks WHERE id=%s', (first['task_id'],)).fetchone()[0]
         assert payload['start'] == '2026-11-17T16:00:00Z'
         assert payload['end'] == '2026-11-18T16:00:00Z'
-        conn.execute("UPDATE tasks SET status='done' WHERE id=?", (first['task_id'],))
+        fixture_sql(conn, "UPDATE tasks SET status='done' WHERE id=%s", (first['task_id'],))
     assert client.post('/api/v1/admin/import', json=body).json()[0]['status'] == 'queued'
     assert client.post('/api/v1/admin/import', json={**body, 'end': '2026-11-17'}).status_code == 400
     for dates in ({}, {'start': '2026-11-18T00:00:00+08:00'}, {'end': '2026-11-19T00:00:00+08:00'}):
@@ -117,7 +118,7 @@ def test_download_dispatch_skips_outside_media():
 def test_explicit_offsets(client, start, end, expected):
     task = client.post('/api/v1/admin/import', json={'urls': ['https://x.com/alice'], 'start': start, 'end': end}).json()[0]
     with db.connect() as conn:
-        payload = conn.execute('SELECT payload FROM tasks WHERE id=?', (task['task_id'],)).fetchone()[0]
+        payload = fixture_sql(conn, 'SELECT payload FROM tasks WHERE id=%s', (task['task_id'],)).fetchone()[0]
     assert (payload['start'], payload['end']) == expected
     assert 'timezone' not in client.get('/api/v1/site').json()
 

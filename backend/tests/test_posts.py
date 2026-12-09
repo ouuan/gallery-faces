@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 from test_workflows import client, image
 from app import db
 
@@ -19,10 +20,10 @@ def test_names(client):
 def test_posts_dedup_and_pagination(client):
     with db.connect(True) as conn:
         a, b = image(conn), image(conn)
-        conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,1,'second')", (b,))
-        conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,2,'shared')", (a,))
+        fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,1,'second')", (b,))
+        fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,2,'shared')", (a,))
         image(conn)
-        conn.execute("UPDATE posts SET url='https://twitter.com/alias/status/1/photo/1' WHERE id=3")
+        fixture_sql(conn, "UPDATE posts SET url='https://twitter.com/alias/status/1/photo/1' WHERE id=3")
     result = client.get('/api/v1/posts?limit=1').json()
     item = result['items'][0]
     assert item['key'] == 'x:2'
@@ -37,12 +38,12 @@ def test_posts_dedup_and_pagination(client):
 def test_same_photo_matching_and_visibility(client):
     with db.connect(True) as conn:
         a, b = image(conn), image(conn)
-        conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,1,'second')", (b,))
-        conn.execute("INSERT INTO people(id,name) VALUES(1,'A'),(2,'B')")
-        conn.execute('UPDATE faces SET person_id=1 WHERE image_id=?', (a,))
-        conn.execute('UPDATE faces SET person_id=2 WHERE image_id=?', (b,))
+        fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,1,'second')", (b,))
+        fixture_sql(conn, "INSERT INTO people(id,name) VALUES(1,'A'),(2,'B')")
+        fixture_sql(conn, 'UPDATE faces SET person_id=1 WHERE image_id=%s', (a,))
+        fixture_sql(conn, 'UPDATE faces SET person_id=2 WHERE image_id=%s', (b,))
     assert client.get('/api/v1/posts?people=1,2&match=all').json()['items'] == []
     assert len(client.get('/api/v1/posts?people=1').json()['items']) == 1
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true')
+        fixture_sql(conn, 'UPDATE images SET hidden=true')
     assert client.get('/api/v1/posts').json()['items'] == []

@@ -1,6 +1,10 @@
+from postgres_fixture import fixture_sql
 from math import comb
 
 import pytest
+
+import sqlalchemy as sa
+from app import schema as model
 
 from app import db
 from test_workflows import client, image
@@ -8,14 +12,14 @@ from test_workflows import client, image
 
 def test_relationships_and_gallery_intersections(client):
     with db.connect(True) as conn:
-        conn.executemany('INSERT INTO people(id,name) VALUES(?,?)', [(idx, str(idx)) for idx in range(1, 11)])
+        conn.executemany(sa.insert(model.Person), [{'id': idx, 'name': str(idx)} for idx in range(1, 11)])
 
         def photo(members, *, post=None, group=None, author='alice'):
             item = image(conn, faces=False, group=group, author=author)
             if post is not None:
-                conn.execute('UPDATE sources SET post_id=?,media_key=? WHERE image_id=?', (post, str(item), item))
+                fixture_sql(conn, 'UPDATE sources SET post_id=%s,media_key=%s WHERE image_id=%s', (post, str(item), item))
             for member in members:
-                conn.execute('INSERT INTO faces(image_id,box,person_id) VALUES(?,?,?)', (item, [0, 0, 5, 5], member))
+                fixture_sql(conn, 'INSERT INTO faces(image_id,box,person_id) VALUES(%s,%s,%s)', (item, [0, 0, 5, 5], member))
             return item
 
         first = photo([1, 2, 2])

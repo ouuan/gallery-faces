@@ -1,9 +1,13 @@
+from postgres_fixture import fixture_sql
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
+import sqlalchemy as sa
+from app import schema as model
+
 from app import db, monitors, worker
 from test_workflows import client, image
 
@@ -14,7 +18,7 @@ def create(client, **kwargs):
 
 def get_task(tid):
     with db.connect() as conn:
-        return dict(conn.execute('SELECT * FROM tasks WHERE id=?', (tid,)).fetchone())
+        return dict(fixture_sql(conn, 'SELECT * FROM tasks WHERE id=%s', (tid,)).fetchone())
 
 def run(monkeypatch, failure=False):
     def download(task):
@@ -36,17 +40,16 @@ def test_create_deduplicate_and_concurrent_enqueue(client):
     db.init()
     assert len(monitors.listing()) == 1
     with db.connect() as conn:
-        assert conn.execute("SELECT 1 FROM settings WHERE key='timezone'").fetchone() is None
+        assert fixture_sql(conn, "SELECT 1 FROM settings WHERE key='timezone'").fetchone() is None
 
 def test_monitor_nicknames_by_platform(client):
     create(client)
     create(client, platform='instagram')
     create(client, username='unknown')
     with db.connect(True) as conn:
-        conn.execute("INSERT INTO people(id,name) VALUES (1,'已关联人物')")
-        conn.executemany("INSERT INTO accounts(person_id,platform,username) VALUES (1,?,'ALICE')", [('x',), ('instagram',)])
-        conn.executemany("INSERT INTO posts(platform,post_key,author,author_name) VALUES ('x',?,'Alice',?)",
-                         [('1', '旧昵称'), ('2', ' 新昵称 '), ('3', ' ')])
+        fixture_sql(conn, "INSERT INTO people(id,name) VALUES (1,'已关联人物')")
+        conn.executemany(sa.insert(model.Account).values(person_id=1, username='ALICE'), [dict(platform=platform) for platform, in [('x',), ('instagram',)]])
+        conn.executemany(sa.insert(model.Post).values(platform='x', author='Alice'), [dict(post_key=post_key, author_name=author_name) for post_key, author_name in [('1', '旧昵称'), ('2', ' 新昵称 '), ('3', ' ')]])
     rows = client.get('/api/v1/admin/monitors').json()
     assert {(row['platform'], row['username']): row['nickname'] for row in rows} == {
         ('x', 'alice'): '新昵称', ('instagram', 'alice'): '已关联人物', ('x', 'unknown'): None,
@@ -112,7 +115,7 @@ def test_pause_resume_cancel_race_and_delete(client, ready_accounts, monkeypatch
     monitors.batch(monitors.Batch(ids=[item['id']], action='delete'))
     assert not monitors.listing()
     with db.connect() as conn:
-        assert conn.execute('SELECT 1 FROM images WHERE id=?',(photo,)).fetchone()
+        assert fixture_sql(conn, 'SELECT 1 FROM images WHERE id=%s',(photo,)).fetchone()
     assert client.post(f"/api/v1/admin/tasks/{result['task_id']}/retry", json={}).status_code == 400
 
 def test_partial_batch_retry_and_recovery(client, ready_accounts, monkeypatch):
@@ -161,15 +164,15 @@ def test_validation_candidates_interval_and_source_roundtrip(client):
     assert monitors.listing()[0]['interval_minutes'] == 5
     with db.connect(True) as conn:
         photo = image(conn)
-        person = conn.execute("INSERT INTO people(name) VALUES('人物甲') RETURNING id").fetchone()[0]
-        conn.execute("INSERT INTO accounts(person_id,platform,username) VALUES(?,'x','ALICE')",(person,))
-        post = conn.execute('SELECT post_id FROM sources WHERE image_id=?',(photo,)).fetchone()[0]
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('人物甲') RETURNING id").fetchone()[0]
+        fixture_sql(conn, "INSERT INTO accounts(person_id,platform,username) VALUES(%s,'x','ALICE')",(person,))
+        post = fixture_sql(conn, 'SELECT post_id FROM sources WHERE image_id=%s',(photo,)).fetchone()[0]
     candidates = client.get('/api/v1/admin/publisher-candidates?q=alice').json()
     assert len(candidates) == 1 and candidates[0]['label'] == '人物甲'
     payload = {'author':'alice','published_at':'2026-01-01T12:34:56+05:45','url':'https://x.com/alice/status/1'}
     assert client.put(f'/api/v1/admin/posts/{post}',json=payload).status_code == 200
     with db.connect() as conn:
-        assert conn.execute('SELECT published_at FROM posts WHERE id=?',(post,)).fetchone()[0] == datetime(2026, 1, 1, 6, 49, 56, tzinfo=timezone.utc)
+        assert fixture_sql(conn, 'SELECT published_at FROM posts WHERE id=%s',(post,)).fetchone()[0] == datetime(2026, 1, 1, 6, 49, 56, tzinfo=timezone.utc)
     assert client.post('/api/v1/admin/monitors/batch',json={'ids':[item['id']],'action':'backfill','start':''}).status_code == 400
     client.post('/api/v1/logout',json={})
     assert client.get('/api/v1/admin/monitors').status_code == 401

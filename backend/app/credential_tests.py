@@ -9,8 +9,10 @@ from urllib.parse import urljoin, urlsplit
 
 import requests
 
+import sqlalchemy as sa
+
+from . import schema as model
 from . import db
-from .database import json as pg_json
 from .download_accounts import Credentials, PLATFORMS, TABLES, mask, pause_account, rate_limited, snapshot
 
 
@@ -154,11 +156,12 @@ def disable_if_invalid(platform, directory, credentials):
     if reason in ACCOUNT_FAILURES:
         message = f'下载账号已自动停用（{reason}）'
         with db.connect(True) as conn:
-            changed = conn.execute('''UPDATE download_accounts SET enabled=false, tested_at=statement_timestamp(),
-                test_id=NULL, test_result=? WHERE id=? AND platform=? AND enabled=true AND cookies=?
-                AND (SELECT url FROM download_proxies WHERE id=download_accounts.proxy_id) IS NOT DISTINCT FROM ?''',
-                (pg_json({platform: result | {'message': message}}), credentials.account_id, platform,
-                 credentials.cookies, credentials.proxy))
+            account = model.DownloadAccount
+            proxy = sa.select(model.DownloadProxy.url).where(model.DownloadProxy.id == account.proxy_id).scalar_subquery()
+            changed = conn.execute(sa.update(account).where(account.id == credentials.account_id, account.platform == platform,
+                                   account.enabled, account.cookies == credentials.cookies, proxy.is_not_distinct_from(credentials.proxy))
+                                   .values(enabled=False, tested_at=sa.func.statement_timestamp(), test_id=None,
+                                           test_result={platform: result | {'message': message}}))
             if changed.rowcount:
                 return message
     return None
@@ -169,11 +172,12 @@ def execute_test(task):
     kind, identifier = payload['kind'], payload['id']
     authenticated = kind == 'accounts'
     with db.connect() as conn:
-        record = conn.execute(f'SELECT * FROM {TABLES[kind]} WHERE id=? AND test_id=?', (identifier, task['id'])).fetchone()
+        table = TABLES[kind]
+        record = conn.execute(sa.select(table).where(table.id == identifier, table.test_id == task['id'])).fetchone()
         if not record:
             return
         if authenticated:
-            proxy = conn.execute('SELECT url FROM download_proxies WHERE id=?', (record['proxy_id'],)).fetchone()
+            proxy = conn.execute(sa.select(model.DownloadProxy.url).where(model.DownloadProxy.id == record['proxy_id'])).fetchone()
             credentials = Credentials(record['cookies'], proxy[0] if proxy else None)
             platforms = (record['platform'],)
         else:
@@ -187,9 +191,9 @@ def execute_test(task):
             results[platform], hint = run_probe(platform, directory, authenticated)
     with db.connect(True) as conn:
         if authenticated and hint:
-            conn.execute('UPDATE download_accounts SET hint=? WHERE id=? AND test_id=?', (hint, identifier, task['id']))
-        changed = conn.execute(f'UPDATE {TABLES[kind]} SET tested_at=statement_timestamp(),test_result=? WHERE id=? AND test_id=?',
-                     (pg_json(results), identifier, task['id']))
+            conn.execute(sa.update(model.DownloadAccount).values(hint=hint).where(model.DownloadAccount.id == identifier, model.DownloadAccount.test_id == task['id']))
+        changed = conn.execute(sa.update(table).where(table.id == identifier, table.test_id == task['id'])
+                               .values(tested_at=sa.func.statement_timestamp(), test_result=results))
         if changed.rowcount and authenticated and results[platform]['message'] == '平台限流':
             pause_account(conn, identifier, rate_limit=True)
 

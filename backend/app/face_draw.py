@@ -3,71 +3,72 @@
 from collections import defaultdict
 import random
 
-from .db import connect
-from .group_index import GAME_FACE_SCORE, GAME_THRESHOLD
-from .list_queries import matching_groups
+import sqlalchemy as sa
 
-ELIGIBLE_FACE = f'f.ignored=false AND {GAME_FACE_SCORE} >= {GAME_THRESHOLD}'
+from . import schema as model
+from .db import connect
+from .list_queries import matching_groups
+from .schema import Face, Person, Post, PublicGroup, PublicGroupPerson, PublicGroupPost, Setting
+from sqlalchemy.dialects.postgresql import JSONB
+
+threshold = sa.select(sa.cast(Setting.value, sa.Double)).where(Setting.key == 'face_game_threshold').scalar_subquery()
+candidate = sa.func.jsonb_array_elements(Face.candidates).table_valued(sa.column('value', JSONB))
+face_score = (sa.select(candidate.c.value['score'].as_float()).where(candidate.c.value['person_id'].as_integer() == Face.person_id)
+              .correlate(Face).scalar_subquery())
+eligible_face = sa.and_(~Face.ignored, sa.func.length(Face.embedding) > 0, face_score >= threshold)
 
 
 def group_query(filters, group_id=None):
-    selected, match, source, source_args, _ = filters
+    selected, match, source, _ = filters
     if selected:
-        groups, args = matching_groups('public', selected, match, group_id=group_id)
-    elif group_id is not None:
-        groups, args = 'SELECT group_id FROM public_groups WHERE group_id=?', [group_id]
+        groups = matching_groups(PublicGroupPerson, selected, match, group_id=group_id)
     else:
-        groups, args = 'SELECT group_id FROM public_groups', []
+        groups = sa.select(PublicGroup.group_id)
+        if group_id is not None:
+            groups = groups.where(PublicGroup.group_id == group_id)
     if source:
-        links = 'public_group_posts link'
+        links = sa.select(PublicGroupPost.group_id).join(Post, Post.id == PublicGroupPost.post_id).where(*source.conditions())
         if selected or group_id is not None:
-            links = f'({groups}) hit JOIN {links} ON link.group_id=hit.group_id'
-        groups = f'SELECT DISTINCT link.group_id FROM {links} JOIN posts p ON p.id=link.post_id WHERE {source}'
-        args.extend(source_args)
-    return groups, args
+            links = links.where(PublicGroupPost.group_id.in_(groups))
+        groups = links.distinct()
+    return groups
 
 
 def pair_query(filters, last_group):
-    groups, args = group_query(filters)
+    groups = group_query(filters).cte('hits').prefix_with('MATERIALIZED', dialect='postgresql')
     selected, match = filters[:2]
-    sql = f'''WITH hits AS MATERIALIZED ({groups}) SELECT who.person_id,hit.group_id
-        FROM hits hit JOIN public_group_people who ON who.group_id=hit.group_id
-        WHERE hit.group_id IS DISTINCT FROM ? AND who.game_score >= {GAME_THRESHOLD}'''
-    args.append(last_group)
+    pairs = (sa.select(PublicGroupPerson.person_id, groups.c.group_id).join(groups, groups.c.group_id == PublicGroupPerson.group_id)
+             .where(groups.c.group_id.is_distinct_from(last_group), PublicGroupPerson.game_score >= threshold))
     if selected and match in ('any', 'all'):
-        # Probe the group index once per hit, not once per selected person per hit.
-        sql += ' AND +who.person_id IN (' + ','.join('?' for _ in selected) + ')'
-        args.extend(selected)
-    return sql, args
+        pairs = pairs.where(PublicGroupPerson.person_id.in_(selected))
+    return pairs
 
 
 def first_candidate(db, filters, last_group):
     selected, match, source = filters[:3]
     if not source and (not selected or match == 'any'):
-        scope = 'id IN (' + ','.join('?' for _ in selected) + ') AND ' if selected else ''
-        chosen = db.execute(f'''WITH eligible AS MATERIALIZED (SELECT id FROM people WHERE {scope}
-            EXISTS(SELECT 1 FROM public_group_people who WHERE who.person_id=people.id AND who.group_id IS DISTINCT FROM ?
-             AND who.game_score >= {GAME_THRESHOLD}))
-            SELECT id FROM eligible ORDER BY random() LIMIT 1''', [*selected, last_group]).fetchone()
-        if not chosen:
+        groups = sa.select(PublicGroupPerson.group_id).where(PublicGroupPerson.group_id.is_distinct_from(last_group),
+                                                           PublicGroupPerson.game_score >= threshold)
+        people = sa.select(Person.id).where(groups.where(PublicGroupPerson.person_id == Person.id).exists())
+        if selected:
+            people = people.where(Person.id.in_(selected))
+        person = db.connection.scalar(people.order_by(sa.func.random()).limit(1))
+        if person is None:
             return None
-        person = chosen[0]
-        groups, args = f'SELECT group_id FROM public_group_people WHERE person_id=? AND game_score >= {GAME_THRESHOLD}', [person]
+        picks = groups.add_columns(sa.literal(person).label('person_id')).where(PublicGroupPerson.person_id == person)
     else:
-        pairs, args = pair_query(filters, last_group)
-        return db.execute(f'''WITH pool AS MATERIALIZED ({pairs}), chosen AS MATERIALIZED (
-            SELECT person_id FROM pool GROUP BY person_id ORDER BY random() LIMIT 1), picked AS (
-            SELECT person_id,group_id FROM chosen JOIN pool USING(person_id) ORDER BY random() LIMIT 1)
-            SELECT person_id,group_id,representative FROM picked JOIN public_groups USING(group_id)''', args).fetchone()
-    return db.execute(f'''SELECT ?,group_id,representative FROM (SELECT group_id FROM ({groups})
-        WHERE group_id IS DISTINCT FROM ? ORDER BY random() LIMIT 1) picked JOIN public_groups USING(group_id)''',
-        [person, *args, last_group]).fetchone()
+        pool = pair_query(filters, last_group).cte('pool')
+        chosen = sa.select(pool.c.person_id).group_by(pool.c.person_id).order_by(sa.func.random()).limit(1).scalar_subquery()
+        picks = sa.select(pool).where(pool.c.person_id == chosen)
+    picked = picks.order_by(sa.func.random()).limit(1).subquery()
+    return db.execute(sa.select(picked.c.person_id, picked.c.group_id, PublicGroup.representative)
+                      .join(PublicGroup, PublicGroup.group_id == picked.c.group_id)).fetchone()
 
 
 def remaining_candidates(db, filters, last_group, first):
-    pairs, args = pair_query(filters, last_group)
+    pairs = pair_query(filters, last_group).subquery()
     by_person = defaultdict(list)
-    for person, group, rep in db.execute(f'SELECT person_id,group_id,representative FROM ({pairs}) JOIN public_groups USING(group_id)', args):
+    for person, group, rep in db.execute(sa.select(pairs, PublicGroup.representative).join(PublicGroup, PublicGroup.group_id == pairs.c.group_id)):
         if (person, group, rep) != first:
             by_person[person].append((person, group, rep))
     ordered = by_person.pop(first[0], [])
@@ -81,10 +82,14 @@ def remaining_candidates(db, filters, last_group, first):
 
 
 def candidates(filters, last_group, last_face):
-    with connect() as db:
-        db.execute('BEGIN')
+    with connect(snapshot=True) as db:
         if last_group is None and last_face is not None:
-            row = db.execute('SELECT i.group_id FROM faces f JOIN images i ON i.id=f.image_id WHERE f.id=?', (last_face,)).fetchone()
+            row = db.execute(
+                sa.select(model.Image.group_id)
+                .select_from(model.Face)
+                .join(model.Image, model.Image.id == model.Face.image_id)
+                .where(model.Face.id == last_face)
+            ).fetchone()
             last_group = row[0] if row else None
         first = first_candidate(db, filters, last_group)
     if first:
@@ -94,12 +99,14 @@ def candidates(filters, last_group, last_face):
             others = remaining_candidates(db, filters, last_group, first)
         yield from others
     if last_group is not None:
-        groups, args = group_query(filters, last_group)
+        groups = group_query(filters, last_group)
         selected = filters[0]
-        scope = ' AND f.person_id IN (' + ','.join('?' for _ in selected) + ')' if selected else ''
+        query = (sa.select(Face.person_id, PublicGroup.group_id, PublicGroup.representative).join(PublicGroup, PublicGroup.representative == Face.image_id)
+                 .where(PublicGroup.group_id.in_(groups), eligible_face, Face.person_id.is_not(None))
+                 .group_by(Face.person_id, PublicGroup.group_id, PublicGroup.representative)
+                 .order_by(sa.func.bool_or(Face.id.is_not_distinct_from(last_face)), sa.func.random()))
+        if selected:
+            query = query.where(Face.person_id.in_(selected))
         with connect() as db:
-            previous = db.execute(f'''SELECT f.person_id,g.group_id,g.representative FROM ({groups}) hit
-                JOIN public_groups g USING(group_id) JOIN faces f ON f.image_id=g.representative
-                WHERE {ELIGIBLE_FACE} AND f.person_id IS NOT NULL{scope} GROUP BY f.person_id,g.group_id,g.representative
-                ORDER BY bool_or(f.id IS NOT DISTINCT FROM ?),random()''', [*args, *selected, last_face]).fetchall()
+            previous = db.execute(query).fetchall()
         yield from previous

@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
@@ -16,7 +17,7 @@ BODY = {'title': '站点更新', 'content': '发布内容\n第二行'}
 def test_order_and_history(client):
     with db.connect(True) as conn:
         for title, day in [('第二条', '02'), ('第一条', '01'), ('第三条', '02')]:
-            conn.execute('INSERT INTO announcements(title,content,published_at) VALUES(?,?,?)',
+            fixture_sql(conn, 'INSERT INTO announcements(title,content,published_at) VALUES(%s,%s,%s)',
                          (title, '历史内容', f'2025-01-{day}T12:00:00Z'))
     first, second, third = client.get(PUBLIC).json()
     assert [item['title'] for item in (first, second, third)] == ['第一条', '第二条', '第三条']
@@ -47,7 +48,7 @@ def test_concurrent_replace_and_rollback(client):
     original = client.post(ADMIN, json=BODY).json()
     replace = f"{ADMIN}/{original['id']}/replace"
     with db.connect(True) as conn:
-        conn.execute("ALTER TABLE announcements ADD CONSTRAINT refuse_title CHECK (title <> '失败')")
+        fixture_sql(conn, "ALTER TABLE announcements ADD CONSTRAINT refuse_title CHECK (title <> '失败')")
     with pytest.raises(IntegrityError, match='refuse_title'):
         client.post(replace, json={**BODY, 'title': '失败'})
     assert client.get(ADMIN).json() == [original]

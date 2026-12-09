@@ -1,12 +1,13 @@
-import json
 from typing import Annotated, Literal
 from datetime import datetime
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+import sqlalchemy as sa
+
+from . import schema as model
 from . import db, download_accounts as accounts
-from .database import jsonb
 from .security import cookie_bytes
 
 
@@ -78,19 +79,26 @@ def save_account(conn, identifier, form):
     if identifier is None:
         if not cookies:
             raise HTTPException(400, '请上传或粘贴 Cookie')
-        return conn.execute('''INSERT INTO download_accounts(platform,alias,enabled,proxy_id,cookies,round_pause_minutes,rate_limit_pause_minutes)
-            VALUES(?,?,coalesce(?,true),?,?,coalesce(?,1),coalesce(?,15)) RETURNING id''', form).fetchone()[0]
-    previous = accounts.lookup(conn, 'accounts', identifier)
-    if previous['platform'] != platform:
-        raise HTTPException(400, '账号平台不可更改')
-    if cookies or proxy_id != previous['proxy_id']:
-        conn.execute(f'UPDATE download_accounts SET {accounts.RESET_TEST} WHERE id=?', (identifier,))
-    if cookies:
-        conn.execute('UPDATE download_accounts SET cookies=?,hint=NULL WHERE id=?', (cookies, identifier))
-    conn.execute('''UPDATE download_accounts SET alias=?,enabled=coalesce(?,enabled),proxy_id=?,
-        round_pause_minutes=coalesce(?,round_pause_minutes),rate_limit_pause_minutes=coalesce(?,rate_limit_pause_minutes)
-        WHERE id=?''', (alias, enabled, proxy_id, round_minutes, limit_minutes, identifier))
-    return identifier
+        account = model.DownloadAccount(platform=platform, alias=alias, enabled=True if enabled is None else enabled,
+                                        proxy_id=proxy_id, cookies=cookies)
+        conn.session.add(account)
+    else:
+        account = accounts.lookup(conn, 'accounts', identifier)
+        if account.platform != platform:
+            raise HTTPException(400, '账号平台不可更改')
+        if cookies or proxy_id != account.proxy_id:
+            account.test_id = account.test_result = account.tested_at = None
+        if cookies:
+            account.cookies, account.hint = cookies, None
+        if enabled is not None:
+            account.enabled = enabled
+        account.alias, account.proxy_id = alias, proxy_id
+    if round_minutes is not None:
+        account.round_pause_minutes = round_minutes
+    if limit_minutes is not None:
+        account.rate_limit_pause_minutes = limit_minutes
+    conn.session.flush()
+    return account.id
 
 
 def routes(admin):
@@ -114,8 +122,7 @@ def routes(admin):
     @router.patch('/accounts/{identifier}')
     def set_enabled(identifier: int, enabled: bool = Body(embed=True)):
         with db.connect(True) as conn:
-            accounts.lookup(conn, 'accounts', identifier)
-            conn.execute('UPDATE download_accounts SET enabled=? WHERE id=?', (enabled, identifier))
+            accounts.lookup(conn, 'accounts', identifier).enabled = enabled
         return {'enabled': enabled}
 
     @router.patch('/accounts/batch/pauses')
@@ -123,9 +130,8 @@ def routes(admin):
         if body.round_pause_minutes is None and body.rate_limit_pause_minutes is None:
             raise HTTPException(422, '请填写至少一项暂停时长')
         with db.connect(True) as conn:
-            updated = conn.execute('''UPDATE download_accounts SET round_pause_minutes=coalesce(?,round_pause_minutes),
-                rate_limit_pause_minutes=coalesce(?,rate_limit_pause_minutes) WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb))''',
-                (body.round_pause_minutes, body.rate_limit_pause_minutes, json.dumps(sorted(body.ids))))
+            updated = conn.execute(sa.update(model.DownloadAccount).where(model.DownloadAccount.id.in_(body.ids))
+                                   .values(**body.model_dump(exclude={'ids'}, exclude_none=True)))
             if updated.rowcount != len(body.ids):
                 raise HTTPException(404, '所选账号已变更，请刷新列表')
         return {'updated': updated.rowcount}
@@ -140,39 +146,42 @@ def routes(admin):
         if len(url) > 2048:
             raise HTTPException(400, '代理地址过长')
         with db.connect(True) as conn:
-            return {'id': conn.execute('INSERT INTO download_proxies(alias,url,hint) VALUES(?,?,?) RETURNING id',
-                                       (alias_value(alias), url, accounts.proxy_hint(url))).fetchone()[0]}
+            proxy = model.DownloadProxy(alias=alias_value(alias), url=url, hint=accounts.proxy_hint(url))
+            conn.session.add(proxy)
+            conn.session.flush()
+            return {'id': proxy.id}
 
     @router.put('/proxies/{identifier}')
     def update_proxy(identifier: int, alias: str = Form(), url: str | None = Form(None)):
         with db.connect(True) as conn:
-            accounts.lookup(conn, 'proxies', identifier)
-            conn.execute('UPDATE download_proxies SET alias=? WHERE id=?', (alias_value(alias), identifier))
+            proxy = accounts.lookup(conn, 'proxies', identifier)
+            proxy.alias = alias_value(alias)
             if url is not None:
                 if len(url) > 2048:
                     raise HTTPException(400, '代理地址过长')
-                conn.execute(f'UPDATE download_proxies SET url=?,hint=?,{accounts.RESET_TEST} WHERE id=?', (url, accounts.proxy_hint(url), identifier))
-                conn.execute(f'UPDATE download_accounts SET {accounts.RESET_TEST} WHERE proxy_id=?', (identifier,))
+                proxy.url, proxy.hint = url, accounts.proxy_hint(url)
+                proxy.test_id = proxy.test_result = proxy.tested_at = None
+                conn.execute(sa.update(model.DownloadAccount).where(model.DownloadAccount.proxy_id == identifier).values(**accounts.RESET_TEST))
             return {'id': identifier}
 
     @router.delete('/credentials/{kind}/{identifier}')
     def delete_credential(kind: Kind, identifier: int):
         with db.connect(True) as conn:
-            accounts.lookup(conn, kind, identifier)
-            if kind == 'proxies' and conn.execute('SELECT 1 FROM download_accounts WHERE proxy_id=?', (identifier,)).fetchone():
+            record = accounts.lookup(conn, kind, identifier)
+            if kind == 'proxies' and conn.execute(sa.select(sa.literal(1)).select_from(model.DownloadAccount).where(model.DownloadAccount.proxy_id == identifier)).fetchone():
                 raise HTTPException(409, '请先解除关联账号的代理绑定')
-            conn.execute(f'DELETE FROM {accounts.TABLES[kind]} WHERE id=?', (identifier,))
+            conn.session.delete(record)
         return {'ok': True}
 
     @router.post('/credentials/{kind}/{identifier}/test', status_code=202)
     def test_credential(kind: Kind, identifier: int):
         with db.connect(True) as conn:
             record = accounts.lookup(conn, kind, identifier)
-            if conn.execute("SELECT 1 FROM tasks WHERE id=? AND status IN ('queued','running')", (record['test_id'],)).fetchone():
-                return {'task_id': record['test_id']}
+            if conn.execute(sa.select(sa.literal(1)).select_from(model.Task).where(model.Task.id == record.test_id, model.Task.status.in_(['queued', 'running']))).fetchone():
+                return {'task_id': record.test_id}
             payload = {'kind': kind, 'id': identifier}
-            task_id = conn.execute("INSERT INTO tasks(kind,payload,tier) VALUES('credential_test',?,'single') RETURNING id", (jsonb(payload),)).fetchone()[0]
-            conn.execute(f'UPDATE {accounts.TABLES[kind]} SET test_id=? WHERE id=?', (task_id, identifier))
+            task_id = conn.execute(sa.insert(model.Task).values(kind='credential_test', payload=payload, tier='single').returning(model.Task.id)).fetchone()[0]
+            record.test_id = task_id
             return {'task_id': task_id}
 
     return router

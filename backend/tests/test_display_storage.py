@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import io
 import threading
 import time
@@ -14,7 +15,7 @@ from test_workflows import client
 def imported(path):
     identifier = importer.import_file(path, RAW)
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET detection='done' WHERE id=?", (identifier,))
+        fixture_sql(conn, "UPDATE images SET detection='done' WHERE id=%s", (identifier,))
         return media_cache.active(conn, identifier)
 
 
@@ -37,7 +38,7 @@ def test_import_preparation_does_not_block_admin_write(client, tmp_path, monkeyp
         try:
             assert started.wait(10)
             with db.connect(True, wait=False) as conn:
-                conn.execute("UPDATE settings SET value='edited' WHERE key='site_title'")
+                fixture_sql(conn, "UPDATE settings SET value='edited' WHERE key='site_title'")
         finally:
             release.set()
         assert imported.result(timeout=10)
@@ -96,7 +97,7 @@ def test_migrate_only_after_verified_original(client, tmp_path, monkeypatch):
         importer.encode_display(image, display)
     old_hash = db.file_hash(display)
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET display_mode='legacy',image_sha256=?", (old_hash,))
+        fixture_sql(conn, "UPDATE images SET display_mode='legacy',image_sha256=%s", (old_hash,))
     original = media_cache.asset_path(row, 'original')
     original.unlink()
     offline = source.rename(tmp_path / 'offline')
@@ -128,7 +129,7 @@ def test_shared_recovery(client, tmp_path, monkeypatch):
     monkeypatch.setattr(importer, 'IMPORT', tmp_path)
     row = imported(source)
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET original_evicted=true WHERE id=?', (row['id'],))
+        fixture_sql(conn, 'UPDATE images SET original_evicted=true WHERE id=%s', (row['id'],))
         row = media_cache.active(conn, row['id'])
     media_cache.asset_path(row, 'original').unlink()
     started, release = threading.Event(), threading.Event()

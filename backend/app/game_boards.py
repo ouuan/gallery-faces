@@ -9,7 +9,11 @@ from fastapi import APIRouter, Header, Request
 from pydantic import BaseModel, Field
 
 from . import db, game_rooms as games
-from .database import jsonb
+from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import aliased
+
+from .schema import GameBoard, GameMatch, GameRecord, GameUpload
 from .list_queries import canonical_people_match
 
 
@@ -101,8 +105,8 @@ def rank_key(board, record):
 
 
 def store_board(conn, board):
-    conn.execute('INSERT INTO game_boards VALUES(?,?,?,?) ON CONFLICT DO NOTHING',
-                 (board.id, board.game, jsonb(board.settings.model_dump()), jsonb(board.filters.model_dump())))
+    conn.execute(insert(GameBoard).values(id=board.id, game=board.game, settings=board.settings.model_dump(),
+                                          filters=board.filters.model_dump()).on_conflict_do_nothing())
 
 
 def router(parse, bounds):
@@ -112,8 +116,8 @@ def router(parse, bounds):
     def current(game: Game, rules: BoardRules):
         board = board_for(game, rules, parse, bounds)
         with db.connect() as conn:
-            rows = conn.execute('SELECT * FROM game_records WHERE board=? ORDER BY nickname', (board.id,))
-            ordered = sorted((Record(**row) for row in rows), key=lambda record: rank_key(board, record))
+            rows = conn.session.scalars(select(GameRecord).where(GameRecord.board == board.id).order_by(GameRecord.nickname))
+            ordered = sorted((Record.model_validate(row, from_attributes=True) for row in rows), key=lambda record: rank_key(board, record))
         records = []
         previous, rank = None, 0
         for index, record in enumerate(ordered, 1):
@@ -128,19 +132,19 @@ def router(parse, bounds):
     def boards(game: Game, rules: BoardListRequest, scope: Literal['filters', 'all'] = 'filters'):
         board = board_for(game, rules, parse, bounds)
         with db.connect() as conn:
-            rows = conn.execute('''
-                SELECT b.*, count(*) AS members, CASE WHEN mine.nickname IS NOT NULL THEN
-                    1 + count(*) FILTER (WHERE CASE WHEN b.game='history-quiz' THEN
-                        r.deviation * mine.rounds < mine.deviation * r.rounds
-                    ELSE r.correct > mine.correct OR (r.correct = mine.correct AND r.correct > 0
-                        AND ((b.settings->>'grid')::boolean) AND r.cells < mine.cells) END)
-                    END AS my_rank
-                FROM game_boards b
-                LEFT JOIN game_records mine ON mine.board=b.id AND mine.nickname=?
-                JOIN game_records r ON r.board=b.id
-                WHERE b.game=? AND (? OR b.filters=?) GROUP BY b.id,mine.nickname
-                ORDER BY members DESC, max(r.recorded_at) DESC, b.id
-            ''', (rules.nickname, game, scope == 'all', jsonb(board.filters.model_dump())))
+            mine = aliased(GameRecord)
+            ahead = (GameRecord.deviation * mine.rounds < mine.deviation * GameRecord.rounds if game == 'history-quiz' else
+                     or_(GameRecord.correct > mine.correct, and_(GameRecord.correct == mine.correct, GameRecord.correct > 0,
+                         GameBoard.settings['grid'].as_boolean(), GameRecord.cells < mine.cells)))
+            members = func.count().label('members')
+            rank = case((mine.nickname.is_not(None), 1 + func.count().filter(ahead))).label('my_rank')
+            query = (select(GameBoard, members, rank).select_from(GameBoard)
+                     .outerjoin(mine, and_(mine.board == GameBoard.id, mine.nickname == rules.nickname))
+                     .join(GameRecord, GameRecord.board == GameBoard.id).where(GameBoard.game == game)
+                     .group_by(GameBoard.id, mine.nickname).order_by(members.desc(), func.max(GameRecord.recorded_at).desc(), GameBoard.id))
+            if scope != 'all':
+                query = query.where(GameBoard.filters == board.filters.model_dump())
+            rows = conn.connection.execute(query).mappings()
             return [ListedBoard(id=row['id'], game=game, settings=row['settings'], filters=row['filters'],
                                 members=row['members'], my_rank=row['my_rank']) for row in rows]
 
@@ -148,20 +152,20 @@ def router(parse, bounds):
     def upload(game: Game, match_id: str, body: Upload, request: Request, x_room_token: Annotated[str, Header()]):
         games.check(request.headers.get('x-gallery-request') == '1', '缺少请求校验', 403)
         with db.connect(True) as conn:
-            row = conn.execute('SELECT * FROM game_matches WHERE id=:id AND game=:game AND ' + games.RETAINED_MATCH,
-                               {'id': match_id, 'game': game, 'cutoff': games.clock() - games.RETENTION}).fetchone()
+            row = conn.session.scalar(select(GameMatch).where(GameMatch.id == match_id, GameMatch.game == game,
+                                      games.retained_match(games.clock() - games.RETENTION)))
             games.check(row, '对局不存在或已失效', 404)
-            state = games.MatchState.model_validate(row['state'])
+            state = games.MatchState.model_validate(row.state)
             player = next((member for member in state.players.values() if secrets.compare_digest(member.token.encode(), x_room_token.encode())), None)
             games.check(player, '没有此对局的参赛凭据', 403)
-            games.check(games.upload_eligible(state, player, game, row['solo'], row['phase']), '本局成绩不能上传')
-            nickname = body.nickname or (player.name if not row['solo'] else None)
+            games.check(games.upload_eligible(state, player, game, row.solo, row.phase), '本局成绩不能上传')
+            nickname = body.nickname or (player.name if not row.solo else None)
             games.check(nickname, '请填写上榜昵称', 422)
             board = board_for(game, state, parse, bounds)
-            prior = conn.execute('SELECT nickname FROM game_uploads WHERE match_id=? AND player=?', (match_id, player.id)).fetchone()
-            games.check(not prior or prior[0] == nickname, '本局成绩已经使用其他昵称上传')
+            prior = conn.session.get(GameUpload, (match_id, player.id))
+            games.check(not prior or prior.nickname == nickname, '本局成绩已经使用其他昵称上传')
             store_board(conn, board)
-            best = conn.execute('SELECT * FROM game_records WHERE board=? AND nickname=?', (board.id, nickname)).fetchone()
+            best = conn.session.get(GameRecord, (board.id, nickname))
             rounds = games.settled_rounds(state, player, game)
             deviation = player.deviation
             if game == 'history-quiz':
@@ -171,13 +175,14 @@ def router(parse, bounds):
                 rounds = state.settings.round_limit
             result = Record(nickname=nickname, correct=player.public_correct, cells=player.correct_cells, deviation=deviation,
                             rounds=rounds, recorded_at=datetime.now(timezone.utc))
-            updated = best is None or (prior is None and rank_key(board, result) < rank_key(board, Record(**best)))
+            updated = best is None or (prior is None and rank_key(board, result) < rank_key(board, Record.model_validate(best, from_attributes=True)))
             if updated:
-                conn.execute('INSERT INTO game_records VALUES(?,?,?,?,?,?,?) ON CONFLICT(board,nickname) DO UPDATE SET correct=excluded.correct,cells=excluded.cells,deviation=excluded.deviation,rounds=excluded.rounds,recorded_at=excluded.recorded_at',
-                    (board.id, nickname, result.correct, result.cells, result.deviation, result.rounds, result.recorded_at))
+                record = insert(GameRecord).values(board=board.id, **result.model_dump())
+                conn.execute(record.on_conflict_do_update(index_elements=[GameRecord.board, GameRecord.nickname],
+                             set_={key: record.excluded[key] for key in ('correct', 'cells', 'deviation', 'rounds', 'recorded_at')}))
             else:
-                result = Record(**best)
-            conn.execute('INSERT INTO game_uploads VALUES(?,?,?) ON CONFLICT DO NOTHING', (match_id, player.id, nickname))
+                result = Record.model_validate(best, from_attributes=True)
+            conn.execute(insert(GameUpload).values(match_id=match_id, player=player.id, nickname=nickname).on_conflict_do_nothing())
             return UploadResult(**result.model_dump(), updated=updated)
 
     return routes

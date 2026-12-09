@@ -5,6 +5,9 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+import sqlalchemy as sa
+
+from . import schema as model
 from . import db as storage
 
 
@@ -25,7 +28,7 @@ def open_file(row):
         return (storage.DATA / 'thumbs' / name(row)).open('rb'), row
     except FileNotFoundError:
         with storage.connect() as db:
-            current = db.execute('SELECT * FROM images WHERE id=?', (row['id'],)).fetchone()
+            current = db.execute(sa.select(model.Image).where(model.Image.id == row['id'])).fetchone()
         if not current or name(row) == name(current):
             raise
         return (storage.DATA / 'thumbs' / name(current)).open('rb'), current
@@ -50,7 +53,7 @@ def encode(image, output):
 def record(db, image_id, old, digest):
     if old and old['thumbnail_format'] != WRITE_FORMAT:
         storage.queue_file_cleanup(db, old, [storage.DATA / 'thumbs' / name(old)])
-    db.execute('UPDATE images SET thumbnail_format=?,thumbnail_sha256=? WHERE id=?', (WRITE_FORMAT, digest, image_id))
+    db.execute(sa.update(model.Image).values(thumbnail_format=WRITE_FORMAT, thumbnail_sha256=digest).where(model.Image.id == image_id))
 
 
 def sources(row):
@@ -87,12 +90,15 @@ def convert(row):
 
     digest = hashlib.sha256(data).hexdigest()
     with storage.connect(True) as db:
-        current = db.execute('SELECT * FROM images WHERE id=?', (row['id'],)).fetchone()
+        current = db.execute(sa.select(model.Image).where(model.Image.id == row['id'])).fetchone()
         if not current or any(current[key] != row[key] for key in ('sha256', 'filename', 'thumbnail_format', 'thumbnail_sha256')):
             return
         target = storage.DATA / 'thumbs' / filename(row['filename'], WRITE_FORMAT)
-        owner = db.execute('SELECT thumbnail_sha256 FROM images WHERE filename=? AND thumbnail_format=? LIMIT 1',
-                           (row['filename'], WRITE_FORMAT)).fetchone()
+        owner = db.execute(
+            sa.select(model.Image.thumbnail_sha256)
+            .where(model.Image.filename == row['filename'], model.Image.thumbnail_format == WRITE_FORMAT)
+            .limit(1)
+        ).fetchone()
         if owner:
             digest = storage.file_hash(target)
             if owner['thumbnail_sha256'] != digest:
@@ -107,7 +113,7 @@ def migrate(stop):
     after = 0
     while not stop.is_set():
         with storage.connect() as db:
-            rows = db.execute("SELECT * FROM images WHERE thumbnail_format='jpeg' AND id>? ORDER BY id LIMIT 100", (after,)).fetchall()
+            rows = db.execute(sa.select(model.Image).where(model.Image.thumbnail_format == 'jpeg', model.Image.id > after).order_by(model.Image.id).limit(100)).fetchall()
         if not rows:
             return
         for row in rows:

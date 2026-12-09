@@ -1,9 +1,13 @@
 import json
 import random
-from datetime import date, datetime
+from datetime import date
 
 from fastapi import HTTPException
 
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from . import schema as model
 from . import face_draw
 from .db import connect
 from .list_queries import canonical_people_match, gallery_matches
@@ -14,19 +18,18 @@ def local_day():
 
 
 def saved_pick(db, key):
-    row = db.execute('SELECT day,group_id FROM daily_picks WHERE filter_key=?', (key,)).fetchone()
+    row = db.execute(sa.select(model.DailyPick.day, model.DailyPick.group_id).where(model.DailyPick.filter_key == key)).fetchone()
     return tuple(row) if row else None
 
 
 def candidates(db, filters, *, group_id=None, last=None, first=False, first_source=False):
-    matches, args = gallery_matches(*filters, group_id=group_id, first_source=first_source)
-    sql = f'SELECT g.group_id,g.representative FROM ({matches}) hit JOIN public_groups g ON g.group_id=hit.group_id'
+    matches = gallery_matches(*filters, group_id=group_id, first_source=first_source).subquery()
+    query = sa.select(model.PublicGroup.group_id, model.PublicGroup.representative).join(matches, matches.c.group_id == model.PublicGroup.group_id)
     if group_id is None:
-        sql += ' ORDER BY g.group_id IS NOT DISTINCT FROM ?,random()'
-        args.append(last)
+        query = query.order_by(model.PublicGroup.group_id.is_not_distinct_from(last), sa.func.random())
     if first:
-        sql += ' LIMIT 1'
-    return [tuple(row) for row in db.execute(sql, args)]
+        query = query.limit(1)
+    return [tuple(row) for row in db.execute(query)]
 
 
 def draw(filters, last, *, first_source=False):
@@ -40,7 +43,7 @@ def draw(filters, last, *, first_source=False):
 
 
 def game_choices(db, face, selected):
-    people = dict(db.execute('SELECT id,name FROM people'))
+    people = dict(db.execute(sa.select(model.Person.id, model.Person.name)))
     answer = face['person_id']
     scope = (set(selected or people) & people.keys()) - {answer}
     ranked = [item['person_id'] for item in sorted(face['candidates'],
@@ -67,13 +70,13 @@ def game_question(filters, last_group, last_face, pin):
                 missing.add(representative)
                 continue
             raise
-        with connect() as db:
-            db.execute('BEGIN')
-            groups, args = face_draw.group_query(filters, group)
-            face = db.execute(f'''SELECT f.id,f.box,f.revision,f.locked,f.person_id,f.candidates,p.name AS answer_name
-                FROM ({groups}) hit JOIN public_groups g USING(group_id) JOIN faces f ON f.image_id=g.representative
-                JOIN people p ON p.id=f.person_id WHERE g.representative=? AND {face_draw.ELIGIBLE_FACE} AND f.person_id=?
-                ORDER BY f.id IS NOT DISTINCT FROM ?,random() LIMIT 1''', [*args, representative, person, last_face]).fetchone()
+        with connect(snapshot=True) as db:
+            groups = face_draw.group_query(filters, group)
+            face = db.execute(sa.select(model.Face, model.Person.name.label('answer_name')).join(model.Person, model.Person.id == model.Face.person_id)
+                              .join(model.PublicGroup, model.PublicGroup.representative == model.Face.image_id)
+                              .where(model.PublicGroup.group_id.in_(groups), model.Face.image_id == representative,
+                                     face_draw.eligible_face, model.Face.person_id == person)
+                              .order_by(model.Face.id.is_not_distinct_from(last_face), sa.func.random()).limit(1)).fetchone()
             if face:
                 return group, asset, dict(id=face['id'], box=face['box'], revision=face['revision'],
                                           locked=bool(face['locked']), person_id=face['person_id'],
@@ -84,7 +87,7 @@ def game_question(filters, last_group, last_face, pin):
 def history_question(filters, last, pin, cropped):
     if cropped:
         filters = (*filters[:-1], False)
-    matches, args = gallery_matches(*filters, first_source=True)
+    matches = gallery_matches(*filters, first_source=True).subquery()
     for group, representative in draw(filters, last, first_source=True):
         try:
             asset = pin(representative)
@@ -92,25 +95,21 @@ def history_question(filters, last, pin, cropped):
             if error.status_code == 404:
                 continue
             raise
-        with connect() as db:
-            db.execute('BEGIN')
+        with connect(snapshot=True) as db:
             if candidates(db, filters, group_id=group, first_source=True) != [(group, representative)]:
                 continue
             box = None
             if cropped:
-                sql = 'SELECT box FROM faces WHERE image_id=? AND ignored=false'
-                params = [representative]
+                query = sa.select(model.Face.box).where(model.Face.image_id == representative, ~model.Face.ignored)
                 if filters[0]:
-                    sql += ' AND person_id IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb))'
-                    params.append(json.dumps(filters[0]))
-                face = db.execute(sql + ' ORDER BY random() LIMIT 1', params).fetchone()
+                    query = query.where(model.Face.person_id.in_(filters[0]))
+                face = db.execute(query.order_by(sa.func.random()).limit(1)).fetchone()
                 if not face:
                     continue
                 box = face['box']
-            stamp = db.execute('SELECT stamp FROM public_groups WHERE group_id=?', (group,)).fetchone()[0]
-            bounds = db.execute(f'SELECT MIN(stamp), MAX(stamp) FROM ({matches})', args).fetchone()
-            dates = (value.astimezone().date() if isinstance(value, datetime) else datetime.fromisoformat(value).astimezone().date()
-                     for value in (*bounds, stamp))
+            stamp = db.execute(sa.select(model.PublicGroup.stamp).where(model.PublicGroup.group_id == group)).fetchone()[0]
+            bounds = db.execute(sa.select(sa.func.min(matches.c.stamp), sa.func.max(matches.c.stamp))).fetchone()
+            dates = (value.astimezone().date() for value in (*bounds, stamp))
             earliest, latest, answer = dates
             return group, asset, earliest, latest, answer, box
     raise HTTPException(404, '当前筛选下没有可用于史官测验的照片')
@@ -118,8 +117,7 @@ def history_question(filters, last, pin, cropped):
 
 def resolve(key, filters, pin):
     for _ in range(5):
-        with connect() as db:
-            db.execute('BEGIN')
+        with connect(snapshot=True) as db:
             day = local_day()
             saved = saved_pick(db, key) if key is not None else None
             last = saved[1] if saved else None
@@ -132,8 +130,7 @@ def resolve(key, filters, pin):
                 if error.status_code != 404:
                     raise
             else:
-                with connect() as db:
-                    db.execute('BEGIN')
+                with connect(snapshot=True) as db:
                     if (day == local_day() and saved_pick(db, key) == saved and
                             candidates(db, filters, group_id=group) == current):
                         return day, group, asset
@@ -155,8 +152,14 @@ def resolve(key, filters, pin):
                 if candidates(db, filters, group_id=group) != [(group, representative)]:
                     continue
                 if key is not None:
-                    db.execute('INSERT INTO daily_picks VALUES(?,?,?) ON CONFLICT(filter_key) DO UPDATE SET '
-                               'day=excluded.day,group_id=excluded.group_id', (key, day, group))
+                    pick = model.DailyPick
+                    if saved is None:
+                        claim = pg_insert(pick).values(filter_key=key, day=day, group_id=group).on_conflict_do_nothing()
+                    else:
+                        claim = (sa.update(pick).where(pick.filter_key == key, pick.day == saved[0], pick.group_id == saved[1])
+                                 .values(day=day, group_id=group))
+                    if db.connection.scalar(claim.returning(pick.group_id)) is None:
+                        break
                 return day, group, asset
         else:
             raise HTTPException(404, '当前筛选下没有可展示的照片')

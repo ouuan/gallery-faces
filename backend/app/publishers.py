@@ -5,8 +5,12 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
+import sqlalchemy as sa
+
+from . import schema as model
 from . import db as storage
-from .database import json as pg_json, jsonb
+from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy.orm import aliased
 
 
 Platform = Literal['x', 'instagram']
@@ -71,31 +75,64 @@ class PurgePreview(BlockRule):
     scope_token: str
 
 
-LIST = '''WITH counts AS (
-    SELECT lower(author) AS account,count(*) AS posts,
-        coalesce(max(id) FILTER (WHERE trim(author_name)<>''),max(id)) AS latest
-    FROM posts WHERE platform=:platform AND author IS NOT NULL AND trim(author)<>'' GROUP BY lower(author)
-), publishers AS (
-    SELECT p.author AS username,coalesce(nullif(trim(p.author_name),''),p.author) AS label,c.posts,r.blocked
-    FROM counts c JOIN posts p ON p.id=c.latest
-    LEFT JOIN publisher_rules r ON r.platform=:platform AND r.username=c.account
-    UNION ALL SELECT r.username,r.label,0,r.blocked FROM publisher_rules r WHERE r.platform=:platform
-        AND NOT EXISTS(SELECT 1 FROM counts c WHERE c.account=lower(r.username))
-), matched AS (
-    SELECT *,EXISTS(SELECT 1 FROM accounts a WHERE a.platform=:platform AND lower(a.username)=lower(p.username)) AS linked
-    FROM publishers p WHERE strpos(lower(username),lower(:search))>0 OR strpos(lower(label),lower(:search))>0
-), visible AS (SELECT * FROM matched WHERE NOT linked OR blocked IS NOT NULL) '''
+def visible_publishers(platform, search):
+    post = model.Post
+    rule = model.PublisherRule
+    account = sa.func.lower(post.author)
+    latest = sa.func.coalesce(sa.func.max(post.id).filter(sa.func.trim(post.author_name) != ''), sa.func.max(post.id))
+    counts = (sa.select(account.label('account'), sa.func.count().label('posts'), latest.label('latest'))
+              .where(post.platform == platform, post.author.is_not(None), sa.func.trim(post.author) != '').group_by(account).cte('counts'))
+    known = (sa.select(post.author.label('username'), sa.func.coalesce(sa.func.nullif(sa.func.trim(post.author_name), ''), post.author).label('label'),
+                       counts.c.posts, rule.blocked).select_from(counts).join(post, post.id == counts.c.latest)
+             .outerjoin(rule, sa.and_(rule.platform == platform, rule.username == counts.c.account)))
+    rules_only = sa.select(rule.username, rule.label, sa.literal(0), rule.blocked).where(
+        rule.platform == platform, ~sa.select(counts.c.account).where(counts.c.account == rule.username).exists())
+    publishers = known.union_all(rules_only).subquery()
+    linked = sa.select(model.Account.id).where(model.Account.platform == platform,
+                                               sa.func.lower(model.Account.username) == sa.func.lower(publishers.c.username)).exists()
+    query = sa.select(publishers, linked.label('linked')).where(sa.or_(~linked, publishers.c.blocked.is_not(None)))
+    if search:
+        query = query.where(sa.or_(sa.func.strpos(sa.func.lower(publishers.c.username), sa.func.lower(search)) > 0,
+                                   sa.func.strpos(sa.func.lower(publishers.c.label), sa.func.lower(search)) > 0))
+    return query.subquery('visible')
+
+
+def temporary_table(name, *columns):
+    return sa.Table(name, sa.MetaData(), *columns, prefixes=['TEMPORARY'], postgresql_on_commit='DROP')
+
+
+target_posts = temporary_table('target_posts', sa.Column('id', sa.BigInteger, primary_key=True, autoincrement=False), sa.Column('post_key', sa.Text))
+target_images = temporary_table('target_images', sa.Column('id', sa.BigInteger, primary_key=True, autoincrement=False), sa.Column('exclusive', sa.Boolean))
+affected_snapshots = temporary_table('affected_snapshots', sa.Column('batch', sa.Text), sa.Column('image_id', sa.BigInteger))
+target_suggestions = temporary_table('target_suggestions', sa.Column('id', sa.BigInteger), sa.Column('attachment', sa.Text))
+exclusive_images = sa.select(target_images.c.id).where(target_images.c.exclusive)
+purged_posts = sa.select(target_posts.c.id)
+purged_keys = sa.select(target_posts.c.post_key)
 
 
 def account(db, platform, username):
-    row = db.execute('''SELECT author AS username,coalesce(nullif(trim(author_name),''),author) AS label
-        FROM posts WHERE platform=? AND lower(author)=lower(?) AND trim(author)<>''
-        ORDER BY (nullif(trim(author_name),'') IS NOT NULL) DESC,id DESC LIMIT 1''', (platform, username)).fetchone()
-    rule = db.execute('SELECT * FROM publisher_rules WHERE platform=? AND username=?', (platform, username)).fetchone()
+    row = db.execute(
+        sa.select(
+            model.Post.author.label('username'),
+            sa.func.coalesce(sa.func.nullif(sa.func.trim(model.Post.author_name), ''), model.Post.author).label('label'),
+        )
+        .where(
+            model.Post.platform == platform,
+            sa.func.lower(model.Post.author) == sa.func.lower(username),
+            sa.func.trim(model.Post.author) != '',
+        )
+        .order_by(sa.func.nullif(sa.func.trim(model.Post.author_name), '').is_not(None).desc(), model.Post.id.desc())
+        .limit(1)
+    ).fetchone()
+    rule = db.execute(sa.select(model.PublisherRule).where(model.PublisherRule.platform == platform, model.PublisherRule.username == username)).fetchone()
     if not row and not rule:
         raise HTTPException(404, '发布者不存在，请刷新列表')
-    linked = db.execute('SELECT 1 FROM accounts WHERE platform=? AND lower(username)=lower(?) LIMIT 1',
-                        (platform, username)).fetchone()
+    linked = db.execute(
+        sa.select(sa.literal(1))
+        .select_from(model.Account)
+        .where(model.Account.platform == platform, sa.func.lower(model.Account.username) == sa.func.lower(username))
+        .limit(1)
+    ).fetchone()
     return row or rule, rule['blocked'] if rule else [], bool(linked)
 
 
@@ -104,38 +141,44 @@ def save_rule(db, platform, row, blocked):
     if blocked != ['all'] and (set(blocked).difference(choices) or len(set(blocked)) != len(blocked)):
         raise HTTPException(422, '请选择当前平台的来源；全部来源不能与其他来源同时选择')
     if blocked:
-        db.execute('INSERT INTO publisher_rules VALUES(?,?,?,?) ON CONFLICT(platform,username) DO UPDATE SET label=excluded.label,blocked=excluded.blocked',
-                   (platform, row['username'].lower(), row['label'], pg_json([key for key in ('all', *choices) if key in blocked])))
+        rule = insert(model.PublisherRule).values(platform=platform, username=row['username'].lower(), label=row['label'],
+                                                  blocked=[key for key in ('all', *choices) if key in blocked])
+        db.execute(rule.on_conflict_do_update(index_elements=[model.PublisherRule.platform, model.PublisherRule.username],
+                                              set_=dict(label=rule.excluded.label, blocked=rule.excluded.blocked)))
     else:
-        db.execute('DELETE FROM publisher_rules WHERE platform=? AND username=?', (platform, row['username']))
+        db.execute(sa.delete(model.PublisherRule).where(model.PublisherRule.platform == platform, model.PublisherRule.username == row['username'].lower()))
 
 
 def scope(db, platform, usernames):
     rows = []
     rules = {}
-    db.execute('CREATE TEMP TABLE target_posts(id BIGINT PRIMARY KEY,post_key TEXT) ON COMMIT DROP')
+    target_posts.create(db.connection)
     for username in sorted({name.lower() for name in usernames}):
         row, blocked, linked = account(db, platform, username)
         if linked:
             raise HTTPException(409, f'@{username} 已关联人物，不能删除帖子')
-        if not db.execute('INSERT INTO target_posts SELECT id,post_key FROM posts WHERE platform=? AND lower(author)=?',
-                          (platform, username)).rowcount:
+        matches = sa.select(model.Post.id, model.Post.post_key).where(model.Post.platform == platform, sa.func.lower(model.Post.author) == username)
+        inserted = db.connection.execute(target_posts.insert().from_select(['id', 'post_key'], matches).execution_options(preserve_rowcount=True))
+        if inserted.rowcount == 0:
             raise HTTPException(409, f'@{username} 已没有帖子')
         rows.append(row)
         rules[username] = blocked
-    posts = db.execute('SELECT count(*) FROM target_posts').fetchone()[0]
-    db.execute('CREATE TEMP TABLE target_images(id BIGINT PRIMARY KEY,exclusive BOOLEAN NOT NULL) ON COMMIT DROP')
-    db.execute('''INSERT INTO target_images SELECT DISTINCT s.image_id,NOT EXISTS(
-        SELECT 1 FROM sources other WHERE other.image_id=s.image_id AND other.post_id NOT IN (SELECT id FROM target_posts))
-        FROM sources s WHERE s.post_id IN (SELECT id FROM target_posts)''')
-    exclusive, shared = db.execute('SELECT count(*) FILTER (WHERE exclusive),count(*) FILTER (WHERE NOT exclusive) FROM target_images').fetchone()
-    references = [dict(record) for record in db.execute('''SELECT coalesce(r.image_id,f.image_id) AS image_id,
-        r.id AS reference_id,p.name AS person FROM reference_images r JOIN people p ON p.id=r.person_id
-        LEFT JOIN faces f ON f.id=r.face_id WHERE coalesce(r.image_id,f.image_id) IN
-        (SELECT id FROM target_images WHERE exclusive) ORDER BY image_id,r.id''')]
+    posts = db.connection.scalar(sa.select(sa.func.count()).select_from(target_posts))
+    target_images.create(db.connection)
+    other = aliased(model.Source)
+    shared_source = sa.select(other.id).where(other.image_id == model.Source.image_id, other.post_id.not_in(purged_posts))
+    matches = sa.select(model.Source.image_id, ~shared_source.exists()).where(model.Source.post_id.in_(purged_posts)).distinct()
+    db.execute(target_images.insert().from_select(['id', 'exclusive'], matches))
+    exclusive, shared = db.execute(sa.select(sa.func.count().filter(target_images.c.exclusive), sa.func.count().filter(~target_images.c.exclusive))).fetchone()
+    reference = model.ReferenceImage
+    image = sa.func.coalesce(reference.image_id, model.Face.image_id).label('image_id')
+    references = [dict(row) for row in db.execute(sa.select(image, reference.id.label('reference_id'), model.Person.name.label('person'))
+                  .select_from(reference).join(model.Person, model.Person.id == reference.person_id)
+                  .outerjoin(model.Face, model.Face.id == reference.face_id).where(image.in_(exclusive_images)).order_by(image, reference.id))]
     digest = hashlib.sha256(json.dumps([platform, rules, references]).encode())
-    for query in ('SELECT * FROM target_posts ORDER BY id', 'SELECT * FROM target_images ORDER BY id',
-                  'SELECT id,image_id,post_id,media_key FROM sources WHERE post_id IN (SELECT id FROM target_posts) ORDER BY id'):
+    for query in (sa.select(target_posts).order_by(target_posts.c.id), sa.select(target_images).order_by(target_images.c.id),
+                  sa.select(model.Source.id, model.Source.image_id, model.Source.post_id, model.Source.media_key)
+                  .where(model.Source.post_id.in_(purged_posts)).order_by(model.Source.id)):
         for record in db.execute(query):
             digest.update(json.dumps(list(record)).encode())
     common = next(iter(rules.values()))
@@ -144,29 +187,39 @@ def scope(db, platform, usernames):
 
 
 def clean_reviews(db, platform, images):
-    exclusive = '(SELECT id FROM target_images WHERE exclusive)'
-    db.execute(f'''CREATE TEMP TABLE affected_snapshots ON COMMIT DROP AS SELECT batch,image_id FROM review_snapshots s
-        WHERE EXISTS(SELECT 1 FROM jsonb_array_elements(s.snapshot->'sources') source WHERE (source.value->>'platform')=?
-        AND (source.value->>'post_key') IN (SELECT post_key FROM target_posts)) OR
-        EXISTS(SELECT 1 FROM jsonb_array_elements(s.snapshot->'member_ids') member WHERE (member.value::text)::bigint IN {exclusive})''', (platform,))
-    batches = '(SELECT batch FROM affected_snapshots)'
-    if db.execute(f"SELECT 1 FROM review_batches WHERE id IN {batches} AND status='building'").fetchone():
+    snapshot = model.ReviewSnapshot
+    suggestion = model.ReviewSuggestion
+    sources = sa.func.jsonb_array_elements(snapshot.snapshot['sources']).table_valued(sa.column('value', JSONB))
+    members = sa.func.jsonb_array_elements_text(snapshot.snapshot['member_ids']).column_valued('member')
+    affected = sa.or_(sa.select(sources.c.value).where(sources.c.value['platform'].as_string() == platform,
+                      sources.c.value['post_key'].as_string().in_(purged_keys)).exists(),
+                      sa.select(members).where(sa.cast(members, sa.BigInteger).in_(exclusive_images)).exists())
+    affected_snapshots.create(db.connection)
+    db.execute(affected_snapshots.insert().from_select(['batch', 'image_id'], sa.select(snapshot.batch, snapshot.image_id).where(affected)))
+    batches = model.ReviewBatch.id.in_(sa.select(affected_snapshots.c.batch))
+    if db.connection.scalar(sa.select(model.ReviewBatch.id).where(batches, model.ReviewBatch.status == 'building').limit(1)):
         raise HTTPException(409, '相关审核包正在生成，请等待完成后重试')
-    db.execute(f"UPDATE review_batches SET expires=statement_timestamp() WHERE id IN {batches} AND status='ready'")
-    db.execute(f'''CREATE TEMP TABLE target_suggestions ON COMMIT DROP AS SELECT id,attachment FROM review_suggestions
-        WHERE image_id IN {exclusive} OR ((batch,image_id) IN (SELECT batch,image_id FROM affected_snapshots) AND payload->>'kind'='correct_source'
-        AND ((payload->>'post_id')::bigint) IN (SELECT id FROM target_posts))''')
-    db.execute('DELETE FROM review_result_keys WHERE suggestion IN (SELECT id FROM target_suggestions)')
-    db.execute('DELETE FROM review_suggestions WHERE id IN (SELECT id FROM target_suggestions)')
-    db.execute(f'DELETE FROM review_snapshots WHERE image_id IN {exclusive}')
-    attachments = '(SELECT attachment FROM target_suggestions WHERE attachment IS NOT NULL)'
-    db.execute(f'''DELETE FROM review_detections WHERE attachment IN {attachments} AND id NOT IN
-        (SELECT detection_id FROM review_suggestions WHERE detection_id IS NOT NULL)''')
-    db.execute(f'''DELETE FROM review_attachments WHERE digest IN {attachments} AND digest NOT IN
-        (SELECT attachment FROM review_suggestions WHERE attachment IS NOT NULL) AND digest NOT IN (SELECT attachment FROM review_detections)''')
+    db.execute(sa.update(model.ReviewBatch).where(batches, model.ReviewBatch.status == 'ready').values(expires=sa.func.statement_timestamp()))
+    snapshots = sa.select(affected_snapshots)
+    corrections = sa.and_(sa.tuple_(suggestion.batch, suggestion.image_id).in_(snapshots), suggestion.payload['kind'].as_string() == 'correct_source',
+                          suggestion.payload['post_id'].as_integer().in_(purged_posts))
+    target_suggestions.create(db.connection)
+    db.execute(target_suggestions.insert().from_select(['id', 'attachment'], sa.select(suggestion.id, suggestion.attachment).where(
+        sa.or_(suggestion.image_id.in_(exclusive_images), corrections))))
+    suggestions = sa.select(target_suggestions.c.id)
+    db.execute(sa.delete(model.ReviewResultKey).where(model.ReviewResultKey.suggestion.in_(suggestions)))
+    db.execute(sa.delete(suggestion).where(suggestion.id.in_(suggestions)))
+    db.execute(sa.delete(snapshot).where(snapshot.image_id.in_(exclusive_images)))
+    attachments = sa.select(target_suggestions.c.attachment).where(target_suggestions.c.attachment.is_not(None))
+    db.execute(sa.delete(model.ReviewDetection).where(model.ReviewDetection.attachment.in_(attachments),
+               model.ReviewDetection.id.not_in(sa.select(suggestion.detection_id).where(suggestion.detection_id.is_not(None)))))
+    db.execute(sa.delete(model.ReviewAttachment).where(model.ReviewAttachment.digest.in_(attachments),
+               model.ReviewAttachment.digest.not_in(sa.select(suggestion.attachment).where(suggestion.attachment.is_not(None))),
+               model.ReviewAttachment.digest.not_in(sa.select(model.ReviewDetection.attachment))))
     removed = {image['id'] for image in images}
-    keys = {row[0] for row in db.execute('SELECT post_key FROM target_posts')}
-    for batch, image_id, raw in db.execute('SELECT * FROM review_snapshots WHERE (batch,image_id) IN (SELECT batch,image_id FROM affected_snapshots)'):
+    keys = set(db.connection.scalars(purged_keys))
+    for batch, image_id, raw in db.execute(sa.select(snapshot.batch, snapshot.image_id, snapshot.snapshot)
+                                           .where(sa.tuple_(snapshot.batch, snapshot.image_id).in_(snapshots))):
         snapshot = raw
         snapshot['sources'] = [source for source in snapshot['sources']
                                if source['platform'] != platform or source['post_key'] not in keys]
@@ -174,17 +227,16 @@ def clean_reviews(db, platform, images):
             snapshot[field] = [identifier for identifier in snapshot[field] if identifier not in removed]
         snapshot['members'] = [member for member in snapshot['members'] if member['id'] not in removed]
         snapshot['pending_feedback'] = [entry for entry in snapshot['pending_feedback'] if entry['image_id'] not in removed]
-        db.execute('UPDATE review_snapshots SET snapshot=? WHERE batch=? AND image_id=?', (jsonb(snapshot), batch, image_id))
+        db.execute(sa.update(model.ReviewSnapshot).values(snapshot=snapshot).where(model.ReviewSnapshot.batch == batch, model.ReviewSnapshot.image_id == image_id))
 
 
 def purge(db, platform):
-    exclusive = '(SELECT id FROM target_images WHERE exclusive)'
-    posts = '(SELECT id FROM target_posts)'
-    faces = f'(SELECT id FROM faces WHERE image_id IN {exclusive})'
-    if db.execute(f'''SELECT 1 FROM tasks WHERE status='running' AND
-        (kind IN ('download','monitor','import') OR image_id IN {exclusive}) LIMIT 1''').fetchone():
+    faces = sa.select(model.Face.id).where(model.Face.image_id.in_(exclusive_images))
+    running = sa.select(model.Task.id).where(model.Task.status == 'running', sa.or_(model.Task.kind.in_(['download', 'monitor', 'import']),
+                                                                                   model.Task.image_id.in_(exclusive_images)))
+    if db.connection.scalar(running.limit(1)) is not None:
         raise HTTPException(409, '下载、导入或相关图片任务正在运行，请等待完成后重试')
-    images = db.execute(f'SELECT * FROM images WHERE id IN {exclusive}').fetchall()
+    images = db.execute(sa.select(model.Image).where(model.Image.id.in_(exclusive_images))).fetchall()
     clean_reviews(db, platform, images)
     if images:
         originals = {row['sha256']: [] for row in images}
@@ -193,18 +245,39 @@ def purge(db, platform):
                 originals[path.stem].append(path)
         for row in images:
             storage.queue_image_cleanup(db, row, originals[row['sha256']], thumbnail=True)
-    for table in ('directory_items', 'tasks'):
-        db.execute(f'DELETE FROM {table} WHERE image_id IN {exclusive}')
-    db.execute(f'DELETE FROM download_items WHERE image_id IN {exclusive} OR (platform=? AND post_key IN (SELECT post_key FROM target_posts))', (platform,))
-    db.execute('DELETE FROM download_item_errors WHERE platform=? AND post_key IN (SELECT post_key FROM target_posts)', (platform,))
-    db.execute(f'DELETE FROM review_history WHERE face_id IN {faces}')
-    db.execute(f'DELETE FROM duplicate_decisions WHERE a IN {exclusive} OR b IN {exclusive}')
-    db.execute(f'DELETE FROM faces WHERE image_id IN {exclusive}')
-    db.execute(f'DELETE FROM sources WHERE post_id IN {posts}')
-    db.execute(f'DELETE FROM posts WHERE id IN {posts}')
-    db.execute(f'DELETE FROM images WHERE id IN {exclusive}')
-    db.execute('DELETE FROM daily_picks WHERE group_id IN (SELECT group_id FROM dirty_groups) AND NOT EXISTS(SELECT 1 FROM images WHERE group_id=daily_picks.group_id)')
-    db.execute('DELETE FROM duplicate_groups WHERE id IN (SELECT group_id FROM dirty_groups) AND NOT EXISTS(SELECT 1 FROM images WHERE group_id=duplicate_groups.id)')
+    for table in (model.DirectoryItem, model.Task):
+        db.execute(sa.delete(table).where(table.image_id.in_(exclusive_images)))
+    item, error = model.DownloadItem, model.DownloadItemError
+    db.execute(sa.delete(item).where(sa.or_(item.image_id.in_(exclusive_images), sa.and_(item.platform == platform, item.post_key.in_(purged_keys)))))
+    db.execute(sa.delete(error).where(error.platform == platform, error.post_key.in_(purged_keys)))
+    db.execute(sa.delete(model.ReviewHistory).where(model.ReviewHistory.face_id.in_(faces)))
+    db.execute(sa.delete(model.DuplicateDecision).where(sa.or_(model.DuplicateDecision.a.in_(exclusive_images), model.DuplicateDecision.b.in_(exclusive_images))))
+    db.execute(sa.delete(model.Face).where(model.Face.image_id.in_(exclusive_images)))
+    db.execute(sa.delete(model.Source).where(model.Source.post_id.in_(purged_posts)))
+    db.execute(sa.delete(model.Post).where(model.Post.id.in_(purged_posts)))
+    db.execute(sa.delete(model.Image).where(model.Image.id.in_(exclusive_images)))
+    db.execute(
+        sa.delete(model.DailyPick).where(
+            model.DailyPick.group_id.in_(sa.select(model.DirtyGroup.group_id)),
+            sa.not_(
+                sa.select(sa.literal(1))
+                .select_from(model.Image)
+                .where(model.Image.group_id == model.DailyPick.group_id)
+                .exists()
+            ),
+        )
+    )
+    db.execute(
+        sa.delete(model.DuplicateGroup).where(
+            model.DuplicateGroup.id.in_(sa.select(model.DirtyGroup.group_id)),
+            sa.not_(
+                sa.select(sa.literal(1))
+                .select_from(model.Image)
+                .where(model.Image.group_id == model.DuplicateGroup.id)
+                .exists()
+            ),
+        )
+    )
 
 
 def install(app, admin):
@@ -213,16 +286,14 @@ def install(app, admin):
     @router.get('', response_model=PublisherPage)
     def list_publishers(platform: Platform, view: View = 'posts', search: str = '', page: int = Query(1, ge=1),
                         page_size: int = Query(30, ge=1, le=100)):
-        params = {'platform': platform, 'search': search.strip().removeprefix('@')}
-        with storage.connect() as db:
-            db.execute('BEGIN')
-            posts, rules = db.execute(LIST + 'SELECT count(*) FILTER (WHERE posts>0), count(*) FILTER (WHERE posts=0) FROM visible', params).fetchone()
+        visible = visible_publishers(platform, search.strip().removeprefix('@'))
+        with storage.connect(snapshot=True) as db:
+            posts, rules = db.execute(sa.select(sa.func.count().filter(visible.c.posts > 0), sa.func.count().filter(visible.c.posts == 0))).fetchone()
             total = posts if view == 'posts' else rules
             page = min(page, max(1, (total + page_size - 1) // page_size))
-            post_filter = 'posts>0' if view == 'posts' else 'posts=0'
-            rows = db.execute(LIST + f'''SELECT * FROM visible WHERE {post_filter}
-                ORDER BY posts DESC,lower(label),lower(username) LIMIT :limit OFFSET :offset''',
-                              {**params, 'limit': page_size, 'offset': (page-1)*page_size})
+            rows = db.execute(sa.select(visible).where(visible.c.posts > 0 if view == 'posts' else visible.c.posts == 0)
+                              .order_by(visible.c.posts.desc(), sa.func.lower(visible.c.label), sa.func.lower(visible.c.username))
+                              .limit(page_size).offset((page - 1) * page_size))
             return PublisherPage(items=[Publisher(**dict(row) | {'blocked': row['blocked'] or []}) for row in rows],
                                  posts_count=posts, rules_count=rules, page=page, page_size=page_size)
 
@@ -245,8 +316,7 @@ def install(app, admin):
 
     @router.post('/{platform}/batch-purge-preview', response_model=PurgePreview)
     def batch_preview(platform: Platform, body: PublisherSelection):
-        with storage.connect() as db:
-            db.execute('BEGIN')
+        with storage.connect(snapshot=True) as db:
             return scope(db, platform, body.usernames)[1]
 
     @router.get('/{platform}/{username}/purge-preview', response_model=PurgePreview)

@@ -1,13 +1,20 @@
 from typing import Literal
 
+import sqlalchemy as sa
+from .schema import Task
+
 
 Subtype = Literal['post', 'account', 'list', 'monitor_scheduled', 'monitor_now', 'monitor_initial',
                   'monitor_backfill', 'monitor', 'auto', 'highres', 'unknown', 'all_faces', 'import', 'restore', 'avatar', 'trash_restore', 'cache_restore']
 Tier = Literal['avatar', 'single', 'scheduled', 'bulk', 'maintenance']
 TIERS = ('avatar', 'single', 'scheduled', 'bulk', 'maintenance')
-NEXT_RANK = "(SELECT coalesce(max(queue_rank_at),0)+1 FROM tasks WHERE status IN ('queued','running'))"
-COMPUTE = "kind IN ('detect','rematch')"
 
 
 def priority(column):
-    return 'CASE ' + column + ' ' + ' '.join(f"WHEN '{tier}' THEN {rank}" for rank, tier in enumerate(TIERS)) + ' END'
+    return sa.case({tier: rank for rank, tier in enumerate(TIERS)}, value=column)
+
+
+def increment_result(task_id, outcome, **values):
+    count = sa.func.coalesce(Task.result[outcome].as_integer(), 0) + 1
+    result = Task.result.concat(sa.func.jsonb_build_object(sa.cast(outcome, sa.Text), count))
+    return sa.update(Task).where(Task.id == task_id).values(done=Task.done + 1, result=result, **values)

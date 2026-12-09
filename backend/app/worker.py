@@ -10,11 +10,16 @@ import json
 import subprocess
 import sys
 import tempfile
+import sqlalchemy as sa
+from sqlalchemy.orm import aliased
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from . import schema as model
 from .security import download_url
 from . import download_accounts, restore_batches
 import time
 from pathlib import Path
-from .db import DATA, connect, init, settings, unknown_sql, cleanup_deleted_files, ACTIVE_REFERENCE
+from .db import DATA, connect, init, settings, unknown_face, cleanup_deleted_files, active_reference
 from .vision import (
     Vision,
     MODEL_VERSION,
@@ -25,33 +30,30 @@ from .vision import (
     release_idle_memory,
 )
 from .importer import EXTENSIONS, import_file, safe_directory
-from .download_round import KINDS as DOWNLOAD_KINDS, ROUND_SECONDS, EMPTY_RESULT, STALL_LIMIT, DownloadRound, RoundProgress, YieldRound, cleanup_ready, item_error_summary
-from .task_queue import COMPUTE, priority
-from .database import jsonb
+from .download_round import KINDS as DOWNLOAD_KINDS, ROUND_SECONDS, EMPTY_RESULT, STALL_LIMIT, RoundProgress, YieldRound, cleanup_ready, item_error_summary
+from .task_queue import priority
 
 
 def rematch(task):
     started = time.monotonic()
     refresh_all = task["payload"].get("refresh_all", False)
-    scope = "faces.ignored=false" if refresh_all else unknown_sql()
-    eligible = f"{scope} AND embedding IS NOT NULL"
+    eligible = sa.and_(~model.Face.ignored if refresh_all else unknown_face, model.Face.embedding.is_not(None))
     if refresh_all:
-        eligible += " AND length(embedding)>0"
+        eligible = sa.and_(eligible, sa.func.length(model.Face.embedding) > 0)
     while True:
         with connect(True) as db:
             config = settings(db)
             version = int(config["reference_version"])
             refs = db.execute(
-                f"SELECT person_id,embedding,model_version FROM reference_images WHERE model_version=? AND {ACTIVE_REFERENCE}",
-                (MODEL_VERSION,),
+                sa.select(
+                    model.ReferenceImage.person_id, model.ReferenceImage.embedding, model.ReferenceImage.model_version
+                ).where(model.ReferenceImage.model_version == MODEL_VERSION, active_reference),
             ).fetchall()
             faces = db.execute(
-                f"SELECT * FROM faces WHERE image_id=? AND {eligible}",
-                (task["image_id"],),
+                sa.select(model.Face).where(model.Face.image_id == task["image_id"], eligible),
             ).fetchall()
             db.execute(
-                "UPDATE tasks SET target_version=?,stage='匹配人物',total=?,done=0,speed=0 WHERE id=?",
-                (version, len(faces), task["id"]),
+                sa.update(model.Task).values(target_version=version, stage='匹配人物', total=len(faces), done=0, speed=0).where(model.Task.id == task['id']),
             )
         for index, face in enumerate(faces, start=1):
             if cancelled(task["id"]):
@@ -68,16 +70,14 @@ def rematch(task):
             )
             with connect(True) as db:
                 if db.execute(
-                    "SELECT cancel_requested FROM tasks WHERE id=?", (task["id"],)
+                    sa.select(model.Task.cancel_requested).where(model.Task.id == task['id'])
                 ).fetchone()[0]:
                     db.execute(
-                        "UPDATE tasks SET status='cancelled',finished_at=statement_timestamp(),stage='已取消' WHERE id=?",
-                        (task["id"],),
+                        sa.update(model.Task).values(status='cancelled', finished_at=sa.func.statement_timestamp(), stage='已取消').where(model.Task.id == task['id']),
                     )
                     return
                 db.execute(
-                    "UPDATE tasks SET done=?,speed=? WHERE id=?",
-                    (index, index / max(time.monotonic() - started, 0.01), task["id"]),
+                    sa.update(model.Task).values(done=index, speed=index / max(time.monotonic() - started, 0.01)).where(model.Task.id == task['id']),
                 )
                 # References (including deleted people) may change while scoring.
                 # Discard that result and let the next pass use current references.
@@ -90,27 +90,24 @@ def rematch(task):
                 if not person_changed and face["candidates"] == result:
                     continue
                 db.execute(
-                    f"UPDATE faces SET candidates=?,person_id=?,revision=revision+? WHERE id=? AND revision=? AND {eligible}",
-                    (jsonb(result), saved_person, int(person_changed), face["id"], face["revision"]),
+                    sa.update(model.Face).where(model.Face.id == face["id"], model.Face.revision == face["revision"], eligible)
+                      .values(candidates=result, person_id=saved_person, revision=model.Face.revision + int(person_changed)),
                 )
         with connect(True) as db:
             if db.execute(
-                "SELECT cancel_requested FROM tasks WHERE id=?", (task["id"],)
+                sa.select(model.Task.cancel_requested).where(model.Task.id == task['id'])
             ).fetchone()[0]:
                 raise DetectionCancelled()
             latest = int(settings(db)["reference_version"])
             remaining = db.execute(
-                f"SELECT 1 FROM faces WHERE image_id=? AND {eligible}",
-                (task["image_id"],),
+                sa.select(model.Face.id).where(model.Face.image_id == task["image_id"], eligible).limit(1),
             ).fetchone()
             db.execute(
-                "UPDATE tasks SET processed_version=?,done=total WHERE id=?",
-                (version, task["id"]),
+                sa.update(model.Task).values(processed_version=version, done=model.Task.total).where(model.Task.id == task['id']),
             )
             if latest <= version or not remaining:
                 db.execute(
-                    "UPDATE tasks SET status='done',finished_at=statement_timestamp(),stage='已完成' WHERE id=?",
-                    (task["id"],),
+                    sa.update(model.Task).values(status='done', finished_at=sa.func.statement_timestamp(), stage='已完成').where(model.Task.id == task['id']),
                 )
                 return
             # Reuse this same running task when references changed during work.
@@ -128,10 +125,21 @@ def box_match(first, second):
 
 
 def store_detections(db, image_id, detections, *, replace_manual):
-    db.execute('''DELETE FROM faces WHERE image_id=? AND locked=false AND person_id IS NULL AND ignored=false
-        AND length(embedding)>0''', (image_id,))
+    db.execute(
+        sa.delete(model.Face).where(
+            model.Face.image_id == image_id,
+            model.Face.locked.is_(False),
+            model.Face.person_id.is_(None),
+            model.Face.ignored.is_(False),
+            sa.func.length(model.Face.embedding) > 0,
+        )
+    )
     manual, protected = {}, []
-    for face in db.execute('SELECT id,box,ignored,length(embedding) AS features FROM faces WHERE image_id=?', (image_id,)):
+    for face in db.execute(
+        sa.select(
+            model.Face.id, model.Face.box, model.Face.ignored, sa.func.length(model.Face.embedding).label('features')
+        ).where(model.Face.image_id == image_id)
+    ):
         box = face['box']
         if replace_manual and not face['ignored'] and not face['features']:
             manual[face['id']] = box
@@ -147,11 +155,16 @@ def store_detections(db, image_id, detections, *, replace_manual):
             continue
         box, embedding = pending.pop(index)
         del manual[face_id]
-        db.execute('''UPDATE faces SET box=?,embedding=?,model_version=?,candidates='[]'::jsonb,revision=revision+1
-            WHERE id=?''', (box, embedding, MODEL_VERSION, face_id))
+        db.execute(
+            sa.update(model.Face)
+            .where(model.Face.id == face_id)
+            .values(
+                box=box, embedding=embedding, model_version=MODEL_VERSION, candidates=[], revision=model.Face.revision + 1
+            )
+        )
         adopted.append(box)
-    db.executemany('INSERT INTO faces(image_id,box,embedding,model_version) VALUES(?,?,?,?)',
-                   ((image_id, box, embedding, MODEL_VERSION) for box, embedding in pending.values()
+    db.executemany(sa.insert(model.Face),
+                   (dict(image_id=image_id, box=box, embedding=embedding, model_version=MODEL_VERSION) for box, embedding in pending.values()
                     if not any(box_match(box, old) for old in adopted)))
 
 
@@ -160,7 +173,7 @@ def detect(task):
     mode = task["payload"].get("mode", "auto")
     with connect() as db:
         row = db.execute(
-            "SELECT * FROM images WHERE id=?", (task["image_id"],)
+            sa.select(model.Image).where(model.Image.id == task['image_id'])
         ).fetchone()
         detection_threshold = float(settings(db)["detection_threshold"])
     from .media_cache import asset
@@ -168,40 +181,33 @@ def detect(task):
         faces = Vision().detect(path, mode=mode, cancel=lambda: cancelled(task["id"]), threshold=detection_threshold)
     with connect(True) as db:
         if db.execute(
-            "SELECT cancel_requested FROM tasks WHERE id=?", (task["id"],)
+            sa.select(model.Task.cancel_requested).where(model.Task.id == task['id'])
         ).fetchone()[0]:
             raise DetectionCancelled()
         store_detections(db, row['id'], faces, replace_manual=mode == 'highres')
         db.execute(
-            "UPDATE images SET detection='done',error=NULL WHERE id=?", (row["id"],)
+            sa.update(model.Image).values(detection='done', error=None).where(model.Image.id == row['id'])
         )
         version = int(settings(db)["reference_version"])
-        scope = (
-            "ignored=false AND embedding IS NOT NULL AND length(embedding)>0"
-            if mode == "highres"
-            else f"{unknown_sql()} AND embedding IS NOT NULL AND length(embedding)>0"
-        )
-        db.execute(
-            f"""
-            INSERT INTO tasks(kind,image_id,target_version,tier)
-            SELECT 'rematch', image_id, ?, tier FROM tasks WHERE id=?
-            AND EXISTS(SELECT 1 FROM faces WHERE image_id=? AND {scope})
-            ON CONFLICT(image_id) WHERE kind='rematch' AND status IN ('queued','running')
-            DO UPDATE SET target_version=excluded.target_version,
-                tier=CASE WHEN {priority('excluded.tier')} < {priority('tasks.tier')} THEN excluded.tier ELSE tasks.tier END
-            """,
-            (version, task['id'], row["id"]),
-        )
+        scope = ~model.Face.ignored if mode == 'highres' else unknown_face
+        eligible = sa.select(model.Face.id).where(model.Face.image_id == row['id'], scope, sa.func.length(model.Face.embedding) > 0)
+        selected = (sa.select(sa.literal('rematch'), model.Task.image_id, sa.literal(version), model.Task.tier)
+                    .where(model.Task.id == task['id'], eligible.exists()))
+        rematch_task = pg_insert(model.Task).from_select(['kind', 'image_id', 'target_version', 'tier'], selected)
+        incoming = rematch_task.excluded
+        db.execute(rematch_task.on_conflict_do_update(index_elements=[model.Task.image_id],
+                   index_where=sa.and_(model.Task.kind == 'rematch', model.Task.status.in_(['queued', 'running'])),
+                   set_=dict(target_version=incoming.target_version,
+                             tier=sa.case((priority(incoming.tier) < priority(model.Task.tier), incoming.tier), else_=model.Task.tier))))
         if mode == "highres":
             # Detection and matching are serialized per image. Upgrade any queued
             # rematch in place so deduplication cannot lose the full refresh request.
             db.execute(
-                "UPDATE tasks SET payload=jsonb_set(payload,'{refresh_all}','true'::jsonb),target_version=? WHERE kind='rematch' AND image_id=? AND status='queued'",
-                (version, row["id"]),
+                sa.update(model.Task).where(model.Task.kind == 'rematch', model.Task.image_id == row['id'], model.Task.status == 'queued')
+                  .values(payload=model.Task.payload.concat({'refresh_all': True}), target_version=version),
             )
         db.execute(
-            "UPDATE tasks SET done=1,total=1,speed=? WHERE id=?",
-            (1 / max(time.monotonic() - started, 0.01), task["id"]),
+            sa.update(model.Task).values(done=1, total=1, speed=1 / max(time.monotonic() - started, 0.01)).where(model.Task.id == task['id']),
         )
 
 
@@ -209,7 +215,7 @@ def cancelled(task_id):
     with connect() as db:
         return bool(
             db.execute(
-                "SELECT cancel_requested FROM tasks WHERE id=?", (task_id,)
+                sa.select(model.Task.cancel_requested).where(model.Task.id == task_id)
             ).fetchone()[0]
         )
 
@@ -351,8 +357,14 @@ def _import_task(task, attempt=None):
     errors = []
     with connect(True) as db:
         db.execute(
-            "UPDATE tasks SET stage='导入图片',total=?,done=0,result=? || result WHERE id=?",
-            (len(paths), jsonb(EMPTY_RESULT), task["id"]),
+            sa.update(model.Task)
+            .where(model.Task.id == task['id'])
+            .values(
+                stage='导入图片',
+                total=len(paths),
+                done=0,
+                result=sa.literal(EMPTY_RESULT, type_=model.Task.result.type).concat(model.Task.result),
+            ),
         )
     for index, path in enumerate(paths):
         if cancelled(task["id"]):
@@ -376,13 +388,13 @@ def _import_task(task, attempt=None):
             errors.append(f"{path.name}: {type(error).__name__}")
         with connect(True) as db:
             db.execute(
-                "UPDATE tasks SET done=?,speed=?,error=? WHERE id=?",
-                (
-                    index + 1,
-                    (index + 1) / max(time.monotonic() - started, 0.01),
-                    "\n".join(errors) or None,
-                    task["id"],
-                ),
+                sa.update(model.Task)
+                .values(
+                    done=index + 1,
+                    speed=(index + 1) / max(time.monotonic() - started, 0.01),
+                    error='\n'.join(errors) or None,
+                )
+                .where(model.Task.id == task['id']),
             )
     if errors:
         raise ValueError(
@@ -397,18 +409,35 @@ def restore_task(task):
     import shutil
 
     with connect() as db:
-        row = db.execute("SELECT * FROM images WHERE id=?", (task["image_id"],)).fetchone()
-        locations = [r[0] for r in db.execute("SELECT path FROM import_locations WHERE image_id=? ORDER BY path", (task["image_id"],))]
-        urls = [r[0] for r in db.execute("SELECT p.url FROM sources s JOIN posts p ON p.id=s.post_id WHERE s.image_id=? AND p.url IS NOT NULL GROUP BY p.url ORDER BY min(p.id)", (task["image_id"],))]
+        row = db.execute(sa.select(model.Image).where(model.Image.id == task['image_id'])).fetchone()
+        locations = [
+            r[0]
+            for r in db.execute(
+                sa.select(model.ImportLocation.path)
+                .where(model.ImportLocation.image_id == task['image_id'])
+                .order_by(model.ImportLocation.path)
+            )
+        ]
+        urls = [
+            r[0]
+            for r in db.execute(
+                sa.select(model.Post.url)
+                .select_from(model.Source)
+                .join(model.Post, model.Post.id == model.Source.post_id)
+                .where(model.Source.image_id == task['image_id'], model.Post.url.is_not(None))
+                .group_by(model.Post.url)
+                .order_by(sa.func.min(model.Post.id))
+            )
+        ]
     if not row:
         raise ValueError("图片记录不存在")
     if not row["hidden"]:
         with connect(True) as db:
-            db.execute("UPDATE tasks SET status='done',stage='已恢复',finished_at=statement_timestamp() WHERE id=?", (task["id"],))
+            db.execute(sa.update(model.Task).values(status='done', stage='已恢复', finished_at=sa.func.statement_timestamp()).where(model.Task.id == task['id']))
         return
     with connect(True) as db:
-        db.execute("UPDATE tasks SET stage='查找原文件',total=1 WHERE id=?", (task["id"],))
-        db.execute('INSERT INTO pending_restore_checks VALUES(?) ON CONFLICT DO NOTHING', (row['id'],))
+        db.execute(sa.update(model.Task).values(stage='查找原文件', total=1).where(model.Task.id == task['id']))
+        db.execute(pg_insert(model.PendingRestoreCheck).values(image_id=row['id']).on_conflict_do_nothing())
     try:
         for path in (DATA / "originals").glob(row["sha256"] + ".*"):
             if restore_file(task, path):
@@ -441,7 +470,7 @@ def restore_task(task):
                 raise DetectionCancelled()
             with tempfile.TemporaryDirectory(dir=DATA / "downloads", prefix="restore-remote-") as attempt:
                 with connect(True) as db:
-                    db.execute("UPDATE tasks SET stage='重新获取原图' WHERE id=?", (task["id"],))
+                    db.execute(sa.update(model.Task).values(stage='重新获取原图').where(model.Task.id == task['id']))
                 try:
                     directory = download_media(task, {"url": url}, Path(attempt), restore_id=row["id"])
                 except ValueError as error:
@@ -456,10 +485,10 @@ def restore_task(task):
     finally:
         # Even an interrupted/failed asset write remains eligible for cleanup.
         with connect(True) as db:
-            current = db.execute("SELECT * FROM images WHERE id=?", (task["image_id"],)).fetchone()
+            current = db.execute(sa.select(model.Image).where(model.Image.id == task['image_id'])).fetchone()
             if current and current["hidden"]:
                 queue_image_cleanup(db, current)
-            db.execute('DELETE FROM pending_restore_checks WHERE image_id=?', (row['id'],))
+            db.execute(sa.delete(model.PendingRestoreCheck).where(model.PendingRestoreCheck.image_id == row['id']))
 
 
 def uses_download_round(task):
@@ -468,27 +497,30 @@ def uses_download_round(task):
 
 def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor", "avatar", "credential_test")):
     with connect(True) as db:
-        placeholders = ",".join("?" for _ in kinds)
-        compute = {'detect', 'rematch'}
-        if set(kinds) <= compute:
-            scope, tie_break = COMPUTE, "(t.kind='rematch') DESC,t.id"
-        elif compute.isdisjoint(kinds):
-            scope, tie_break = f'NOT ({COMPUTE})', 't.queue_rank_at,t.id'
-        else:
-            scope, tie_break = 'TRUE', "(t.kind='rematch') DESC,CASE WHEN t.kind NOT IN ('detect','rematch') THEN t.queue_rank_at END,t.id"
-        eligible = f"""(t.download_platform IS NOT NULL OR t.download_after IS NULL OR t.download_after<=statement_timestamp()) AND {download_accounts.ACCOUNT_READY}
-            AND (t.kind NOT IN ('detect','rematch') OR EXISTS(SELECT 1 FROM images i WHERE i.id=t.image_id AND i.hidden=false))
-            AND NOT EXISTS (SELECT 1 FROM tasks prior WHERE prior.image_id=t.image_id
-                AND prior.status IN ('queued','running') AND prior.id<t.id)
-            AND NOT EXISTS (SELECT 1 FROM tasks running WHERE running.image_id=t.image_id AND running.status='running')"""
-        task = db.execute(f"""SELECT t.* FROM tasks t WHERE t.status='queued' AND {scope}
-            AND t.kind IN ({placeholders}) AND {eligible}
-            ORDER BY {priority('t.tier')},{tie_break} LIMIT 1 FOR UPDATE OF t SKIP LOCKED""", kinds).fetchone()
+        task_table = model.Task
+        compute = ('detect', 'rematch')
+        order = [priority(task_table.tier)]
+        if set(kinds).intersection(compute):
+            order.append((task_table.kind == 'rematch').desc())
+        if not set(kinds).issubset(compute):
+            order.append(sa.case((task_table.kind.not_in(compute), task_table.queue_rank_at))
+                         if set(kinds).intersection(compute) else task_table.queue_rank_at)
+        other = aliased(task_table)
+        competing = sa.select(other.id).where(other.image_id == task_table.image_id).correlate(task_table)
+        visible = sa.select(model.Image.id).where(model.Image.id == task_table.image_id, ~model.Image.hidden).exists()
+        eligible = sa.and_(sa.or_(task_table.download_platform.is_not(None), task_table.download_after.is_(None),
+                                  task_table.download_after <= sa.func.statement_timestamp()),
+                           download_accounts.account_ready(task_table), sa.or_(task_table.kind.not_in(compute), visible),
+                           ~competing.where(other.status.in_(['queued', 'running']), other.id < task_table.id).exists(),
+                           ~competing.where(other.status == 'running').exists())
+        queued = sa.select(task_table).where(task_table.status == 'queued', eligible).limit(1).with_for_update(of=task_table, skip_locked=True)
+        task = db.execute(queued.where(task_table.kind.in_(kinds)).order_by(*order, task_table.id)).fetchone()
         if task and 'rematch' in kinds and task['tier'] != 'avatar':
-            prerequisite = db.execute(f"""SELECT t.* FROM tasks d JOIN tasks t ON t.image_id=d.image_id
-                WHERE d.kind='detect' AND d.tier='single' AND d.subtype='highres' AND d.status='queued'
-                AND t.kind='rematch' AND t.tier='maintenance' AND t.status='queued' AND t.id<d.id
-                AND {eligible} ORDER BY t.id LIMIT 1""").fetchone()
+            highres = aliased(task_table)
+            prerequisite = db.execute(queued.join(highres, highres.image_id == task_table.image_id).where(
+                highres.kind == 'detect', highres.tier == 'single', highres.subtype == 'highres', highres.status == 'queued',
+                task_table.kind == 'rematch', task_table.tier == 'maintenance', task_table.id < highres.id,
+            ).order_by(task_table.id)).fetchone()
             if prerequisite and (task['tier'] != 'single' or task['kind'] != 'rematch' or prerequisite['id'] < task['id']):
                 task = prerequisite
         if not task:
@@ -503,18 +535,32 @@ def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor"
                     task['_account_error'] = str(error)
             task['rounds'] += 1
             task['_deadline'] = time.monotonic() + ROUND_SECONDS
-            db.execute("""UPDATE tasks SET status='running',rounds=?,round_started_at=statement_timestamp(),
-                runtime_seconds=CASE WHEN rounds=0 OR stage='等待重试' THEN 0 ELSE runtime_seconds END,
-                started_at=CASE WHEN rounds=0 OR stage='等待重试' THEN statement_timestamp() ELSE started_at END,
-                finished_at=NULL,stage=CASE WHEN subtype='cache_restore' THEN '恢复缓存原图' ELSE '下载并导入' END,speed=0,
-                done=CASE WHEN rounds=0 THEN 0 ELSE done END,total=0,
-                result=CASE WHEN rounds=0 OR result='{}'::jsonb THEN ? ELSE result END WHERE id=?""",
-                       (task['rounds'], jsonb(EMPTY_RESULT), task['id']))
+            first = task_table.rounds == 0
+            restarting = sa.or_(first, task_table.stage == '等待重试')
+            now = sa.func.statement_timestamp()
+            db.execute(sa.update(task_table).where(task_table.id == task['id']).values(
+                status='running', rounds=task['rounds'], round_started_at=now, finished_at=None,
+                runtime_seconds=sa.case((restarting, 0), else_=task_table.runtime_seconds),
+                started_at=sa.case((restarting, now), else_=task_table.started_at),
+                stage=sa.case((task_table.subtype == 'cache_restore', '恢复缓存原图'), else_='下载并导入'),
+                speed=0, done=sa.case((first, 0), else_=task_table.done), total=0,
+                result=sa.case((sa.or_(first, task_table.result == {}), sa.literal(EMPTY_RESULT, type_=task_table.result.type)),
+                               else_=task_table.result)))
             task['_progress'] = RoundProgress.read(db, task['id'])
             return task
         db.execute(
-            "UPDATE tasks SET status='running',runtime_seconds=CASE WHEN started_at IS NULL THEN 0 ELSE runtime_seconds END,started_at=coalesce(started_at,statement_timestamp()),finished_at=NULL,stage=?,done=0,speed=0,total=CASE WHEN kind='detect' THEN 1 ELSE 0 END WHERE id=?",
-            ("检测人脸" if task["kind"] == "detect" else "开始处理", task["id"]),
+            sa.update(model.Task)
+            .values(
+                status='running',
+                runtime_seconds=sa.case((model.Task.started_at.is_(None), 0), else_=model.Task.runtime_seconds),
+                started_at=sa.func.coalesce(model.Task.started_at, sa.func.statement_timestamp()),
+                finished_at=None,
+                stage='检测人脸' if task['kind'] == 'detect' else '开始处理',
+                done=0,
+                speed=0,
+                total=sa.case((model.Task.kind == 'detect', 1), else_=0),
+            )
+            .where(model.Task.id == task['id']),
         )
         return task
 
@@ -528,9 +574,17 @@ def step():
 
 
 def requeue_round(db, task_id, after=None):
-    db.execute("""UPDATE tasks SET status='queued',finished_at=NULL,stage=?,download_after=?,speed=0
-        WHERE id=? AND status='running' AND cancel_requested=false""",
-        ('等待下载账号恢复' if after is not None else '等待下一轮', after, task_id))
+    db.execute(
+        sa.update(model.Task)
+        .values(
+            status='queued',
+            finished_at=None,
+            stage='等待下载账号恢复' if after is not None else '等待下一轮',
+            download_after=after,
+            speed=0,
+        )
+        .where(model.Task.id == task_id, model.Task.status == 'running', model.Task.cancel_requested.is_(False))
+    )
 
 
 def execute_download(task):
@@ -551,8 +605,11 @@ def execute_download(task):
     except Exception as exc:
         status, error = 'failed', str(exc) if isinstance(exc, ValueError) else type(exc).__name__
     with connect(True) as db:
-        row = db.execute("SELECT cancel_requested FROM tasks WHERE id=? AND rounds=? AND status='running'",
-                         (task['id'], task['rounds'])).fetchone()
+        row = db.execute(
+            sa.select(model.Task.cancel_requested).where(
+                model.Task.id == task['id'], model.Task.rounds == task['rounds'], model.Task.status == 'running'
+            )
+        ).fetchone()
         if not row:
             return
         round_pause = None
@@ -568,7 +625,7 @@ def execute_download(task):
                 return
             progress = RoundProgress.read(db, task['id'])
             stalled = 0 if progress.advanced_from(task['_progress']) else task['stalled_rounds'] + 1
-            db.execute('UPDATE tasks SET stalled_rounds=? WHERE id=?', (stalled, task['id']))
+            db.execute(sa.update(model.Task).values(stalled_rounds=stalled).where(model.Task.id == task['id']))
             if stalled < STALL_LIMIT:
                 requeue_round(db, task['id'], round_pause)
                 return
@@ -576,8 +633,17 @@ def execute_download(task):
         elif status == 'done' and (error := item_error_summary(db, task['id'])):
             status = 'failed'
         stage = {'done': '已完成', 'cancelled': '已取消', 'failed': '处理失败'}[status]
-        db.execute("""UPDATE tasks SET status=?,stage=?,error=?,total=CASE WHEN ?='done' THEN done ELSE total END,
-            finished_at=statement_timestamp() WHERE id=?""", (status, stage, error, status, task['id']))
+        db.execute(
+            sa.update(model.Task)
+            .values(
+                status=status,
+                stage=stage,
+                error=error,
+                total=sa.case((status == 'done', model.Task.done), else_=model.Task.total),
+                finished_at=sa.func.statement_timestamp(),
+            )
+            .where(model.Task.id == task['id'])
+        )
         if task['kind'] == 'monitor':
             from .monitors import finish
             finish(db, task)
@@ -608,18 +674,26 @@ def execute(task):
             import_task(task)
         with connect(True) as db:
             db.execute(
-                "UPDATE tasks SET status=CASE WHEN cancel_requested=true THEN 'cancelled' ELSE 'done' END,finished_at=statement_timestamp(),stage=CASE WHEN cancel_requested=true THEN '已取消' ELSE '已完成' END WHERE id=?",
-                (task["id"],),
+                sa.update(model.Task)
+                .values(
+                    status=sa.case((model.Task.cancel_requested.is_(True), 'cancelled'), else_='done'),
+                    finished_at=sa.func.statement_timestamp(),
+                    stage=sa.case((model.Task.cancel_requested.is_(True), '已取消'), else_='已完成'),
+                )
+                .where(model.Task.id == task['id']),
             )
     except download_accounts.AccountPaused as paused:
         with connect(True) as db:
             requeue_round(db, task['id'], paused.until)
-            db.execute("UPDATE tasks SET status='cancelled',stage='已取消',finished_at=statement_timestamp() WHERE id=? AND cancel_requested=true", (task['id'],))
+            db.execute(
+                sa.update(model.Task)
+                .values(status='cancelled', stage='已取消', finished_at=sa.func.statement_timestamp())
+                .where(model.Task.id == task['id'], model.Task.cancel_requested.is_(True))
+            )
     except DetectionCancelled:
         with connect(True) as db:
             db.execute(
-                "UPDATE tasks SET status='cancelled',finished_at=statement_timestamp(),stage='已取消' WHERE id=?",
-                (task["id"],),
+                sa.update(model.Task).values(status='cancelled', finished_at=sa.func.statement_timestamp(), stage='已取消').where(model.Task.id == task['id']),
             )
     except Exception as error:
         with connect(True) as db:
@@ -627,13 +701,11 @@ def execute(task):
                 str(error) if isinstance(error, ValueError) else type(error).__name__
             )
             db.execute(
-                "UPDATE tasks SET status='failed',finished_at=statement_timestamp(),stage='处理失败',error=? WHERE id=?",
-                (message, task["id"]),
+                sa.update(model.Task).values(status='failed', finished_at=sa.func.statement_timestamp(), stage='处理失败', error=message).where(model.Task.id == task['id']),
             )
             if task["kind"] == "detect":
                 db.execute(
-                    "UPDATE images SET detection='failed',error=? WHERE id=?",
-                    (message, task["image_id"]),
+                    sa.update(model.Image).values(detection='failed', error=message).where(model.Image.id == task['image_id']),
                 )
     return True
 
@@ -656,12 +728,16 @@ def restore_originals_round(task):
             raise YieldRound()
         if cache.free_bytes(DATA / 'originals') <= low:
             with connect(True) as db:
-                db.execute("UPDATE tasks SET result=jsonb_set(result,'{low_water}','true'::jsonb) WHERE id=?", (task['id'],))
+                db.execute(sa.update(model.Task).where(model.Task.id == task['id']).values(result=model.Task.result.concat({'low_water': True})))
                 restore_batches.finish_empty(db, batch, low_water=True)
             return
         with connect() as db:
-            pending = db.execute('SELECT image_id FROM restore_pending WHERE batch_id=? AND source=? ORDER BY image_id LIMIT 1',
-                                 (batch, source)).fetchone()
+            pending = db.execute(
+                sa.select(model.RestorePending.image_id)
+                .where(model.RestorePending.batch_id == batch, model.RestorePending.source == source)
+                .order_by(model.RestorePending.image_id)
+                .limit(1)
+            ).fetchone()
         if not pending:
             return
         image_id = pending['image_id']
@@ -758,11 +834,23 @@ def cleanup_asset_temporaries():
 
 def recover_tasks():
     with connect(True) as db:
-        db.execute("UPDATE tasks SET runtime_seconds=NULL WHERE status='running'")
-        for row in db.execute("SELECT id FROM tasks WHERE (kind IN ('download','monitor') OR subtype='cache_restore') AND status='running' AND cancel_requested=false").fetchall():
+        db.execute(sa.update(model.Task).values(runtime_seconds=None).where(model.Task.status == 'running'))
+        for row in db.execute(
+            sa.select(model.Task.id).where(
+                sa.or_(model.Task.kind.in_(['download', 'monitor']), model.Task.subtype == 'cache_restore'),
+                model.Task.status == 'running',
+                model.Task.cancel_requested.is_(False),
+            )
+        ).fetchall():
             requeue_round(db, row['id'])
         db.execute(
-            "UPDATE tasks SET status=CASE WHEN cancel_requested=true THEN 'cancelled' ELSE 'queued' END,stage=CASE WHEN cancel_requested=true THEN '已取消' ELSE '等待处理' END,finished_at=CASE WHEN cancel_requested=true THEN statement_timestamp() ELSE NULL END WHERE status='running'"
+            sa.update(model.Task)
+            .values(
+                status=sa.case((model.Task.cancel_requested.is_(True), 'cancelled'), else_='queued'),
+                stage=sa.case((model.Task.cancel_requested.is_(True), '已取消'), else_='等待处理'),
+                finished_at=sa.case((model.Task.cancel_requested.is_(True), sa.func.statement_timestamp()), else_=None),
+            )
+            .where(model.Task.status == 'running')
         )
 
 

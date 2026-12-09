@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 from datetime import datetime
 
 import pytest
@@ -59,7 +60,7 @@ def test_round_start_advances_independently(client, ready_accounts):
     worker.claim()
     first = '2020-01-01T00:00:00Z'
     with db.connect(True) as conn:
-        conn.execute("UPDATE tasks SET started_at=?,round_started_at=statement_timestamp() - interval '2 minutes' WHERE id=?", (first, task_id))
+        fixture_sql(conn, "UPDATE tasks SET started_at=%s,round_started_at=statement_timestamp() - interval '2 minutes' WHERE id=%s", (first, task_id))
         worker.requeue_round(conn, task_id)
     paused = record(client)
     assert 120 <= paused['elapsed_seconds'] <= 121
@@ -74,7 +75,7 @@ def test_round_start_advances_independently(client, ready_accounts):
 
 def test_directory_task_has_no_round_time(client):
     with db.connect(True) as conn:
-        conn.execute("INSERT INTO tasks(kind) VALUES('import')")
+        fixture_sql(conn, "INSERT INTO tasks(kind) VALUES('import')")
     worker.claim()
     assert record(client)['started_at'] is not None
     assert record(client)['round_started_at'] is None

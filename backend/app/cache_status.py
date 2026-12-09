@@ -3,6 +3,11 @@ import os
 import time
 from typing import Literal, NotRequired, TypedDict
 
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from . import schema as model
+from .upserts import replace_on_conflict
 from . import db as storage
 
 
@@ -78,17 +83,30 @@ class CacheStatus(TypedDict):
 
 
 def latest_restore(db):
-    from .download_accounts import ACCOUNT_READY
-    batch = db.execute('''SELECT id,legacy_task FROM restore_batches ORDER BY EXISTS(SELECT 1 FROM restore_sources s
-        JOIN tasks t ON t.id=s.task_id WHERE s.batch_id=restore_batches.id AND t.status IN ('queued','running')) DESC,id DESC LIMIT 1''').fetchone()
+    from .download_accounts import account_ready
+    batch = db.execute(
+        sa.select(model.RestoreBatch.id, model.RestoreBatch.legacy_task)
+        .order_by(
+            sa.select(sa.literal(1))
+            .select_from(model.RestoreSource)
+            .join(model.Task, model.Task.id == model.RestoreSource.task_id)
+            .where(model.RestoreSource.batch_id == model.RestoreBatch.id, model.Task.status.in_(['queued', 'running']))
+            .exists()
+            .desc(),
+            model.RestoreBatch.id.desc(),
+        )
+        .limit(1)
+    ).fetchone()
     if batch:
         sources = []
         totals = dict(restored=0, failed=0, space_skipped=0)
         if batch['legacy_task']:
-            legacy = db.execute('SELECT result FROM tasks WHERE id=?', (batch['legacy_task'],)).fetchone()[0]
+            legacy = db.execute(sa.select(model.Task.result).where(model.Task.id == batch['legacy_task'])).fetchone()[0]
             totals.update({key: legacy.get(key, 0) for key in totals})
-        for row in db.execute(f'''SELECT t.id,t.status,t.stage,t.result,t.error,s.source,{ACCOUNT_READY} AS ready
-                FROM restore_sources s JOIN tasks t ON t.id=s.task_id WHERE s.batch_id=? ORDER BY t.id''', (batch['id'],)):
+        task, source = model.Task, model.RestoreSource
+        for row in db.execute(sa.select(task.id, task.status, task.stage, task.result, task.error, source.source,
+                                        account_ready(task).label('ready')).join(source, source.task_id == task.id)
+                              .where(source.batch_id == batch['id']).order_by(task.id)):
             result = row['result']
             counts = {key: result.get(key, 0) for key in totals}
             for key, count in counts.items():
@@ -100,8 +118,12 @@ def latest_restore(db):
         status = next((status for status in ('running', 'queued', 'failed', 'cancelled') if status in statuses), 'done')
         return OriginalRestore(id=batch['id'], status=status, sources=sources, low_water=any(source['low_water'] for source in sources),
                                error=next((source['error'] for source in sources if source['error']), None), **totals)
-    task = db.execute("""SELECT id,status,result,error FROM tasks WHERE kind='restore' AND subtype='cache_restore'
-        ORDER BY (status IN ('queued','running')) DESC,id DESC LIMIT 1""").fetchone()
+    task = db.execute(
+        sa.select(model.Task.id, model.Task.status, model.Task.result, model.Task.error)
+        .where(model.Task.kind == 'restore', model.Task.subtype == 'cache_restore')
+        .order_by(model.Task.status.in_(['queued', 'running']).desc(), model.Task.id.desc())
+        .limit(1)
+    ).fetchone()
     if task:
         result = task['result']
         return OriginalRestore(id=task['id'], status=task['status'], sources=[], restored=result.get('restored', 0),
@@ -111,7 +133,7 @@ def latest_restore(db):
 
 def record(key, value):
     with storage.connect(True) as db:
-        db.execute('INSERT INTO private_config VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ('media-cache:' + key, json.dumps(value)))
+        db.execute(replace_on_conflict(model.PrivateConfig, dict(key='media-cache:' + key, value=json.dumps(value)), key=['key'], replace=['value']))
 
 
 def report_config(limits, min_idle):
@@ -120,11 +142,11 @@ def report_config(limits, min_idle):
 
 
 def count_activity(db, now, variant, *, hits=0, misses=0, recoveries=0):
-    db.execute('''INSERT INTO media_cache_activity(minute,variant,hits,misses,recoveries) VALUES(?,?,?,?,?)
-                  ON CONFLICT(minute,variant) DO UPDATE SET hits=media_cache_activity.hits+excluded.hits,
-                  misses=media_cache_activity.misses+excluded.misses,
-                  recoveries=media_cache_activity.recoveries+excluded.recoveries''',
-                 (int(now // 60), variant, hits, misses, recoveries))
+    activity = model.MediaCacheActivity
+    values = pg_insert(activity).values(minute=int(now // 60), variant=variant, hits=hits, misses=misses, recoveries=recoveries)
+    db.execute(values.on_conflict_do_update(index_elements=[activity.minute, activity.variant], set_=dict(
+        hits=activity.hits + values.excluded.hits, misses=activity.misses + values.excluded.misses,
+        recoveries=activity.recoveries + values.excluded.recoveries)))
 
 
 def status() -> CacheStatus:
@@ -132,15 +154,28 @@ def status() -> CacheStatus:
     inventory = []
     activity = []
     volumes = {}
-    with storage.connect() as db:
-        db.execute('BEGIN')
+    with storage.connect(snapshot=True) as db:
         restore = latest_restore(db)
-        reports = {key: json.loads(value) for key, value in db.execute("SELECT key,value FROM private_config WHERE key LIKE 'media-cache:%'")}
+        reports = {
+            key: json.loads(value)
+            for key, value in db.execute(
+                sa.select(model.PrivateConfig.key, model.PrivateConfig.value).where(
+                    model.PrivateConfig.key.like('media-cache:%')
+                )
+            )
+        }
         minute = int(time.time() // 60)
         for variant, folder in FOLDERS.items():
-            hits, misses, recoveries = db.execute('''SELECT coalesce(sum(hits),0), coalesce(sum(misses),0), coalesce(sum(recoveries),0)
-                                                     FROM media_cache_activity WHERE minute BETWEEN ? AND ? AND variant=?''',
-                                                  (minute - 1439, minute, variant)).fetchone()
+            hits, misses, recoveries = db.execute(
+                sa.select(
+                    sa.func.coalesce(sa.func.sum(model.MediaCacheActivity.hits), 0),
+                    sa.func.coalesce(sa.func.sum(model.MediaCacheActivity.misses), 0),
+                    sa.func.coalesce(sa.func.sum(model.MediaCacheActivity.recoveries), 0),
+                ).where(
+                    model.MediaCacheActivity.minute.between(minute - 1439, minute),
+                    model.MediaCacheActivity.variant == variant,
+                )
+            ).fetchone()
             activity.append(Activity(folder=folder, hits=hits, misses=misses, recoveries=recoveries))
             try:
                 with os.scandir(storage.DATA / folder) as entries:
@@ -148,9 +183,12 @@ def status() -> CacheStatus:
             except OSError:
                 names = None
             counts = Inventory(folder=folder, present=0, evicted=0, lost=0, missing=0, unknown=0)
-            column = 'filename' if variant == 'image' else 'original_filename'
-            owned = " AND display_mode!='original'" if variant == 'image' else ''
-            for name, evicted, lost in db.execute(f'SELECT {column},{variant}_evicted,original_lost FROM images WHERE hidden=false' + owned):
+            image = model.Image
+            name_column = image.filename if variant == 'image' else image.original_filename
+            query = sa.select(name_column, getattr(image, variant + '_evicted'), image.original_lost).where(~image.hidden)
+            if variant == 'image':
+                query = query.where(image.display_mode != 'original')
+            for name, evicted, lost in db.execute(query):
                 bucket = ('lost' if variant == 'original' and lost else 'unknown' if names is None else
                           'present' if name in names else 'evicted' if evicted else 'missing')
                 counts[bucket] += 1

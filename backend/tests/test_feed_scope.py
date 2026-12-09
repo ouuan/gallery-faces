@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import json
 import subprocess
 import sys
@@ -25,7 +26,7 @@ def test_reposts_reject_dates_before_any_task(client, bounds):
     response = client.post('/api/v1/admin/import', json=body)
     assert response.status_code == 400 and '转发' in response.json()['detail']
     with db.connect() as conn:
-        assert not conn.execute("SELECT 1 FROM tasks WHERE kind IN ('download','import')").fetchone()
+        assert not fixture_sql(conn, "SELECT 1 FROM tasks WHERE kind IN ('download','import')").fetchone()
 
 
 @pytest.mark.parametrize('url,options,expected', [
@@ -81,7 +82,7 @@ def test_x_account_cursor_round_trip(client, ready_accounts, options, saved, exp
     identifier = client.post('/api/v1/admin/import', json={'urls': ['https://x.com/alice'], 'scope': options}).json()[0]['task_id']
     task = worker.claim(('download',))
     with db.connect(True) as conn:
-        conn.execute('INSERT INTO download_cursors VALUES(?,?)', (identifier, saved))
+        fixture_sql(conn, 'INSERT INTO download_cursors VALUES(%s,%s)', (identifier, saved))
     active = DownloadRound(identifier, task['rounds'])
     assert [active.feed_index, active.cursor] == expected
 

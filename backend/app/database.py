@@ -1,18 +1,14 @@
 import json as std_json
 import os
-import re
 from datetime import date, datetime
 from functools import cache
 
 from psycopg import ClientCursor
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine
 from sqlalchemy.engine import URL, make_url
-from psycopg.types.json import Json
-from psycopg.types.json import Jsonb
 
 
 SCHEMA_LOCK = 1231868458
-SQL_TOKENS = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"|(?<!:):([a-zA-Z_]\w*)|\?")
 
 
 @cache
@@ -26,20 +22,12 @@ def engine():
         url = URL.create('postgresql+psycopg', username=os.environ.get('PGUSER', 'gallery'),
                          password=os.environ.get('PGPASSWORD'), host=os.environ.get('PGHOST', 'localhost'),
                          port=int(os.environ.get('PGPORT', '5432')), database=os.environ.get('PGDATABASE', 'gallery'))
-    return create_engine(url, pool_pre_ping=True, pool_size=16, max_overflow=16, pool_timeout=2,
+    return create_engine(url, pool_pre_ping=True, pool_size=16, max_overflow=16, pool_timeout=2, json_serializer=json_dumps,
                          connect_args={'cursor_factory': ClientCursor})
 
 
 def lock_unavailable(error):
     return getattr(error.orig, 'sqlstate', None) in ('55P03', '57014')
-
-
-def jsonb(value):
-    return Jsonb(value, dumps=json_dumps)
-
-
-def json(value):
-    return Json(value, dumps=json_dumps)
 
 
 def json_dumps(value):
@@ -49,16 +37,6 @@ def json_dumps(value):
         raise TypeError(f'Object of type {type(item).__name__} is not JSON serializable')
 
     return std_json.dumps(value, default=serialize)
-
-
-@cache
-def driver_sql(sql):
-    def placeholder(match):
-        if match[1]:
-            return f'%({match[1]})s'
-        return '%s' if match[0] == '?' else match[0]
-
-    return SQL_TOKENS.sub(placeholder, sql.replace('%', '%%'))
 
 
 class Row:
@@ -104,33 +82,14 @@ class Result:
 
 
 class Database:
-    def __init__(self, connection):
-        self.connection = connection
-        self.trace = None
-
-    @property
-    def trace(self):
-        return self._trace
-
-    @trace.setter
-    def trace(self, callback):
-        self._trace = callback
-        if callback is not None:
-            event.listen(self.connection, 'before_cursor_execute', lambda connection, cursor, statement, parameters, context, many:
-                         callback(statement))
+    def __init__(self, session):
+        self.session = session
+        self.connection = session.connection()
 
     def execute(self, statement, params=None):
-        if not isinstance(statement, str):
-            return self.connection.execute(statement, params)
-        if statement == 'BEGIN':
-            return self.connection.exec_driver_sql('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
-        if params is None or len(params) == 0:
-            return Result(self.connection.exec_driver_sql(statement.replace('%', '%%')))
-        bound = params if isinstance(params, dict) else tuple(params)
-        query = driver_sql(statement)
-        return Result(self.connection.exec_driver_sql(query, bound))
+        return Result(self.connection.execute(statement, params))
 
     def executemany(self, statement, params):
         rows = list(params)
         if rows:
-            self.connection.exec_driver_sql(driver_sql(statement), rows)
+            self.connection.execute(statement, rows)

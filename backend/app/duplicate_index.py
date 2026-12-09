@@ -6,23 +6,28 @@ import numpy as np
 from PIL import Image, ImageOps
 from sqlalchemy.dialects.postgresql import insert
 
+import sqlalchemy as sa
+
+from . import schema as model
+from .upserts import replace_on_conflict
 from . import db as storage, media_cache
 from .duplicate_vision import FEATURE_SIDE, Features, POINTS_PER_CELL, VERSION, extract
-from .schema import duplicate_word_lists
+from .schema import DuplicateWordList
 
 
 MASKS = [0, *(1 << bit for bit in range(16)),
          *((1 << first) | (1 << second) for first, second in itertools.combinations(range(16), 2))]
 
 
-def segment(column, index):
-    return f"substr(right('0000000000000000'||{column},16),{1 + index * 4},4)"
-
-
 def compress_batch():
     with storage.connect() as db:
-        rows = db.execute('''SELECT f.*,i.width,i.height FROM duplicate_features f JOIN images i ON i.id=f.image_id
-            WHERE f.compressed=false LIMIT 64''').fetchall()
+        rows = db.execute(
+            sa.select(model.DuplicateFeature, model.Image.width, model.Image.height)
+            .select_from(model.DuplicateFeature)
+            .join(model.Image, model.Image.id == model.DuplicateFeature.image_id)
+            .where(model.DuplicateFeature.compressed.is_(False))
+            .limit(64)
+        ).fetchall()
     if not rows:
         return False
     updates = []
@@ -45,9 +50,16 @@ def compress_batch():
                         features.words() if changed else None))
     with storage.connect(True) as db:
         for row, points, descriptors, words in updates:
-            written = db.execute('''UPDATE duplicate_features SET points=?,descriptors=?,compressed=true
-                WHERE image_id=? AND compressed=? AND descriptors=? AND points=?''',
-                (points, descriptors, row['image_id'], row['compressed'], row['descriptors'], row['points']))
+            written = db.execute(
+                sa.update(model.DuplicateFeature)
+                .values(points=points, descriptors=descriptors, compressed=True)
+                .where(
+                    model.DuplicateFeature.image_id == row['image_id'],
+                    model.DuplicateFeature.compressed == row['compressed'],
+                    model.DuplicateFeature.descriptors == row['descriptors'],
+                    model.DuplicateFeature.points == row['points'],
+                )
+            )
             if written.rowcount and words is not None:
                 save_words(db, row['image_id'], words)
     return True
@@ -96,18 +108,36 @@ def load_features(saved):
 
 def features(row, *, local=False, image=None):
     with storage.connect() as db:
-        saved = db.execute('SELECT * FROM duplicate_features WHERE image_id=? AND version=?', (row['id'], VERSION)).fetchone()
+        saved = db.execute(sa.select(model.DuplicateFeature).where(model.DuplicateFeature.image_id == row['id'], model.DuplicateFeature.version == VERSION)).fetchone()
     if saved:
         return load_features(saved)
     result = extract(image if image is not None else pixels(row, local))
     words = result.words()
     descriptors = zlib.compress(result.descriptors.tobytes())
     with storage.connect(True) as db:
-        if not db.execute('SELECT 1 FROM images WHERE id=? AND hidden=false AND sha256=?', (row['id'], row['sha256'])).fetchone():
+        if not db.execute(
+            sa.select(sa.literal(1))
+            .select_from(model.Image)
+            .where(model.Image.id == row['id'], model.Image.hidden.is_(False), model.Image.sha256 == row['sha256'])
+        ).fetchone():
             raise FileNotFoundError(row['id'])
         save_words(db, row['id'], words)
-        db.execute('''INSERT INTO duplicate_features(image_id,version,rect,trimmed_hash,points,descriptors,compressed)
-            VALUES(?,?,?,?,?,?,true) ON CONFLICT(image_id) DO UPDATE SET version=excluded.version,rect=excluded.rect,trimmed_hash=excluded.trimmed_hash,points=excluded.points,descriptors=excluded.descriptors,compressed=excluded.compressed''', (row['id'], VERSION, list(result.rect), result.trimmed_hash, result.points.tobytes(), descriptors))
+        db.execute(
+            replace_on_conflict(
+                model.DuplicateFeature,
+                dict(
+                    image_id=row['id'],
+                    version=VERSION,
+                    rect=list(result.rect),
+                    trimmed_hash=result.trimmed_hash,
+                    points=result.points.tobytes(),
+                    descriptors=descriptors,
+                    compressed=True,
+                ),
+                key=['image_id'],
+                replace=['version', 'rect', 'trimmed_hash', 'points', 'descriptors', 'compressed'],
+            )
+        )
     return result
 
 
@@ -122,8 +152,8 @@ def unpack_words(packed):
 
 
 def save_words(db, identifier, words):
-    values = insert(duplicate_word_lists).values(image_id=identifier, packed=pack_words(words), words=list(map(int, words)))
-    db.execute(values.on_conflict_do_update(index_elements=[duplicate_word_lists.c.image_id],
+    values = insert(DuplicateWordList).values(image_id=identifier, packed=pack_words(words), words=list(map(int, words)))
+    db.execute(values.on_conflict_do_update(index_elements=[DuplicateWordList.image_id],
                                             set_={'packed': values.excluded.packed, 'words': values.excluded.words}))
 
 
@@ -134,10 +164,9 @@ def hash_candidates(db, hashes):
         return ids
     for index in range(4):
         keys = {f'{((value >> (48 - index * 16)) & 65535) ^ mask:04x}' for value in wanted for mask in MASKS}
-        marks = ','.join('?' for _ in keys)
-        for table, column, identifier in [('images', 'phash', 'id'), ('duplicate_features', 'trimmed_hash', 'image_id')]:
-            for image_id, value in db.execute(f'''SELECT {identifier},{column} FROM {table} WHERE {column} IS NOT NULL
-                    AND {segment(column, index)} IN ({marks})''', list(keys)):
+        for identifier, column in ((model.Image.id, model.Image.phash), (model.DuplicateFeature.image_id, model.DuplicateFeature.trimmed_hash)):
+            segment = sa.func.substr(sa.func.right('0000000000000000' + column, 16), 1 + index * 4, 4)
+            for image_id, value in db.execute(sa.select(identifier, column).where(column.is_not(None), segment.in_(keys))):
                 if image_id not in ids and any((int(value, 16) ^ target).bit_count() <= 10 for target in wanted):
                     ids.add(image_id)
     return ids
@@ -145,16 +174,15 @@ def hash_candidates(db, hashes):
 
 def candidates(db, row, descriptor):
     found = hash_candidates(db, (row['phash'], descriptor.trimmed_hash))
-    local = db.execute('''WITH postings AS MATERIALIZED (
+    local = db.execute(sa.text('''WITH postings AS MATERIALIZED (
         SELECT ARRAY(SELECT image_id FROM duplicate_word_lists WHERE words @> ARRAY[word] LIMIT 257) AS ids
-        FROM duplicate_word_lists saved CROSS JOIN unnest(saved.words) word WHERE saved.image_id=?), votes AS (
+        FROM duplicate_word_lists saved CROSS JOIN unnest(saved.words) word WHERE saved.image_id=:image_id), votes AS (
         SELECT image_id,sum(1.0/cardinality(ids)) AS score
         FROM postings CROSS JOIN unnest(ids) hit(image_id)
-        WHERE cardinality(ids) BETWEEN 2 AND 256 AND image_id<>?
+        WHERE cardinality(ids) BETWEEN 2 AND 256 AND image_id<>:image_id
         GROUP BY image_id HAVING count(*)>=3)
         SELECT image_id FROM votes JOIN images active ON active.id=votes.image_id
-        WHERE active.hidden=false ORDER BY score DESC,image_id LIMIT 50''',
-        (row['id'], row['id']))
+        WHERE active.hidden=false ORDER BY score DESC,image_id LIMIT 50'''), {'image_id': row['id']})
     found.update(item[0] for item in local)
     found.discard(row['id'])
     return sorted(found)

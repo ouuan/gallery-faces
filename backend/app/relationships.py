@@ -3,6 +3,9 @@ from itertools import combinations
 
 from pydantic import BaseModel
 
+import sqlalchemy as sa
+
+from . import schema as model
 from .list_queries import gallery_matches
 
 
@@ -26,21 +29,22 @@ class RelationshipGraph(BaseModel):
     edges: list[Relationship]
 
 
-def graph(db, people, match, source, args, include_no_faces):
-    matches, values = gallery_matches(people, match, source, args, include_no_faces)
+def graph(db, people, match, source, include_no_faces):
+    matches = gallery_matches(people, match, source, include_no_faces).subquery()
     # Match any eligible source, but credit every representative to its canonical post.
-    rows = db.execute(f'''SELECT g.first_post, string_agg(who.person_id::text,',')
-        FROM ({matches}) hit JOIN public_groups g ON g.group_id=hit.group_id
-        JOIN public_group_people who ON who.group_id=g.group_id GROUP BY g.group_id''', values)
+    rows = db.execute(sa.select(model.PublicGroup.first_post, sa.func.array_agg(model.PublicGroupPerson.person_id))
+                      .join(matches, matches.c.group_id == model.PublicGroup.group_id)
+                      .join(model.PublicGroupPerson, model.PublicGroupPerson.group_id == model.PublicGroup.group_id)
+                      .group_by(model.PublicGroup.group_id))
     people_counts = Counter()
     rosters = defaultdict(Counter)
     for post, roster in rows:
-        rosters[roster][post] += 1
+        rosters[tuple(sorted(roster))][post] += 1
     photo_counts, duo_counts = Counter(), Counter()
     best = defaultdict(dict)
     selected = set(people)
     for roster, post_counts in rosters.items():
-        members = sorted(map(int, roster.split(',')))
+        members = roster
         size = len(members)
         if selected:
             members = [person for person in members if person in selected]
@@ -61,5 +65,5 @@ def graph(db, people, match, source, args, include_no_faces):
         edges.append(dict(first=first, second=second, photos=photo_counts[pair], duos=duo_counts[pair],
                           posts=len(posts), score=score))
     nodes = [dict(id=person, name=name, photos=people_counts[person])
-             for person, name in db.execute('SELECT id,name FROM people ORDER BY id') if person in people_counts]
+             for person, name in db.execute(sa.select(model.Person.id, model.Person.name).order_by(model.Person.id)) if person in people_counts]
     return dict(nodes=nodes, edges=edges)

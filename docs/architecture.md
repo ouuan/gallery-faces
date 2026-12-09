@@ -1,6 +1,8 @@
 # Architecture
 
-The API and worker share PostgreSQL 18 and a persistent filesystem. SQLAlchemy Core defines the schema and supports database operations; mapped ORM models support entity-oriented flows. Alembic revisions track PostgreSQL changes, while `app.migrate import-sqlite` imports only the latest SQLite schema. Public routes check completed processing, complete provenance and visibility independently of identity labels. A duplicate group is a presentation unit; source filters are evaluated on one post row and identity matching on the public representative image. Sources share post records so a caption update applies to every media item in a post.
+The API and worker share PostgreSQL 18 and a persistent filesystem. Typed SQLAlchemy models define the current schema. To change it, edit `backend/app/schema.py`, then run `uv run alembic revision --autogenerate -m "description"` from `backend` against a development database at the previous head. Review the generated operations, including renames, data changes and triggers, before committing. Released revisions are self-contained; `app.migrate import-sqlite` imports SQLite v26 into the upgraded schema.
+
+Public routes check completed processing, complete provenance and visibility independently of identity labels. A duplicate group is a presentation unit; source filters are evaluated on one post row and identity matching on the public representative image. Sources share post records so a caption update applies to every media item in a post.
 
 Gallery filters accept inclusive ID ranges alongside comma-separated single IDs, e.g. `people=1-3,7` and `publishers=person:4-6,x:alice`. Each numeric filter accepts up to 4096 expanded IDs. ZIP download links sort and deduplicate group IDs before merging them into ranges, so the same selection produces the same `groups` parameter regardless of click order. The 200-photo limit still applies.
 

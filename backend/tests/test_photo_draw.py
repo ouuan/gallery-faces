@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
@@ -15,7 +16,7 @@ RANDOM = '/api/v1/gallery/random'
 def photo(conn, **kwargs):
     identifier = image(conn, **kwargs)
     name = f'{identifier}.jpg'
-    conn.execute('UPDATE images SET filename=? WHERE id=?', (name, identifier))
+    fixture_sql(conn, 'UPDATE images SET filename=%s WHERE id=%s', (name, identifier))
     (db.DATA / 'images' / name).write_bytes(name.encode())
     return identifier
 
@@ -68,8 +69,8 @@ def test_filter_identity_and_gallery_eligibility(client):
         group = photo(conn)
         photo(conn, group=group, author='Bob')
         photo(conn, faces=False)
-        conn.execute("INSERT INTO people(name) VALUES('Alice')")
-        conn.execute('UPDATE faces SET person_id=1')
+        fixture_sql(conn, "INSERT INTO people(name) VALUES('Alice')")
+        fixture_sql(conn, 'UPDATE faces SET person_id=1')
     base = dict(people='1', publishers='x:Bob,x:Alice', start='2026-01-01T00:00:00Z')
     equivalent = dict(people='1,1', publishers='x:ALICE,x:bob,x:bob', match='all', include_no_faces='true',
                       sort='oldest', start='2026-01-01T08:00:00+08:00')
@@ -77,12 +78,12 @@ def test_filter_identity_and_gallery_eligibility(client):
         assert client.get(DAILY, params=params).json()['group_id'] == group
         assert client.get(RANDOM, params=params).json()['group_id'] == group
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM daily_picks').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM daily_picks').fetchone()[0] == 1
     assert client.get(DAILY, params={'publishers': 'x:bob'}).json()['group_id'] == group
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM daily_picks').fetchone()[0] == 2
+        assert fixture_sql(conn, 'SELECT count(*) FROM daily_picks').fetchone()[0] == 2
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET person_id=NULL')
+        fixture_sql(conn, 'UPDATE faces SET person_id=NULL')
     assert client.get(DAILY, params=base).status_code == 404
     assert client.get(RANDOM, params=base).status_code == 404
     assert client.get(DAILY, params={'people': '-1'}).status_code == 400
@@ -103,7 +104,7 @@ def test_unavailable_and_missing_media(client, monkeypatch):
     (db.DATA / 'images' / f'{first}.jpg').unlink()
     assert client.get(DAILY).json()['group_id'] == second
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true WHERE id=?', (second,))
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (second,))
     assert client.get(DAILY + '/image').status_code == 404
 
 

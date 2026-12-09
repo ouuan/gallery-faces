@@ -3,16 +3,20 @@ import fcntl
 import os
 import tempfile
 import logging
-import json
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from PIL import Image, ImageOps
+import sqlalchemy as sa
+from sqlalchemy.orm import aliased
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from . import schema as model
+from .upserts import replace_on_conflict
 from .db import DATA, IMPORT, connect, settings, file_hash
 from . import db as storage, thumbnails
 from .vision import phash
 from .media_cache import Unavailable, stamp
-from .database import json as pg_json
 from . import duplicate_index, duplicate_vision
 from .metadata import metadata, validate_url, source_image, save_source, in_date_range, publisher_blocked
 
@@ -160,7 +164,7 @@ def retire_display(db, row):
 def record_location(db, image_id, path):
     resolved = path.resolve()
     if resolved.is_relative_to(IMPORT):
-        db.execute("INSERT INTO import_locations VALUES(?,?) ON CONFLICT DO NOTHING", (image_id, str(resolved.relative_to(IMPORT))))
+        db.execute(pg_insert(model.ImportLocation).values(image_id=image_id, path=str(resolved.relative_to(IMPORT))).on_conflict_do_nothing())
 
 
 def import_file(path, raw, start=None, end=None, *, counts=None, task_id=None):
@@ -170,15 +174,21 @@ def import_file(path, raw, start=None, end=None, *, counts=None, task_id=None):
     with import_transaction(path, meta) as (db, prepared):
         if task_id is not None:
             from .vision import DetectionCancelled
-            if not db.execute("SELECT 1 FROM tasks WHERE id=? AND status='running' AND cancel_requested=false", (task_id,)).fetchone():
+            if not db.execute(
+                sa.select(sa.literal(1))
+                .select_from(model.Task)
+                .where(model.Task.id == task_id, model.Task.status == 'running', model.Task.cancel_requested.is_(False))
+            ).fetchone():
                 raise DetectionCancelled()
         image_id, outcome = import_media(db, path, meta, prepared)
         if image_id is None:
             return None
-        if task_id is not None and db.execute('INSERT INTO directory_items VALUES(?,?,?) ON CONFLICT DO NOTHING',
-                                              (task_id, str(path), image_id)).rowcount:
-            db.execute('UPDATE tasks SET result=jsonb_set(result,ARRAY[?],to_jsonb(coalesce((result->>?)::bigint,0)+1)) WHERE id=?',
-                       (outcome, outcome, task_id))
+        if task_id is not None:
+            entry = pg_insert(model.DirectoryItem).values(task_id=task_id, path=str(path), image_id=image_id)
+            if db.connection.scalar(entry.on_conflict_do_nothing().returning(model.DirectoryItem.task_id)) is not None:
+                count = sa.func.coalesce(model.Task.result[outcome].as_integer(), 0) + 1
+                db.execute(sa.update(model.Task).where(model.Task.id == task_id)
+                           .values(result=model.Task.result.concat(sa.func.jsonb_build_object(sa.cast(outcome, sa.Text), count))))
     if counts is not None:
         counts[outcome] += 1
     if outcome != 'skipped_trashed':
@@ -201,10 +211,10 @@ def import_transaction(path, meta):
                 return
     digest = file_hash(path)
     with connect() as db:
-        image = db.execute('SELECT hidden FROM images WHERE sha256=?', (digest,)).fetchone()
+        image = db.execute(sa.select(model.Image.hidden).where(model.Image.sha256 == digest)).fetchone()
     if image and image['hidden']:
         with connect(True) as db:
-            if db.execute('SELECT 1 FROM images WHERE sha256=? AND hidden=true', (digest,)).fetchone():
+            if db.execute(sa.select(sa.literal(1)).select_from(model.Image).where(model.Image.sha256 == digest, model.Image.hidden.is_(True))).fetchone():
                 yield db, digest
                 return
     with prepare_media(path, digest) as prepared, connect(True) as db:
@@ -221,7 +231,7 @@ def import_media(db, path, meta, prepared, *, tier='bulk'):
         digest = prepared if isinstance(prepared, str) else prepared.digest
         if known and known['sha256'] != digest:
             raise ValueError('该来源的文件已变化，不能覆盖已收录的审核记录')
-        image = db.execute('SELECT * FROM images WHERE sha256=?', (digest,)).fetchone()
+        image = db.execute(sa.select(model.Image).where(model.Image.sha256 == digest)).fetchone()
     if image and image['hidden']:
         save_source(db, image['id'], meta)
         record_location(db, image['id'], path)
@@ -235,18 +245,39 @@ def import_media(db, path, meta, prepared, *, tier='bulk'):
         if image['original_filename'] and image['original_filename'] != original.name:
             storage.queue_file_cleanup(db, image, [DATA / 'originals' / image['original_filename']])
     else:
-        group = db.execute('INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id').fetchone()[0]
+        group = db.execute(sa.insert(model.DuplicateGroup).returning(model.DuplicateGroup.id)).fetchone()[0]
         image_id = db.execute(
-            '''INSERT INTO images(sha256,filename,width,height,phash,group_id,file_size)
-               VALUES(?,?,?,?,?,?,?) RETURNING id''',
-            (digest, filename, prepared.width, prepared.height, prepared.phash, group, prepared.size),
+            sa.insert(model.Image)
+            .values(
+                sha256=digest,
+                filename=filename,
+                width=prepared.width,
+                height=prepared.height,
+                phash=prepared.phash,
+                group_id=group,
+                file_size=prepared.size,
+            )
+            .returning(model.Image.id),
         ).fetchone()[0]
         from .db import schedule_detection
         schedule_detection(db, image_id, tier=tier)
-        db.execute('INSERT INTO pending_deduplications(image_id) VALUES(?)', (image_id,))
+        db.execute(sa.insert(model.PendingDeduplication).values(image_id=image_id))
     db.execute(
-        'UPDATE images SET display_mode=?,image_evicted=false,original_evicted=false,cache_retry_at=NULL,original_failures=0,original_lost=false,image_used=extract(epoch FROM statement_timestamp()),original_used=extract(epoch FROM statement_timestamp()),image_sha256=?,original_filename=?,file_size=? WHERE id=?',
-        (mode, prepared.display_hash, original.name, prepared.size, image_id),
+        sa.update(model.Image)
+        .where(model.Image.id == image_id)
+        .values(
+            display_mode=mode,
+            image_evicted=False,
+            original_evicted=False,
+            cache_retry_at=None,
+            original_failures=0,
+            original_lost=False,
+            image_used=sa.extract('epoch', sa.func.statement_timestamp()),
+            original_used=sa.extract('epoch', sa.func.statement_timestamp()),
+            image_sha256=prepared.display_hash,
+            original_filename=original.name,
+            file_size=prepared.size,
+        ),
     )
     thumbnails.record(db, image_id, image, prepared.thumbnail_hash)
     save_source(db, image_id, meta)
@@ -256,19 +287,23 @@ def import_media(db, path, meta, prepared, *, tier='bulk'):
 
 def finish_deduplication(image_id):
     with connect() as db:
-        if not db.execute("SELECT 1 FROM pending_deduplications WHERE image_id=?", (image_id,)).fetchone():
+        if not db.execute(sa.select(sa.literal(1)).select_from(model.PendingDeduplication).where(model.PendingDeduplication.image_id == image_id)).fetchone():
             return
     if deduplicate(image_id) is False:
         with connect(True) as db:
-            db.execute('INSERT INTO duplicate_backfill(image_id) SELECT id FROM images WHERE id=? AND hidden=false ON CONFLICT DO NOTHING', (image_id,))
+            db.execute(
+                pg_insert(model.DuplicateBackfill)
+                .from_select(['image_id'], sa.select(model.Image.id).where(model.Image.id == image_id, ~model.Image.hidden))
+                .on_conflict_do_nothing()
+            )
         return
     with connect(True) as db:
-        db.execute("DELETE FROM pending_deduplications WHERE image_id=?", (image_id,))
+        db.execute(sa.delete(model.PendingDeduplication).where(model.PendingDeduplication.image_id == image_id))
 
 
 def recover_deduplications(stop):
     with connect() as db:
-        pending = [r[0] for r in db.execute("SELECT image_id FROM pending_deduplications ORDER BY image_id")]
+        pending = [r[0] for r in db.execute(sa.select(model.PendingDeduplication.image_id).order_by(model.PendingDeduplication.image_id))]
     for image_id in pending:
         if stop.is_set():
             break
@@ -301,9 +336,10 @@ def pair_match(first, second, local, cached):
 
 def consider_pair(first, second, config, *, local=False, cached=None):
     pair = tuple(sorted((first, second)))
-    query = 'SELECT * FROM images WHERE group_id IN (SELECT group_id FROM images WHERE id IN (?,?)) ORDER BY id'
-    state_query = '''SELECT (SELECT decision FROM duplicate_decisions WHERE a=? AND b=?),
-        (SELECT version FROM duplicate_checks WHERE a=? AND b=?)'''
+    image, check, decision = model.Image, model.DuplicateCheck, model.DuplicateDecision
+    query = sa.select(image).where(image.group_id.in_(sa.select(image.group_id).where(image.id.in_(pair)))).order_by(image.id)
+    state_query = sa.select(sa.select(decision.decision).where(decision.a == pair[0], decision.b == pair[1]).scalar_subquery(),
+                            sa.select(check.version).where(check.a == pair[0], check.b == pair[1]).scalar_subquery())
 
     def membership(rows):
         return [(row['id'], row['group_id'], row['hidden'], row['image_sha256']) for row in rows]
@@ -321,10 +357,10 @@ def consider_pair(first, second, config, *, local=False, cached=None):
 
     while True:
         with connect() as db:
-            state = tuple(db.execute(state_query, pair + pair).fetchone())
+            state = tuple(db.execute(state_query).fetchone())
             if state[0] not in (None, 'pending') or state[1] == duplicate_vision.VERSION:
                 return
-            rows = db.execute(query, pair).fetchall()
+            rows = db.execute(query).fetchall()
         images = {row['id']: row for row in rows}
         if any(identifier not in images or images[identifier]['hidden'] for identifier in pair):
             return
@@ -350,35 +386,55 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                 if not auto:
                     break
         with connect(True) as db:
-            if tuple(db.execute(state_query, pair + pair).fetchone()) != state:
+            if tuple(db.execute(state_query).fetchone()) != state:
                 return
-            if membership(rows) != membership(db.execute(query, pair)):
+            if membership(rows) != membership(db.execute(query)):
                 continue
             if auto and groups[0] != groups[1]:
-                auto = not db.execute('''SELECT 1 FROM duplicate_decisions d JOIN images l ON l.id=d.a
-                    JOIN images r ON r.id=d.b WHERE decision='separate' AND
-                    ((l.group_id=? AND r.group_id=?) OR (l.group_id=? AND r.group_id=?)) LIMIT 1''', (*groups, *reversed(groups))).fetchone()
+                first_image, second_image = aliased(image), aliased(image)
+                auto = not db.execute(
+                    sa.select(decision.a)
+                    .join(first_image, first_image.id == decision.a)
+                    .join(second_image, second_image.id == decision.b)
+                    .where(
+                        decision.decision == 'separate',
+                        sa.tuple_(first_image.group_id, second_image.group_id).in_([groups, groups[::-1]]),
+                    )
+                    .limit(1)
+                ).fetchone()
                 if auto:
-                    db.execute('UPDATE images SET group_id=? WHERE group_id=?', tuple(images[identifier]['group_id'] for identifier in pair))
+                    db.execute(sa.update(image).where(image.group_id == groups[1]).values(group_id=groups[0]))
             if match.score is not None:
                 outcome = 'auto' if auto and groups[0] != groups[1] else 'pending'
-                db.execute('INSERT INTO duplicate_decisions VALUES(?,?,?,?) ON CONFLICT(a,b) DO UPDATE SET score=excluded.score',
-                           (*pair, outcome, match.score))
+                db.execute(replace_on_conflict(decision, dict(a=pair[0], b=pair[1], decision=outcome, score=match.score), key=['a', 'b'], replace=['score']))
                 if state[0]:
                     outcome = 'updated'
             elif match.kind == 'different' and state[0] == 'pending':
-                db.execute('DELETE FROM duplicate_decisions WHERE a=? AND b=?', pair)
+                db.execute(sa.delete(model.DuplicateDecision).where(model.DuplicateDecision.a == pair[0], model.DuplicateDecision.b == pair[1]))
                 outcome = 'withdrawn'
             else:
                 outcome = 'retained' if state[0] else 'excluded'
-            db.execute('INSERT INTO duplicate_checks VALUES(?,?,?,?,?,?) ON CONFLICT(a,b) DO UPDATE SET version=excluded.version,kind=excluded.kind,rects=excluded.rects,outcome=excluded.outcome',
-                       (*pair, duplicate_vision.VERSION, match.kind, pg_json(match.rects) if match.rects else None, outcome))
+            db.execute(
+                replace_on_conflict(
+                    check,
+                    dict(
+                        a=pair[0],
+                        b=pair[1],
+                        version=duplicate_vision.VERSION,
+                        kind=match.kind,
+                        rects=match.rects or None,
+                        outcome=outcome,
+                    ),
+                    key=['a', 'b'],
+                    replace=['version', 'kind', 'rects', 'outcome'],
+                )
+            )
             return
 
 
 def deduplicate(image_id, *, local=False):
     with connect() as db:
-        current = db.execute('SELECT * FROM images WHERE id=? AND hidden=false', (image_id,)).fetchone()
+        current = db.execute(sa.select(model.Image).where(model.Image.id == image_id, model.Image.hidden.is_(False))).fetchone()
         if not current:
             return True
         config = settings(db)
@@ -395,8 +451,19 @@ def deduplicate(image_id, *, local=False):
     with connect() as db:
         others = set(duplicate_index.candidates(db, current, descriptor))
         if local:
-            others.update(other for (other,) in db.execute('''SELECT b FROM duplicate_decisions WHERE a=? AND decision='pending'
-                UNION SELECT a FROM duplicate_decisions WHERE b=? AND decision='pending' ''', (image_id, image_id)))
+            others.update(
+                other
+                for (other,) in db.execute(
+                    sa.union(
+                        sa.select(model.DuplicateDecision.b).where(
+                            model.DuplicateDecision.a == image_id, model.DuplicateDecision.decision == 'pending'
+                        ),
+                        sa.select(model.DuplicateDecision.a).where(
+                            model.DuplicateDecision.b == image_id, model.DuplicateDecision.decision == 'pending'
+                        ),
+                    )
+                )
+            )
     complete = True
     for other in sorted(others):
         try:

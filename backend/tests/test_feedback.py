@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 from types import SimpleNamespace
@@ -11,8 +12,8 @@ from test_workflows import recycle, client, image
 def seed():
     with db.connect(True) as conn:
         target = image(conn)
-        conn.execute('UPDATE faces SET locked=true WHERE image_id=?', (target,))
-        group = conn.execute('SELECT group_id FROM images WHERE id=?', (target,)).fetchone()[0]
+        fixture_sql(conn, 'UPDATE faces SET locked=true WHERE image_id=%s', (target,))
+        group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (target,)).fetchone()[0]
     return target, group
 
 
@@ -50,14 +51,14 @@ def test_lifecycle(client):
     assert client.put(path, json={'status': 'pending'}).json()['resolved_at'] is None
     assert client.get(f'/api/v1/gallery/{group}').json()['pending_feedback_count'] == 1
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET locked=false WHERE image_id=?', (target,))
+        fixture_sql(conn, 'UPDATE faces SET locked=false WHERE image_id=%s', (target,))
     client.put(path, json={'status': 'resolved'})
     assert client.get('/api/v1/admin/images').json()[0]['id'] == target
     assert client.delete(path).status_code == 200
     assert client.get(f'/api/v1/admin/images/{target}/feedback').json()['items'] == []
     assert client.get(f'/api/v1/gallery/{group}').json()['pending_feedback_count'] == 0
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM feedback_submissions').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM feedback_submissions').fetchone()[0] == 1
 
 
 def test_groups_visibility_pagination_delete(client):
@@ -69,10 +70,10 @@ def test_groups_visibility_pagination_delete(client):
     assert client.get(f'/api/v1/admin/images/{target}/feedback').json()['items'] == [first]
     assert client.get(f'/api/v1/admin/images/{other}/feedback').json()['items'] == [second]
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true WHERE id=?', (other,))
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (other,))
     assert client.get(f'/api/v1/gallery/{group}').json()['pending_feedback_count'] == 1
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=false WHERE id=?', (other,))
+        fixture_sql(conn, 'UPDATE images SET hidden=false WHERE id=%s', (other,))
     client.post('/api/v1/admin/duplicates', json={'a': target, 'b': other, 'action': 'separate'})
     assert client.get(f'/api/v1/gallery/{group}').json()['pending_feedback_count'] == 1
     recycle(client, [target])
@@ -83,8 +84,8 @@ def test_groups_visibility_pagination_delete(client):
     assert client.get('/api/v1/admin/images').json()[0]['id'] == other
     assert recycle(client, [target]).status_code == 200
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM feedback WHERE image_id=?', (target,)).fetchone()[0] == 1
-        assert conn.execute('SELECT count(*) FROM feedback_submissions').fetchone()[0] == 2
+        assert fixture_sql(conn, 'SELECT count(*) FROM feedback WHERE image_id=%s', (target,)).fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM feedback_submissions').fetchone()[0] == 2
 
 
 def test_admin_pagination(client):
@@ -104,12 +105,12 @@ def test_group_feedback_numbers_visible_faces_per_image(client):
     with db.connect(True) as conn:
         sibling = image(conn, group=group)
         for identifier in (target, sibling):
-            conn.execute("UPDATE faces SET box=ARRAY[30,0,10,10] WHERE image_id=?", (identifier,))
-            face = conn.execute('SELECT id FROM faces WHERE image_id=?', (identifier,)).fetchone()[0]
-            conn.execute("INSERT INTO faces(image_id,box,ignored) VALUES(?,ARRAY[0,0,10,10],true)", (identifier,))
+            fixture_sql(conn, "UPDATE faces SET box=ARRAY[30,0,10,10] WHERE image_id=%s", (identifier,))
+            face = fixture_sql(conn, 'SELECT id FROM faces WHERE image_id=%s', (identifier,)).fetchone()[0]
+            fixture_sql(conn, "INSERT INTO faces(image_id,box,ignored) VALUES(%s,ARRAY[0,0,10,10],true)", (identifier,))
             if identifier == target:
-                conn.execute("INSERT INTO faces(image_id,box) VALUES(?,ARRAY[5,0,10,10])", (identifier,))
-            conn.execute("INSERT INTO feedback(image_id,face_id,face_revision,content) VALUES(?,?,0,'')", (identifier, face))
+                fixture_sql(conn, "INSERT INTO faces(image_id,box) VALUES(%s,ARRAY[5,0,10,10])", (identifier,))
+            fixture_sql(conn, "INSERT INTO feedback(image_id,face_id,face_revision,content) VALUES(%s,%s,0,'')", (identifier, face))
     items = client.get(f'/api/v1/admin/images/{target}/feedback?scope=group').json()['items']
     assert {item['image_id']: item['face_number'] for item in items} == {target: 2, sibling: 1}
 
@@ -119,7 +120,7 @@ def test_invalid_content(client, content):
     target, _ = seed()
     assert submit(client, target, content).status_code == 422
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM feedback_submissions').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM feedback_submissions').fetchone()[0] == 0
 
 
 def test_visibility_and_headers(client):
@@ -129,12 +130,12 @@ def test_visibility_and_headers(client):
     client.headers['X-Gallery-Request'] = '1'
     for detection in ['pending', 'failed']:
         with db.connect(True) as conn:
-            conn.execute('UPDATE images SET detection=? WHERE id=?', (detection, target))
+            fixture_sql(conn, 'UPDATE images SET detection=%s WHERE id=%s', (detection, target))
         assert submit(client, target).status_code == 404
         assert client.get(f'/api/v1/gallery/{group}').status_code == 404
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET detection='done' WHERE id=?", (target,))
-        conn.execute('DELETE FROM sources WHERE image_id=?', (target,))
+        fixture_sql(conn, "UPDATE images SET detection='done' WHERE id=%s", (target,))
+        fixture_sql(conn, 'DELETE FROM sources WHERE image_id=%s', (target,))
     assert submit(client, target).status_code == 404
     assert submit(client, 999999).status_code == 404
 
@@ -159,8 +160,8 @@ def test_limits_restart_cleanup(client, monkeypatch):
     clock.time = lambda: 2000086400.0
     assert submit(client, target).status_code == 201
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM feedback_submissions').fetchone()[0] == 2
-        assert conn.execute('SELECT ip_hash FROM feedback_submissions').fetchone()[0] != 'testclient'
+        assert fixture_sql(conn, 'SELECT count(*) FROM feedback_submissions').fetchone()[0] == 2
+        assert fixture_sql(conn, 'SELECT ip_hash FROM feedback_submissions').fetchone()[0] != 'testclient'
 
 
 def test_concurrent_limit(client):
@@ -185,9 +186,9 @@ def test_failed_transaction_does_not_consume_quota(client):
     from sqlalchemy.exc import IntegrityError
     target, _ = seed()
     with db.connect(True) as conn:
-        conn.execute("ALTER TABLE feedback_submissions ADD CONSTRAINT reject_submission CHECK (submitted_at < 'epoch'::timestamptz)")
+        fixture_sql(conn, "ALTER TABLE feedback_submissions ADD CONSTRAINT reject_submission CHECK (submitted_at < 'epoch'::timestamptz)")
     with pytest.raises(IntegrityError, match='reject_submission'):
         submit(client, target)
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM feedback').fetchone()[0] == 0
-        assert conn.execute('SELECT count(*) FROM feedback_submissions').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM feedback').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM feedback_submissions').fetchone()[0] == 0

@@ -1,3 +1,4 @@
+from datetime import timedelta
 import hashlib
 import logging
 import os
@@ -7,32 +8,42 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from sqlalchemy.exc import DBAPIError, TimeoutError
+from sqlalchemy.orm import Session
 
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from . import schema as model
 from . import group_index, thumbnails
-from .database import Database, engine, jsonb, lock_unavailable
+from .database import Database, engine, lock_unavailable
 from .migration_config import check_schema
-from .schema import DEFAULT_SETTINGS, settings as settings_table
+from .schema import DEFAULT_SETTINGS
 
 
 DATA = Path(os.environ.get('DATA_DIR', './data')).resolve()
 IMPORT = Path(os.environ.get('IMPORT_DIR', './imports')).resolve()
-ACTIVE_REFERENCE = '(image_id IS NULL OR EXISTS(SELECT 1 FROM images ri WHERE ri.id=reference_images.image_id AND ri.hidden=false))'
+active_reference = sa.or_(model.ReferenceImage.image_id.is_(None), sa.select(model.Image.id).where(
+    model.Image.id == model.ReferenceImage.image_id, ~model.Image.hidden).exists())
+unknown_face = sa.and_(model.Face.person_id.is_(None), ~model.Face.locked, ~model.Face.ignored)
 
 
 @contextmanager
-def connect(write=False, *, wait=True):
+def connect(write=False, *, wait=True, snapshot=False):
     from .request_guard import public_query
 
     public = public_query.get()
     try:
-        with engine().begin() as connection:
+        pool = engine().execution_options(isolation_level='REPEATABLE READ') if snapshot else engine()
+        with pool.begin() as connection:
             connection.exec_driver_sql("SET LOCAL lock_timeout = '" + ('1ms' if not wait else '1s' if public else '30s') + "'")
             if public:
                 connection.exec_driver_sql("SET LOCAL statement_timeout = '2s'")
-            db = Database(connection)
-            yield db
-            if write:
-                group_index.refresh(db)
+            with Session(bind=connection) as session:
+                db = Database(session)
+                yield db
+                session.flush()
+                if write:
+                    group_index.refresh(db)
     except (DBAPIError, TimeoutError) as error:
         if public and wait and (isinstance(error, TimeoutError) or lock_unavailable(error)):
             from fastapi import HTTPException
@@ -57,9 +68,9 @@ def init():
     for folder in ('images', 'originals', 'thumbs', 'references', 'models', 'cookies', 'downloads'):
         (DATA / folder).mkdir(parents=True, exist_ok=True)
     with connect(True) as db:
-        db.executemany('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT DO NOTHING', DEFAULT_SETTINGS.items())
-        db.execute("INSERT INTO private_config VALUES('feedback_secret',?) ON CONFLICT DO NOTHING", (secrets.token_hex(32),))
-        db.execute("DELETE FROM feedback_submissions WHERE submitted_at<=statement_timestamp()-interval '1 day'")
+        db.executemany(pg_insert(model.Setting).on_conflict_do_nothing(), [dict(key=key, value=value) for key, value in DEFAULT_SETTINGS.items()])
+        db.execute(pg_insert(model.PrivateConfig).values(key='feedback_secret', value=secrets.token_hex(32)).on_conflict_do_nothing())
+        db.execute(sa.delete(model.FeedbackSubmission).where(model.FeedbackSubmission.submitted_at <= sa.func.statement_timestamp() - timedelta(days=1)))
         recover_hidden_files(db)
     from .download_accounts import migrate_cookies
     migrate_cookies()
@@ -67,10 +78,17 @@ def init():
 
 
 def recover_hidden_files(db):
-    if not db.execute('SELECT 1 FROM pending_restore_checks LIMIT 1').fetchone():
+    if not db.execute(sa.select(sa.literal(1)).select_from(model.PendingRestoreCheck).limit(1)).fetchone():
         return
-    hidden = {row['sha256']: row for row in db.execute('''SELECT i.id,i.sha256,i.filename FROM pending_restore_checks c
-        JOIN images i ON i.id=c.image_id WHERE i.hidden=true''')}
+    hidden = {
+        row['sha256']: row
+        for row in db.execute(
+            sa.select(model.Image.id, model.Image.sha256, model.Image.filename)
+            .select_from(model.PendingRestoreCheck)
+            .join(model.Image, model.Image.id == model.PendingRestoreCheck.image_id)
+            .where(model.Image.hidden.is_(True))
+        )
+    }
     originals = {}
     if hidden:
         with os.scandir(DATA / 'originals') as entries:
@@ -79,12 +97,24 @@ def recover_hidden_files(db):
                 if separator and digest in hidden:
                     originals.setdefault(digest, []).append(Path(entry.path))
     for digest, row in hidden.items():
-        db.execute("UPDATE images SET trashed_at=coalesce(trashed_at,statement_timestamp()) WHERE id=?", (row['id'],))
+        db.execute(sa.update(model.Image).values(trashed_at=sa.func.coalesce(model.Image.trashed_at, sa.func.statement_timestamp())).where(model.Image.id == row['id']))
         paths = originals.get(digest, ())
         if paths or (DATA / 'images' / row['filename']).exists():
             queue_image_cleanup(db, row, paths)
-    db.execute('''DELETE FROM pending_restore_checks WHERE NOT EXISTS (SELECT 1 FROM tasks
-        WHERE tasks.image_id=pending_restore_checks.image_id AND kind='restore' AND status='running')''')
+    db.execute(
+        sa.delete(model.PendingRestoreCheck).where(
+            sa.not_(
+                sa.select(sa.literal(1))
+                .select_from(model.Task)
+                .where(
+                    model.Task.image_id == model.PendingRestoreCheck.image_id,
+                    model.Task.kind == 'restore',
+                    model.Task.status == 'running',
+                )
+                .exists()
+            )
+        )
+    )
 
 
 def file_hash(path):
@@ -99,8 +129,18 @@ def backfill_media_hashes(batch_size=100):
     while True:
         with connect(True) as db:
             rows = db.execute(
-                "SELECT * FROM images WHERE hidden=false AND id>? AND (image_sha256 IS NULL OR thumbnail_sha256 IS NULL OR original_filename IS NULL) ORDER BY id LIMIT ?",
-                (last_id, batch_size),
+                sa.select(model.Image)
+                .where(
+                    model.Image.hidden.is_(False),
+                    model.Image.id > last_id,
+                    sa.or_(
+                        model.Image.image_sha256.is_(None),
+                        model.Image.thumbnail_sha256.is_(None),
+                        model.Image.original_filename.is_(None),
+                    ),
+                )
+                .order_by(model.Image.id)
+                .limit(batch_size),
             ).fetchall()
             if not rows:
                 break
@@ -112,36 +152,54 @@ def backfill_media_hashes(batch_size=100):
                         except OSError:
                             logging.getLogger(__name__).warning("%s unavailable for image %s", folder, row["id"])
                         else:
-                            db.execute(f"UPDATE images SET {column}=? WHERE id=?", (digest, row["id"]))
+                            db.execute(sa.update(model.Image).where(model.Image.id == row['id']).values({column: digest}))
                 if row["original_filename"] is None:
                     original = next((p for p in sorted((DATA / "originals").glob(row["sha256"] + ".*")) if p.is_file()), None)
                     if original:
-                        db.execute("UPDATE images SET original_filename=? WHERE id=?", (original.name, row["id"]))
+                        db.execute(sa.update(model.Image).values(original_filename=original.name).where(model.Image.id == row['id']))
                     else:
                         logging.getLogger(__name__).warning("Original unavailable for image %s", row["id"])
             last_id = rows[-1]["id"]
 
 
 def settings(db):
-    return dict(db.execute("SELECT key,value FROM settings").fetchall())
+    return dict(db.execute(sa.select(model.Setting.key, model.Setting.value)).fetchall())
 
 
 def cleanup_deleted_files():
     # Serialize with imports so reimported bytes cannot be removed by old work.
     # Keep failed deletions durable for retry after a restart or permission fix.
     with connect(True) as db:
-        db.execute('LOCK TABLE pending_file_deletions IN SHARE ROW EXCLUSIVE MODE')
-        for row in db.execute("SELECT * FROM pending_file_deletions").fetchall():
+        db.execute(sa.text('LOCK TABLE pending_file_deletions IN SHARE ROW EXCLUSIVE MODE'))
+        for row in db.execute(sa.select(model.PendingFileDeletion)).fetchall():
             path = DATA / row['path']
             if path.parent == DATA / 'thumbs':
-                owners = db.execute('SELECT filename,thumbnail_format FROM images WHERE sha256=? OR filename=?',
-                                    (row['sha256'], row['filename']))
+                owners = db.execute(
+                    sa.select(model.Image.filename, model.Image.thumbnail_format).where(
+                        sa.or_(model.Image.sha256 == row['sha256'], model.Image.filename == row['filename'])
+                    )
+                )
                 owned = any(thumbnails.name(owner) == path.name for owner in owners)
             elif path.parent == DATA / 'images':
-                owned = db.execute("SELECT 1 FROM images WHERE filename=? AND hidden=false AND display_mode!='original'", (path.name,)).fetchone()
+                owned = db.execute(
+                    sa.select(sa.literal(1))
+                    .select_from(model.Image)
+                    .where(
+                        model.Image.filename == path.name,
+                        model.Image.hidden.is_(False),
+                        model.Image.display_mode != 'original',
+                    )
+                ).fetchone()
             elif path.parent == DATA / 'originals':
-                owned = db.execute('SELECT 1 FROM images WHERE hidden=false AND sha256=? AND (original_filename=? OR original_filename IS NULL)',
-                                   (path.stem, path.name)).fetchone()
+                owned = db.execute(
+                    sa.select(sa.literal(1))
+                    .select_from(model.Image)
+                    .where(
+                        model.Image.hidden.is_(False),
+                        model.Image.sha256 == path.stem,
+                        sa.or_(model.Image.original_filename == path.name, model.Image.original_filename.is_(None)),
+                    )
+                ).fetchone()
             else:
                 continue
             if not owned:
@@ -149,8 +207,8 @@ def cleanup_deleted_files():
                     path.unlink(missing_ok=True)
                 except OSError:
                     continue
-            db.execute("DELETE FROM pending_file_deletions WHERE path=?", (row["path"],))
-        return db.execute("SELECT count(*) FROM pending_file_deletions").fetchone()[0]
+            db.execute(sa.delete(model.PendingFileDeletion).where(model.PendingFileDeletion.path == row['path']))
+        return db.execute(sa.select(sa.func.count()).select_from(model.PendingFileDeletion)).fetchone()[0]
 
 
 def queue_image_cleanup(db, image, originals=None, *, thumbnail=False):
@@ -164,40 +222,45 @@ def queue_image_cleanup(db, image, originals=None, *, thumbnail=False):
 
 def queue_file_cleanup(db, image, paths):
     db.executemany(
-        "INSERT INTO pending_file_deletions(path,sha256,filename) VALUES(?,?,?) ON CONFLICT DO NOTHING",
-        [(str(path.relative_to(DATA)), image["sha256"], image["filename"]) for path in paths],
+        pg_insert(model.PendingFileDeletion).on_conflict_do_nothing(),
+        [dict(path=str(path.relative_to(DATA)), sha256=image['sha256'], filename=image['filename']) for path in paths],
     )
 
 
-def unknown_sql(alias="faces"):
-    return f"{alias}.person_id IS NULL AND {alias}.locked=false AND {alias}.ignored=false"
-
-
 def schedule_rematch(db):
-    version = db.execute("UPDATE settings SET value=(value::bigint+1)::text WHERE key='reference_version' RETURNING value").fetchone()[0]
+    version = db.execute(
+        sa.update(model.Setting)
+        .values(value=sa.cast(sa.cast(model.Setting.value, sa.BigInteger) + 1, sa.Text))
+        .where(model.Setting.key == 'reference_version')
+        .returning(model.Setting.value)
+    ).fetchone()[0]
     version = int(version)
-    db.execute(f'''INSERT INTO tasks(kind,image_id,target_version)
-        SELECT DISTINCT 'rematch',image_id,? FROM faces WHERE {unknown_sql()} AND length(embedding)>0
-        AND EXISTS(SELECT 1 FROM images i WHERE i.id=faces.image_id AND i.hidden=false)
-        ON CONFLICT(image_id) WHERE kind='rematch' AND status IN ('queued','running')
-        DO UPDATE SET target_version=excluded.target_version''', (version,))
+    selected = (sa.select(sa.literal('rematch'), model.Face.image_id, sa.literal(version)).join(model.Image, model.Image.id == model.Face.image_id)
+                .where(unknown_face, sa.func.length(model.Face.embedding) > 0, ~model.Image.hidden).distinct())
+    task = pg_insert(model.Task).from_select(['kind', 'image_id', 'target_version'], selected)
+    db.execute(task.on_conflict_do_update(index_elements=[model.Task.image_id],
+               index_where=sa.and_(model.Task.kind == 'rematch', model.Task.status.in_(['queued', 'running'])),
+               set_=dict(target_version=task.excluded.target_version)))
 
 
 def schedule_detection(db, image_id, mode="auto", tier=None):
-    import json
     from .task_queue import TIERS
     tier = tier or ('single' if mode == 'highres' else 'bulk')
-    active = db.execute("SELECT * FROM tasks WHERE kind='detect' AND image_id=? AND status IN ('queued','running') ORDER BY id", (image_id,)).fetchall()
+    active = db.execute(
+        sa.select(model.Task)
+        .where(model.Task.kind == 'detect', model.Task.image_id == image_id, model.Task.status.in_(['queued', 'running']))
+        .order_by(model.Task.id)
+    ).fetchall()
     for task in active:
         if task['payload'].get('mode', 'auto') == 'highres' or mode == 'auto':
             if TIERS.index(tier) < TIERS.index(task['tier']):
-                db.execute('UPDATE tasks SET tier=? WHERE id=?', (tier, task['id']))
+                db.execute(sa.update(model.Task).values(tier=tier).where(model.Task.id == task['id']))
             return task['id']
     for task in active:
         if task['status'] == 'queued':
             payload = task['payload']
             payload['mode'] = mode
             merged = min((tier, task['tier']), key=TIERS.index)
-            db.execute('UPDATE tasks SET payload=?,tier=? WHERE id=?', (jsonb(payload), merged, task['id']))
+            db.execute(sa.update(model.Task).values(payload=payload, tier=merged).where(model.Task.id == task['id']))
             return task['id']
-    return db.execute("INSERT INTO tasks(kind,image_id,payload,tier) VALUES('detect',?,?,?) RETURNING id", (image_id, jsonb({'mode': mode}), tier)).fetchone()[0]
+    return db.execute(sa.insert(model.Task).values(kind='detect', image_id=image_id, payload={'mode': mode}, tier=tier).returning(model.Task.id)).fetchone()[0]

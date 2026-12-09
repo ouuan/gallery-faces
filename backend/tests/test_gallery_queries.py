@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql, trace
 from contextlib import contextmanager
 
 import pytest
@@ -27,9 +28,9 @@ def test_gallery_reads_are_batched(client, monkeypatch):
     statements = []
 
     @contextmanager
-    def traced_connect():
-        with db.connect() as conn:
-            conn.trace = statements.append
+    def traced_connect(**options):
+        with db.connect(**options) as conn:
+            trace(conn, statements)
             yield conn
 
     monkeypatch.setattr(main, 'connect', traced_connect)
@@ -60,7 +61,7 @@ def test_filtered_source_tie_and_empty_cursor_page(client):
     assert page['items'][0]['source_count'] == 3
 
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true WHERE id=?', (last,))
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (last,))
     after = client.get('/api/v1/gallery', params={**params, 'cursor': page['next_cursor']}).json()
     assert after == {'items': [], 'total': 1, 'next_cursor': None}
 
@@ -71,12 +72,12 @@ def test_gallery_indexed_pages_match_exact_pages(client, sort):
         first = image(conn, author='other', date='2025-01-01')
         member = image(conn, group=first)
         image(conn, group=first)
-        conn.execute('INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,?)', (first, member, 'second'))
+        fixture_sql(conn, 'INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,%s,%s)', (first, member, 'second'))
         image(conn)
         image(conn, date='2024-01-01')
         image(conn, faces=False)
-        conn.execute("INSERT INTO people(name) VALUES('Selected')")
-        conn.execute('UPDATE faces SET person_id=1')
+        fixture_sql(conn, "INSERT INTO people(name) VALUES('Selected')")
+        fixture_sql(conn, 'UPDATE faces SET person_id=1')
     for filters in ({}, {'publishers': 'x:alice'}, {'include_no_faces': True},
                     {'people': '1', 'match': 'exact', 'start': '2025-01-01T00:00:00Z'}):
         params = dict(sort=sort, limit=1, **filters)
@@ -96,20 +97,20 @@ def test_post_identity_upgrade_and_filtered_aliases(client):
     with db.connect(True) as conn:
         first = image(conn, author='other')
         second = image(conn, author='selected')
-        conn.execute("UPDATE posts SET url='https://twitter.com/alias/status/1/photo/1' WHERE id=?", (second,))
+        fixture_sql(conn, "UPDATE posts SET url='https://twitter.com/alias/status/1/photo/1' WHERE id=%s", (second,))
     def listing(**params):
         return [(row['id'], row['key']) for row in client.get('/api/v1/posts', params=params).json()['items']]
     assert listing() == [(first, 'x:1')]
     assert listing(publishers='x:selected') == [(second, 'x:1')]
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true WHERE id=?', (first,))
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (first,))
     assert listing() == [(second, 'x:1')]
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=false WHERE id=?', (first,))
-        conn.execute("UPDATE posts SET platform='instagram',url='https://instagram.com/p/1/' WHERE id=?", (second,))
+        fixture_sql(conn, 'UPDATE images SET hidden=false WHERE id=%s', (first,))
+        fixture_sql(conn, "UPDATE posts SET platform='instagram',url='https://instagram.com/p/1/' WHERE id=%s", (second,))
     assert listing() == [(second, 'instagram:1'), (first, 'x:1')]
     with db.connect(True) as conn:
-        conn.execute("UPDATE posts SET url='https://x.com/profile' WHERE id=?", (second,))
+        fixture_sql(conn, "UPDATE posts SET url='https://x.com/profile' WHERE id=%s", (second,))
     assert listing(sort='oldest') == [(first, 'x:1'), (second, f'instagram:record:{second}')]
 
 
@@ -135,19 +136,19 @@ def test_admin_page_reads_are_bounded(client, monkeypatch):
         groups = []
         for number in range(60):
             first = image(conn)
-            group = conn.execute('SELECT group_id FROM images WHERE id=?', (first,)).fetchone()[0]
+            group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (first,)).fetchone()[0]
             second = image(conn, group=group)
             groups.append((first, second))
-            conn.execute('UPDATE images SET hidden=true WHERE id=?', (image(conn),))
-            conn.execute('INSERT INTO people(name) VALUES(?)', (f'person{number}',))
+            fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (image(conn),))
+            fixture_sql(conn, 'INSERT INTO people(name) VALUES(%s)', (f'person{number}',))
         for index, (first, _) in enumerate(groups):
-            conn.execute("INSERT INTO duplicate_decisions VALUES(?,?,'pending',1)", sorted((first, groups[index - 1][1])))
+            fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',1)", sorted((first, groups[index - 1][1])))
     statements = []
 
     @contextmanager
-    def traced_connect():
-        with db.connect() as conn:
-            conn.trace = statements.append
+    def traced_connect(**options):
+        with db.connect(**options) as conn:
+            trace(conn, statements)
             yield conn
 
     monkeypatch.setattr(main, 'connect', traced_connect)
@@ -160,8 +161,6 @@ def test_admin_page_reads_are_bounded(client, monkeypatch):
             else:
                 assert result['total'] == 60 and len(result['items']) == size
             assert sum(sql.lstrip().upper().startswith(('SELECT', 'WITH')) for sql in statements) <= 10
-            if path == '/admin/duplicates':
-                count = next(sql for sql in statements if sql.startswith('SELECT count(*) FROM ('))
     legacy = client.get('/api/v1/admin/duplicates').json()
     tail = client.get('/api/v1/admin/duplicates?page=99').json()
     assert tail['items'] == legacy[50:] and tail['page'] == 2

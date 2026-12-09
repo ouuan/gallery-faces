@@ -3,8 +3,10 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
+import sqlalchemy as sa
+
+from . import schema as model
 from .db import connect
-from .database import jsonb
 from .download_accounts import retry_bindings
 from .hashtags import Hashtags
 from .security import download_url
@@ -37,10 +39,16 @@ def instant(value):
         raise HTTPException(400, '请选择带时区的日期时间；旧日期链接请重新选择') from None
 
 def active(db, mid):
-    return db.execute("SELECT * FROM tasks WHERE kind='monitor' AND ((payload->>'monitor_id')::bigint)=? AND status IN ('queued','running')", (mid,)).fetchone()
+    return db.execute(
+        sa.select(model.Task).where(
+            model.Task.kind == 'monitor',
+            sa.cast(model.Task.payload['monitor_id'].as_string(), sa.BigInteger) == mid,
+            model.Task.status.in_(['queued', 'running']),
+        )
+    ).fetchone()
 
 def enqueue(db, mid, start=None, end=None, retry=None, trigger='monitor_now', tier=None):
-    row = db.execute('SELECT * FROM monitors WHERE id=?', (mid,)).fetchone()
+    row = db.execute(sa.select(model.Monitor).where(model.Monitor.id == mid)).fetchone()
     if not row:
         raise HTTPException(404, '监控不存在')
     old = active(db, mid)
@@ -64,29 +72,58 @@ def enqueue(db, mid, start=None, end=None, retry=None, trigger='monitor_now', ti
                        hashtags=row['hashtags'],
                        scope=saved_scope(row),
                        url=f"https://{'x.com' if row['platform'] == 'x' else 'www.instagram.com'}/{row['username']}/")
-    task_id = db.execute("INSERT INTO tasks(kind,payload,tier) VALUES('monitor',?,?) RETURNING id", (jsonb(payload), retry['tier'] if retry else tier)).fetchone()[0]
+    task_id = db.execute(sa.insert(model.Task).values(kind='monitor', payload=payload, tier=retry['tier'] if retry else tier).returning(model.Task.id)).fetchone()[0]
     if retry:
         retry_bindings(db, retry['id'], task_id)
     return task_id
 
 def cancel(db, mid):
-    db.execute("UPDATE tasks SET cancel_requested=true,status=CASE WHEN status='queued' THEN 'cancelled' ELSE status END,stage=CASE WHEN status='queued' THEN '已取消' ELSE stage END,finished_at=CASE WHEN status='queued' THEN ? ELSE finished_at END WHERE kind='monitor' AND ((payload->>'monitor_id')::bigint)=? AND status IN ('queued','running')", (now(), mid))
+    db.execute(
+        sa.update(model.Task)
+        .values(
+            cancel_requested=True,
+            status=sa.case((model.Task.status == 'queued', 'cancelled'), else_=model.Task.status),
+            stage=sa.case((model.Task.status == 'queued', '已取消'), else_=model.Task.stage),
+            finished_at=sa.case((model.Task.status == 'queued', now()), else_=model.Task.finished_at),
+        )
+        .where(
+            model.Task.kind == 'monitor',
+            sa.cast(model.Task.payload['monitor_id'].as_string(), sa.BigInteger) == mid,
+            model.Task.status.in_(['queued', 'running']),
+        )
+    )
 
 def finish(db, task):
     payload = task['payload']
-    current = db.execute('SELECT * FROM tasks WHERE id=?', (task['id'],)).fetchone()
+    current = db.execute(sa.select(model.Task).where(model.Task.id == task['id'])).fetchone()
     completed = now()
-    row = db.execute('SELECT * FROM monitors WHERE id=? AND generation=?', (payload['monitor_id'], payload['generation'])).fetchone()
+    row = db.execute(sa.select(model.Monitor).where(model.Monitor.id == payload['monitor_id'], model.Monitor.generation == payload['generation'])).fetchone()
     if not row:
         return
     due = completed + timedelta(minutes=row['interval_minutes'])
-    db.execute('UPDATE monitors SET last_checked_at=?,last_task_id=?,next_check_at=? WHERE id=?', (completed, task['id'], due if payload['mode'] == 'incremental' else row['next_check_at'], row['id']))
+    db.execute(
+        sa.update(model.Monitor)
+        .values(
+            last_checked_at=completed,
+            last_task_id=task['id'],
+            next_check_at=due if payload['mode'] == 'incremental' else row['next_check_at'],
+        )
+        .where(model.Monitor.id == row['id'])
+    )
     if current['status'] == 'done' and payload['mode'] == 'incremental':
-        db.execute('UPDATE monitors SET progress_at=greatest(coalesce(progress_at,start_at),?) WHERE id=?', (instant(payload['end']), row['id']))
+        db.execute(
+            sa.update(model.Monitor)
+            .values(
+                progress_at=sa.func.greatest(
+                    sa.func.coalesce(model.Monitor.progress_at, model.Monitor.start_at), instant(payload['end'])
+                )
+            )
+            .where(model.Monitor.id == row['id'])
+        )
 
 def schedule_due():
     with connect(True) as db:
-        for row in db.execute('SELECT id FROM monitors WHERE paused=0 AND next_check_at<=?', (now(),)).fetchall():
+        for row in db.execute(sa.select(model.Monitor.id).where(model.Monitor.paused == 0, model.Monitor.next_check_at <= now())).fetchall():
             enqueue(db, row['id'], trigger='monitor_scheduled')
 
 class Create(BaseModel):
@@ -158,19 +195,30 @@ class Monitor(BaseModel):
 
 def listing() -> list[Monitor]:
     with connect() as db:
-        rows = db.execute('''SELECT m.*, t.status AS last_status, t.result AS last_result, t.error AS last_error,
-            coalesce(m.list_title, (SELECT trim(author_name) FROM posts WHERE platform=m.platform AND lower(author)=m.username
-                      AND trim(author_name)<>'' ORDER BY id DESC LIMIT 1),
-                     (SELECT string_agg(person.name,'、') FROM accounts JOIN people person ON person.id=accounts.person_id
-                      WHERE accounts.platform=m.platform AND lower(accounts.username)=m.username)) AS nickname,
-            (SELECT id FROM tasks WHERE kind='monitor' AND ((payload->>'monitor_id')::bigint)=m.id
-             AND status IN ('queued','running')) AS active_task_id
-            FROM monitors m LEFT JOIN tasks t ON t.id=m.last_task_id ORDER BY m.id DESC''')
+        monitor, task, post = model.Monitor, model.Task, model.Post
+        author = (sa.select(sa.func.trim(post.author_name)).where(post.platform == monitor.platform,
+                  sa.func.lower(post.author) == monitor.username, sa.func.trim(post.author_name) != '').order_by(post.id.desc()).limit(1).scalar_subquery())
+        names = (sa.select(sa.func.string_agg(model.Person.name, '、')).join(model.Account, model.Account.person_id == model.Person.id)
+                 .where(model.Account.platform == monitor.platform, sa.func.lower(model.Account.username) == monitor.username).scalar_subquery())
+        active_id = (sa.select(task.id).where(task.kind == 'monitor', task.payload['monitor_id'].as_integer() == monitor.id,
+                     task.status.in_(['queued', 'running'])).correlate(monitor).scalar_subquery())
+        rows = db.execute(sa.select(monitor, task.status.label('last_status'), task.result.label('last_result'),
+                          task.error.label('last_error'), sa.func.coalesce(monitor.list_title, author, names).label('nickname'),
+                          active_id.label('active_task_id')).outerjoin(task, task.id == monitor.last_task_id).order_by(monitor.id.desc()))
         return [{**row, 'hashtags': row['hashtags'], 'scope': saved_scope(row)} for row in rows]
 
 def candidates(q: str = '') -> list[Candidate]:
     with connect() as db:
-        rows = db.execute("SELECT a.platform,a.username,p.name AS label FROM accounts a JOIN people p ON p.id=a.person_id UNION ALL SELECT platform,author,coalesce(author_name,author) FROM posts WHERE author IS NOT NULL").fetchall()
+        rows = db.execute(
+            sa.union_all(
+                sa.select(model.Account.platform, model.Account.username, model.Person.name.label('label'))
+                .select_from(model.Account)
+                .join(model.Person, model.Person.id == model.Account.person_id),
+                sa.select(
+                    model.Post.platform, model.Post.author, sa.func.coalesce(model.Post.author_name, model.Post.author)
+                ).where(model.Post.author.is_not(None)),
+            )
+        ).fetchall()
     unique = {}
     for row in rows:
         if row['platform'] in ('x', 'instagram') and q.casefold() in (' '.join(str(v or '') for v in row)).casefold():
@@ -201,31 +249,43 @@ def create(body: Create) -> Created:
     if start > timestamp:
         raise HTTPException(400, '起始时间不能晚于当前时间')
     with connect(True) as db:
-        if db.execute('SELECT 1 FROM monitors WHERE platform=? AND username=?', (body.platform, username)).fetchone():
+        if db.execute(sa.select(sa.literal(1)).select_from(model.Monitor).where(model.Monitor.platform == body.platform, model.Monitor.username == username)).fetchone():
             raise HTTPException(409, '该发布者已在监控列表中')
-        mid = db.execute('INSERT INTO monitors(platform,username,interval_minutes,start_at,next_check_at,hashtags,scope) VALUES(?,?,?,?,?,?,?) RETURNING id', (body.platform, username, body.interval_minutes, start, timestamp, jsonb(body.hashtags), jsonb(monitor_scope(body.platform, body.scope)))).fetchone()[0]
+        mid = db.execute(
+            sa.insert(model.Monitor)
+            .values(
+                platform=body.platform,
+                username=username,
+                interval_minutes=body.interval_minutes,
+                start_at=start,
+                next_check_at=timestamp,
+                hashtags=body.hashtags,
+                scope=monitor_scope(body.platform, body.scope),
+            )
+            .returning(model.Monitor.id)
+        ).fetchone()[0]
         tid = enqueue(db, mid, end=timestamp, trigger='monitor_initial', tier='scheduled' if start == timestamp else 'bulk')
     return {'id': mid, 'task_id': tid}
 
 def edit(monitor_id: int, body: Edit):
     with connect(True) as db:
-        row = db.execute('SELECT platform FROM monitors WHERE id=?', (monitor_id,)).fetchone()
+        row = db.execute(sa.select(model.Monitor.platform).where(model.Monitor.id == monitor_id)).fetchone()
         if not row:
             raise HTTPException(404, '监控不存在')
         if body.scope is not None:
-            db.execute('UPDATE monitors SET scope=? WHERE id=?', (jsonb(monitor_scope(row['platform'], body.scope)), monitor_id))
+            db.execute(sa.update(model.Monitor).values(scope=monitor_scope(row['platform'], body.scope)).where(model.Monitor.id == monitor_id))
         if body.paused is False:
             raise HTTPException(400, '请选择恢复方式')
         if body.hashtags is not None:
-            db.execute('UPDATE monitors SET hashtags=? WHERE id=?', (jsonb(body.hashtags), monitor_id))
+            db.execute(sa.update(model.Monitor).values(hashtags=body.hashtags).where(model.Monitor.id == monitor_id))
         if body.interval_minutes is not None:
-            db.execute('UPDATE monitors SET interval_minutes=? WHERE id=?', (body.interval_minutes, monitor_id))
+            db.execute(sa.update(model.Monitor).values(interval_minutes=body.interval_minutes).where(model.Monitor.id == monitor_id))
         if body.paused:
             pause(db, monitor_id)
     return {'ok': True}
 
 def pause(db, mid):
-    db.execute('UPDATE monitors SET paused=1 WHERE id=?', (mid,))
+    db.execute(sa.update(model.Monitor).values(paused=1).where(model.Monitor.id == mid))
     cancel(db, mid)
 
 def resume_start(body, timestamp):
@@ -240,15 +300,15 @@ def resume_task(db, mid, paused, mode, start, timestamp):
     if not paused:
         raise HTTPException(409, '监控已恢复')
     if mode != 'catch_up':
-        db.execute('UPDATE monitors SET start_at=?,progress_at=NULL,generation=generation+1 WHERE id=?', (start, mid))
-    db.execute('UPDATE monitors SET paused=0,next_check_at=? WHERE id=?', (timestamp, mid))
+        db.execute(sa.update(model.Monitor).values(start_at=start, progress_at=None, generation=model.Monitor.generation + 1).where(model.Monitor.id == mid))
+    db.execute(sa.update(model.Monitor).values(paused=0, next_check_at=timestamp).where(model.Monitor.id == mid))
     return enqueue(db, mid, end=timestamp, trigger='monitor_initial')
 
 def resume(monitor_id: int, body: Resume) -> TaskResult:
     timestamp = now()
     start = resume_start(body, timestamp)
     with connect(True) as db:
-        row = db.execute('SELECT paused FROM monitors WHERE id=?', (monitor_id,)).fetchone()
+        row = db.execute(sa.select(model.Monitor.paused).where(model.Monitor.id == monitor_id)).fetchone()
         if not row:
             raise HTTPException(404, '监控不存在')
         tid = resume_task(db, monitor_id, row['paused'], body.mode, start, timestamp)
@@ -258,15 +318,14 @@ def batch_scope(body: Batch):
     if body.scope is None:
         raise HTTPException(400, '请选择抓取范围')
     ids = list(dict.fromkeys(body.ids))
-    placeholders = ','.join('?' for _ in ids)
     with connect(True) as db:
-        rows = db.execute(f'SELECT id,platform FROM monitors WHERE id IN ({placeholders})', ids).fetchall()
+        rows = db.execute(sa.select(model.Monitor.id, model.Monitor.platform).where(model.Monitor.id.in_(ids))).fetchall()
         platforms = {row['platform'] for row in rows}
         if len(platforms) > 1:
             raise HTTPException(422, '只能批量修改同一平台的抓取范围')
         if rows:
             scope = monitor_scope(rows[0]['platform'], body.scope)
-            db.execute(f'UPDATE monitors SET scope=? WHERE id IN ({placeholders})', [jsonb(scope), *ids])
+            db.execute(sa.update(model.Monitor).where(model.Monitor.id.in_(ids)).values(scope=scope))
     found = {row['id'] for row in rows}
     return [dict(id=mid, status='updated') if mid in found else dict(id=mid, status='error', error='监控不存在') for mid in ids]
 
@@ -285,15 +344,15 @@ def batch(body: Batch) -> list[BatchResult]:
     for mid in dict.fromkeys(body.ids):
         try:
             with connect(True) as db:
-                row = db.execute('SELECT paused FROM monitors WHERE id=?', (mid,)).fetchone()
+                row = db.execute(sa.select(model.Monitor.paused).where(model.Monitor.id == mid)).fetchone()
                 if not row:
                     raise HTTPException(404, '监控不存在')
                 if body.action == 'delete':
                     cancel(db, mid)
-                    db.execute('DELETE FROM monitors WHERE id=?', (mid,))
+                    db.execute(sa.delete(model.Monitor).where(model.Monitor.id == mid))
                     tid = None
                 elif body.action == 'interval':
-                    db.execute('UPDATE monitors SET interval_minutes=? WHERE id=?', (body.interval_minutes, mid))
+                    db.execute(sa.update(model.Monitor).values(interval_minutes=body.interval_minutes).where(model.Monitor.id == mid))
                     tid = None
                 elif body.action == 'pause':
                     if not row['paused']:

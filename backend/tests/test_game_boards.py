@@ -1,10 +1,11 @@
+from postgres_fixture import fixture_sql
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pytest
 
 from app import db, game_boards, game_rooms, main
-from app.database import jsonb
+from psycopg.types.json import Jsonb as jsonb
 from test_face_game import seed
 from test_workflows import client
 
@@ -98,8 +99,8 @@ def test_upload_atomic_best_and_time_survive_cleanup(client, monkeypatch):
     monkeypatch.setattr(game_rooms, 'clock', lambda: 10**12)
     game_rooms.cleanup()
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM game_matches').fetchone()[0] == 0
-        record = conn.execute('SELECT * FROM game_records').fetchone()
+        assert fixture_sql(conn, 'SELECT count(*) FROM game_matches').fetchone()[0] == 0
+        record = fixture_sql(conn, 'SELECT * FROM game_records').fetchone()
         assert record['correct'] == 1 and record['recorded_at'] == datetime.fromisoformat(winners[0]['recorded_at'])
 
 
@@ -110,9 +111,9 @@ def test_board_scopes_population_and_unrounded_history_ties(client):
     other = game_boards.board_for('history-quiz', game_boards.BoardRules(filters={'people': '1'}), main.parse_people_publishers, main.date_bounds)
     with db.connect(True) as conn:
         for board in [other, first]:
-            conn.execute('INSERT INTO game_boards VALUES(?,?,?,?)', (board.id, board.game, jsonb(board.settings.model_dump()), jsonb(board.filters.model_dump())))
+            fixture_sql(conn, 'INSERT INTO game_boards VALUES(%s,%s,%s,%s)', (board.id, board.game, jsonb(board.settings.model_dump()), jsonb(board.filters.model_dump())))
         for board, name, deviation, rounds, second in [(first, '甲', 20, 60, 10), (first, '乙', 1, 3, 21), (first, '丙', 34, 100, 1), (other, '甲', 1, 5, 10)]:
-            conn.execute('INSERT INTO game_records VALUES(?,?,0,0,?,?,?)', (board.id, name, deviation, rounds, datetime(2026, 11, 28, 0, 0, second, tzinfo=timezone.utc)))
+            fixture_sql(conn, 'INSERT INTO game_records VALUES(%s,%s,0,0,%s,%s,%s)', (board.id, name, deviation, rounds, datetime(2026, 11, 28, 0, 0, second, tzinfo=timezone.utc)))
     records = client.post(base + 'current', json={}).json()['records']
     assert {item['nickname']: item['rank'] for item in records} == {'甲': 1, '乙': 1, '丙': 3}
     assert [board['members'] for board in client.post(base + 'list?scope=all', json={}).json()] == [3, 1]
@@ -130,7 +131,7 @@ def test_list_ranks_match_face_boards_with_and_without_grid(client):
             board = game_boards.board_for('face-game', rules, main.parse_people_publishers, main.date_bounds)
             game_boards.store_board(conn, board)
             for name, correct, cells in [('甲', 3, 12), ('乙', 3, 12), ('丙', 3, 13), ('丁', 0, 2), ('戊', 0, 1)]:
-                conn.execute('INSERT INTO game_records VALUES(?,?,?,?,0,5,?)', (board.id, name, correct, cells, '2026-11-28T00:00:00Z'))
+                fixture_sql(conn, 'INSERT INTO game_records VALUES(%s,%s,%s,%s,0,5,%s)', (board.id, name, correct, cells, '2026-11-28T00:00:00Z'))
     for name, direct, grid in [('乙', 1, 1), ('丙', 1, 3), ('丁', 4, 4), ('戊', 4, 4)]:
         boards = client.post('/api/v1/face-game/boards/list', json={'nickname': name}).json()
         assert {item['settings']['grid']: item['my_rank'] for item in boards} == {False: direct, True: grid}
@@ -140,9 +141,9 @@ def test_board_lists_sort_equal_populations_by_latest_record(client):
     rules = game_boards.BoardRules()
     with db.connect(True) as conn:
         for board, seconds in [('a', [10, 20]), ('b', [1, 30]), ('c', [40])]:
-            conn.execute('INSERT INTO game_boards VALUES(?,?,?,?)', (board, 'face-game', jsonb(rules.settings.model_dump()), jsonb(rules.filters.model_dump())))
+            fixture_sql(conn, 'INSERT INTO game_boards VALUES(%s,%s,%s,%s)', (board, 'face-game', jsonb(rules.settings.model_dump()), jsonb(rules.filters.model_dump())))
             for second in seconds:
-                conn.execute('INSERT INTO game_records VALUES(?,?,1,1,0,1,?)', (board, str(second), f'2026-11-28T00:00:{second:02d}Z'))
+                fixture_sql(conn, 'INSERT INTO game_records VALUES(%s,%s,1,1,0,1,%s)', (board, str(second), f'2026-11-28T00:00:{second:02d}Z'))
     for scope in ['filters', 'all']:
         boards = client.post(f'/api/v1/face-game/boards/list?scope={scope}', json={}).json()
         assert [board['id'] for board in boards] == ['b', 'a', 'c']

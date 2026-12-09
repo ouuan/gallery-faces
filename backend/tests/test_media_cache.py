@@ -4,20 +4,21 @@ import pytest
 from PIL import Image
 
 from app import db, importer, main
+from postgres_fixture import fixture_sql, postgres_schema
 from test_workflows import recycle, client, image
 
 
 def seed():
     with db.connect(True) as conn:
         identifier = image(conn)
-        row = conn.execute('SELECT * FROM images WHERE id=?', (identifier,)).fetchone()
+        row = fixture_sql(conn, 'SELECT * FROM images WHERE id=%s', (identifier,)).fetchone()
     for folder, content in [('images', b'display bytes'), ('thumbs', b'thumbnail bytes')]:
         (db.DATA / folder / row['filename']).write_bytes(content)
     original = b'original bytes'
     digest = hashlib.sha256(original).hexdigest()
     (db.DATA / 'originals' / (digest + '.png')).write_bytes(original)
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET sha256=? WHERE id=?', (digest, identifier))
+        fixture_sql(conn, 'UPDATE images SET sha256=%s WHERE id=%s', (digest, identifier))
     db.backfill_media_hashes()
     return identifier, row['group_id']
 
@@ -25,7 +26,7 @@ def seed():
 def test_admin_review_thumbnail(client):
     identifier, _ = seed()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true WHERE id=?', (identifier,))
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (identifier,))
     url = f'/api/v1/admin/media/{identifier}'
     assert client.get(url).status_code == 404
     assert client.get(url + '?thumbnail=true').content == b'thumbnail bytes'
@@ -62,7 +63,7 @@ def test_hash_media_and_http(client):
     client.cookies.clear()
     assert client.get(detail['image_url']).headers['etag'] == client.head(detail['image_url']).headers['etag']
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true WHERE id=?', (identifier,))
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (identifier,))
     denied = client.get(detail['image_url'], headers={'If-None-Match': '*'})
     assert denied.status_code == 404 and denied.headers['cache-control'] == 'no-store'
 
@@ -77,11 +78,11 @@ def test_missing_original_and_shared_hash(client):
     assert client.get(detail['download_url']).status_code == 404
     with db.connect(True) as conn:
         other = image(conn)
-        conn.execute('UPDATE images SET hidden=true WHERE id=?', (identifier,))
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (identifier,))
     db.backfill_media_hashes()
     assert client.get(detail['image_url']).status_code == 200
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET filename='missing.jpg',hidden=false WHERE id=?", (identifier,))
+        fixture_sql(conn, "UPDATE images SET filename='missing.jpg',hidden=false WHERE id=%s", (identifier,))
     assert client.get(detail['image_url']).status_code == 200
     (db.DATA / 'images' / 'fixture.jpg').unlink()
     assert client.get(detail['image_url'], headers={'If-None-Match': '*'}).status_code == 404
@@ -108,8 +109,8 @@ def test_migration_resume(client, monkeypatch):
     with pytest.raises(RuntimeError):
         db.backfill_media_hashes(batch_size=1)
     with db.connect() as conn:
-        assert conn.execute('SELECT image_sha256 FROM images WHERE id=?', (first,)).fetchone()[0]
-        assert conn.execute('SELECT image_sha256 FROM images WHERE id=?', (second,)).fetchone()[0] is None
+        assert fixture_sql(conn, 'SELECT image_sha256 FROM images WHERE id=%s', (first,)).fetchone()[0]
+        assert fixture_sql(conn, 'SELECT image_sha256 FROM images WHERE id=%s', (second,)).fetchone()[0] is None
     monkeypatch.setattr(db, 'file_hash', real_hash)
     (db.DATA / 'thumbs' / 'fixture.jpg').write_bytes(b'thumb')
     db.init()
@@ -124,16 +125,16 @@ def test_import_stable_and_changed_derivatives(client, tmp_path, monkeypatch):
     raw = dict(platform='x', author='alice', tweet_id='123', date='2026-01-01', url='https://x.com/alice/status/123')
     identifier = importer.import_file(path, raw)
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET detection='done' WHERE id=?", (identifier,))
-        row = conn.execute('SELECT * FROM images WHERE id=?', (identifier,)).fetchone()
+        fixture_sql(conn, "UPDATE images SET detection='done' WHERE id=%s", (identifier,))
+        row = fixture_sql(conn, 'SELECT * FROM images WHERE id=%s', (identifier,)).fetchone()
     before = main.media_urls(row)
     assert importer.import_file(path, raw) == identifier
     with db.connect() as conn:
-        assert main.media_urls(conn.execute('SELECT * FROM images WHERE id=?', (identifier,)).fetchone()) == before
+        assert main.media_urls(fixture_sql(conn, 'SELECT * FROM images WHERE id=%s', (identifier,)).fetchone()) == before
     Image.new('RGB', (20, 20), 'blue').save(db.DATA / 'images' / row['filename'])
     importer.import_file(path, raw)
     with db.connect() as conn:
-        after = main.media_urls(conn.execute('SELECT * FROM images WHERE id=?', (identifier,)).fetchone())
+        after = main.media_urls(fixture_sql(conn, 'SELECT * FROM images WHERE id=%s', (identifier,)).fetchone())
     assert before['image_url'] != after['image_url']
     assert client.get(before['image_url']).status_code == 404
     assert hashlib.sha256(client.get(after['image_url']).content).hexdigest() == after['image_url'].split('/')[-1]
@@ -152,7 +153,6 @@ def test_static_cache(tmp_path):
     import os
     import subprocess
     import sys
-    from postgres_fixture import postgres_schema
     (tmp_path / 'assets').mkdir()
     (tmp_path / 'assets' / 'index-abc123.js').write_text('export {}')
     (tmp_path / 'index.html').write_text('<html>app</html>')

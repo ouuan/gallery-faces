@@ -1,4 +1,5 @@
 """Crash subprocesses so finally blocks cannot mask restart bugs."""
+from postgres_fixture import fixture_sql
 import os
 from pathlib import Path
 import subprocess
@@ -73,7 +74,7 @@ with importer.prepare_media(Path({str(path)!r}), {digest!r}, refresh={refresh!r}
     identifier = importer.import_file(path, RAW)
     assert not list((tmp_path / folder).glob('.prepared-*'))
     with db.connect() as conn:
-        row = conn.execute('SELECT * FROM images WHERE id=?', (identifier,)).fetchone()
+        row = fixture_sql(conn, 'SELECT * FROM images WHERE id=%s', (identifier,)).fetchone()
     assert db.file_hash(tmp_path / 'originals' / row['original_filename']) == digest
     for directory, column in (('images', 'image_sha256'), ('thumbs', 'thumbnail_sha256')):
         asset = tmp_path / directory / (db.thumbnails.name(row) if directory == 'thumbs' else row['filename'])
@@ -107,13 +108,13 @@ importer.import_file(Path({str(path)!r}), {RAW!r})
 ''')
     db.init()
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM images').fetchone()[0] == 2
-        assert conn.execute('SELECT count(*) FROM pending_deduplications').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM images').fetchone()[0] == 2
+        assert fixture_sql(conn, 'SELECT count(*) FROM pending_deduplications').fetchone()[0] == 1
     importer.recover_deduplications(threading.Event())
     with db.connect() as conn:
-        assert conn.execute('SELECT count(DISTINCT group_id) FROM images').fetchone()[0] == 1
-        assert conn.execute('SELECT count(*) FROM pending_deduplications').fetchone()[0] == 0
-        assert conn.execute('SELECT decision FROM duplicate_decisions WHERE a=?', (first,)).fetchone()[0] == 'auto'
+        assert fixture_sql(conn, 'SELECT count(DISTINCT group_id) FROM images').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM pending_deduplications').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT decision FROM duplicate_decisions WHERE a=%s', (first,)).fetchone()[0] == 'auto'
     importer.recover_deduplications(threading.Event())
 
 
@@ -127,11 +128,11 @@ def test_failed_deduplication_remains_retryable(client, tmp_path, monkeypatch):
         importer.import_file(path, RAW)
     importer.recover_deduplications(threading.Event())
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM pending_deduplications').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM pending_deduplications').fetchone()[0] == 1
     monkeypatch.setattr(importer, 'deduplicate', original)
     importer.import_file(path, RAW)
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM pending_deduplications').fetchone()[0] == 0
+        assert fixture_sql(conn, 'SELECT count(*) FROM pending_deduplications').fetchone()[0] == 0
 
 
 def test_crashed_restore_cleanup(client, tmp_path, monkeypatch):
@@ -170,16 +171,17 @@ worker.execute(worker.claim(('restore',)))
     worker.recover_tasks()
     db.init()
     with db.connect() as conn:
-        assert not conn.execute('SELECT 1 FROM pending_restore_checks').fetchone()
+        assert not fixture_sql(conn, 'SELECT 1 FROM pending_restore_checks').fetchone()
 
 
 def test_crashed_download_cleanup_and_requeue(client, tmp_path):
     crash(tmp_path, '''
 import os
 from app import db, worker
+from app.schema import Task
 db.init()
 with db.connect(True) as conn:
-    conn.execute("INSERT INTO tasks(kind) VALUES('download')")
+    conn.session.add(Task(kind='download'))
 def interrupted(task, attempt):
     (attempt / 'cookies.txt').write_text('placeholder')
     (attempt / 'partial.jpg').write_bytes(b'partial')

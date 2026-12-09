@@ -11,10 +11,14 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy import column, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy.orm import aliased
 from starlette.concurrency import run_in_threadpool
 
 from . import db
-from .database import jsonb, lock_unavailable
+from .database import lock_unavailable
+from .schema import Feedback, GameMatch
 
 
 Nickname = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=24)]
@@ -771,8 +775,8 @@ class Room:
                   and key in self.answers and self.answers[key] != self.correct, '本题不能标记存疑')
             face = self.question['face']
             with db.connect() as conn:
-                receipt = conn.execute('SELECT 1 FROM feedback WHERE id=? AND image_id=? AND face_id=? AND face_revision=?',
-                    (body.feedback_id, self.question['image_id'], face['id'], face['revision'])).fetchone()
+                receipt = conn.session.scalar(select(Feedback.id).where(Feedback.id == body.feedback_id,
+                    Feedback.image_id == self.question['image_id'], Feedback.face_id == face['id'], Feedback.face_revision == face['revision']))
             check(receipt, '本次反馈不属于题目人脸')
             self.accepted = False
             player.disputed += 1
@@ -1026,9 +1030,10 @@ def persist(room, *, heartbeat=False):
         del room.result_rooms[expired]
     state = MatchState.model_validate(room, from_attributes=True).model_dump(mode='json')
     with db.connect(wait=not heartbeat) as conn:
-        conn.execute('INSERT INTO game_matches(id,code,game,solo,phase,touched,state) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
-                     'phase=excluded.phase,touched=excluded.touched,state=excluded.state',
-                     (room.match_id, room.code, room.game, room.solo, room.phase, room.touched, jsonb(state)))
+        checkpoint = insert(GameMatch).values(id=room.match_id, code=room.code, game=room.game, solo=room.solo,
+                                              phase=room.phase, touched=room.touched, state=state)
+        conn.execute(checkpoint.on_conflict_do_update(index_elements=[GameMatch.id],
+                     set_={key: checkpoint.excluded[key] for key in ('phase', 'touched', 'state')}))
     mark_checkpoint(room)
 
 
@@ -1052,16 +1057,16 @@ def checkpoint_poll(room, player):
 
 def restore(code, room_type, draw, validate, match_id=None):
     with db.connect() as conn:
+        query = select(GameMatch).where(GameMatch.code == code, GameMatch.game == room_type.game)
         if match_id:
-            row = conn.execute("SELECT * FROM game_matches WHERE code=? AND game=? AND id=? AND phase='finished'",
-                               (code, room_type.game, match_id)).fetchone()
+            query = query.where(GameMatch.id == match_id, GameMatch.phase == 'finished')
         else:
-            row = conn.execute('SELECT * FROM game_matches WHERE code=? AND game=? AND touched>? ORDER BY insertion_order DESC LIMIT 1',
-                               (code, room_type.game, clock() - RETENTION)).fetchone()
+            query = query.where(GameMatch.touched > clock() - RETENTION).order_by(GameMatch.insertion_order.desc()).limit(1)
+        row = conn.session.scalar(query)
     if not row:
         return None
-    state = MatchState.model_validate(row['state'])
-    setup = CreateRoom(nickname='恢复', settings=state.settings, filters=state.filters, solo=bool(row['solo']))
+    state = MatchState.model_validate(row.state)
+    setup = CreateRoom(nickname='恢复', settings=state.settings, filters=state.filters, solo=row.solo)
     room = room_type(code, setup, draw, validate)
     for key, value in state:
         setattr(room, key, value)
@@ -1069,22 +1074,22 @@ def restore(code, room_type, draw, validate, match_id=None):
         for key in ('first_date', 'last_date', 'correct_date'):
             room.question[key] = date.fromisoformat(room.question[key])
         room.range_days = (room.question['last_date'] - room.question['first_date']).days
-    room.match_id, room.phase, room.touched = row['id'], row['phase'], row['touched']
+    room.match_id, room.phase, room.touched = row.id, row.phase, row.touched
     mark_checkpoint(room)
     return room
 
 
-RETAINED_MATCH = '''(touched > :cutoff OR id IN (
-    SELECT seat.value->>'result_match_id' FROM jsonb_each((
-        SELECT current.state->'reviewers' FROM game_matches current WHERE current.code = game_matches.code AND current.touched > :cutoff
-        ORDER BY current.insertion_order DESC LIMIT 1
-    )) seat
-))'''
+def retained_match(cutoff):
+    current = aliased(GameMatch)
+    reviewers = (select(current.state['reviewers']).where(current.code == GameMatch.code, current.touched > cutoff)
+                 .order_by(current.insertion_order.desc()).limit(1).correlate(GameMatch).scalar_subquery())
+    seats = func.jsonb_each(reviewers).table_valued(column('value', JSONB))
+    return or_(GameMatch.touched > cutoff, GameMatch.id.in_(select(seats.c.value['result_match_id'].as_string())))
 
 
 def cleanup():
     with db.connect() as conn:
-        conn.execute('DELETE FROM game_matches WHERE touched<=:cutoff AND NOT ' + RETAINED_MATCH, {'cutoff': clock() - RETENTION})
+        conn.execute(delete(GameMatch).where(~retained_match(clock() - RETENTION)))
     for code, room in list(rooms.items()):
         if not room.lock.locked() and clock() - room.touched >= 900:
             del rooms[code]
@@ -1139,7 +1144,7 @@ def router(draw, validate, save_feedback=None, *, room_type=Room):
         while True:
             code = ''.join(secrets.choice('23456789ABCDEFGHJKLMNPQRSTUVWXYZ') for _ in range(6))
             with db.connect() as conn:
-                if code not in rooms and not conn.execute('SELECT 1 FROM game_matches WHERE code=?', (code,)).fetchone():
+                if code not in rooms and not conn.session.scalar(select(GameMatch.id).where(GameMatch.code == code).limit(1)):
                     break
         rooms[code] = room = room_type(code, body, draw, validate)
         member = room.join(body.nickname)

@@ -3,9 +3,8 @@ import logging
 import secrets
 import shutil
 import threading
-import time
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,12 +16,15 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from PIL import Image
 
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from . import schema as model
 from . import db as storage, media_cache, thumbnails, trash
 from .group_index import REVIEW_FLAGS
 from .importer import SUFFIXES
-from .representatives import complete_source_sql
+from .representatives import complete_source
 from .review_format import Identifier, Result
-from .database import jsonb
 
 PREFIX = '/api/v1/admin/review-packages'
 logger = logging.getLogger(__name__)
@@ -38,21 +40,21 @@ def directory():
 def cleanup(startup=False):
     with lock, storage.connect(True) as db:
         if startup:
-            db.execute("UPDATE review_batches SET status='failed',error='生成中断，请重新导出' WHERE status='building'")
+            db.execute(sa.update(model.ReviewBatch).values(status='failed', error='生成中断，请重新导出').where(model.ReviewBatch.status == 'building'))
             for path in directory().glob('*.part'):
                 path.unlink(missing_ok=True)
             for path in directory().glob('*.zip'):
                 if not db.execute(
-                    "SELECT 1 FROM review_batches WHERE id=? AND status='ready'", (path.stem,)
+                    sa.select(sa.literal(1)).select_from(model.ReviewBatch).where(model.ReviewBatch.id == path.stem, model.ReviewBatch.status == 'ready')
                 ).fetchone():
                     path.unlink(missing_ok=True)
-            for row in db.execute("SELECT id FROM review_batches WHERE status='ready'"):
+            for row in db.execute(sa.select(model.ReviewBatch.id).where(model.ReviewBatch.status == 'ready')):
                 if not (directory() / (row['id'] + '.zip')).is_file():
-                    db.execute("UPDATE review_batches SET status='expired' WHERE id=?", (row['id'],))
-        for row in db.execute("SELECT id FROM review_batches WHERE status='ready' AND expires<=statement_timestamp()"):
+                    db.execute(sa.update(model.ReviewBatch).values(status='expired').where(model.ReviewBatch.id == row['id']))
+        for row in db.execute(sa.select(model.ReviewBatch.id).where(model.ReviewBatch.status == 'ready', model.ReviewBatch.expires <= sa.func.statement_timestamp())):
             if row['id'] not in transfers:
                 (directory() / (row['id'] + '.zip')).unlink(missing_ok=True)
-                db.execute("UPDATE review_batches SET status='expired' WHERE id=?", (row['id'],))
+                db.execute(sa.update(model.ReviewBatch).values(status='expired').where(model.ReviewBatch.id == row['id']))
 
 
 @contextmanager
@@ -74,7 +76,7 @@ def service():
         executor = pool
         from .review_results import run_import
         with storage.connect() as db:
-            for row in db.execute("SELECT id FROM review_imports WHERE status IN ('queued','running') ORDER BY insertion_order"):
+            for row in db.execute(sa.select(model.ReviewImport.id).where(model.ReviewImport.status.in_(['queued', 'running'])).order_by(model.ReviewImport.insertion_order)):
                 pool.submit(run_import, row['id'])
         thread = threading.Thread(target=sweep, daemon=True)
         thread.start()
@@ -108,30 +110,95 @@ class Job(BaseModel):
 
 
 def snapshot(db, image_id):
-    image = db.execute('SELECT id,group_id,width,height,sha256,detection,error FROM images WHERE id=?', (image_id,)).fetchone()
+    image = db.execute(
+        sa.select(
+            model.Image.id,
+            model.Image.group_id,
+            model.Image.width,
+            model.Image.height,
+            model.Image.sha256,
+            model.Image.detection,
+            model.Image.error,
+        ).where(model.Image.id == image_id)
+    ).fetchone()
     faces = []
-    db.execute('INSERT INTO review_face_identity(face_id) SELECT id FROM faces WHERE image_id=? ON CONFLICT DO NOTHING', (image_id,))
+    db.execute(pg_insert(model.ReviewFaceIdentity).from_select(['face_id'], sa.select(model.Face.id).where(model.Face.image_id == image_id)).on_conflict_do_nothing())
     for row in db.execute(
-        'SELECT id,token,box,revision,person_id,locked,ignored,candidates,length(embedding)>0 AS has_feature FROM faces JOIN review_face_identity ON face_id=id WHERE image_id=? ORDER BY id',
-        (image_id,),
+        sa.select(
+            model.Face.id,
+            model.ReviewFaceIdentity.token,
+            model.Face.box,
+            model.Face.revision,
+            model.Face.person_id,
+            model.Face.locked,
+            model.Face.ignored,
+            model.Face.candidates,
+            (sa.func.length(model.Face.embedding) > 0).label('has_feature'),
+        )
+        .select_from(model.Face)
+        .join(model.ReviewFaceIdentity, model.ReviewFaceIdentity.face_id == model.Face.id)
+        .where(model.Face.image_id == image_id)
+        .order_by(model.Face.id),
     ):
         faces.append(dict(row, box=row['box'], candidates=row['candidates']))
     rows, token = trash.scope(db, [image_id])
     members = [dict(id=row['id'], filename=row['filename'], already_trashed=bool(row['hidden'])) for row in rows]
     group = (image['group_id'],)
-    flags = db.execute('SELECT * FROM review_groups WHERE group_id=?', group).fetchone()
+    flags = db.execute(sa.select(model.ReviewGroup).where(model.ReviewGroup.group_id == group[0])).fetchone()
     reasons = [flag for flag in REVIEW_FLAGS if flag not in ('review', 'repeated_person') and flags[flag]]
     if any(not face['ignored'] and not face['locked'] and face['person_id'] is not None for face in faces):
         reasons.append('unconfirmed_match')
-    incomplete = [row[0] for row in db.execute(f'''SELECT id FROM images i WHERE i.group_id=? AND i.hidden=false
-        AND NOT {complete_source_sql('i')} ORDER BY id''', group)]
-    feedback = [dict(row) for row in db.execute('''SELECT f.id,f.image_id,f.content,f.created_at,f.face_id,f.face_revision,
-        f.original_name,f.suggested_person_id,f.suggested_name,f.not_face FROM images i
-        JOIN feedback f ON f.image_id=i.id WHERE i.group_id=? AND i.hidden=false AND f.status='pending' ORDER BY f.id''', group)]
-    sources = [dict(row, coauthors=row['coauthors'] or []) for row in db.execute('''SELECT s.image_id,
-        p.id,p.post_key,p.author,p.author_name,p.platform,p.coauthors,p.post_text,p.url,p.published_at FROM images i
-        JOIN sources s ON s.image_id=i.id JOIN posts p ON p.id=s.post_id WHERE i.group_id=? AND i.hidden=false
-        ORDER BY i.id,p.id''', group)]
+    incomplete = [
+        row[0]
+        for row in db.execute(
+            sa.select(model.Image.id)
+            .where(model.Image.group_id == group[0], ~model.Image.hidden, ~complete_source(model.Image))
+            .order_by(model.Image.id)
+        )
+    ]
+    feedback = [
+        dict(row)
+        for row in db.execute(
+            sa.select(
+                model.Feedback.id,
+                model.Feedback.image_id,
+                model.Feedback.content,
+                model.Feedback.created_at,
+                model.Feedback.face_id,
+                model.Feedback.face_revision,
+                model.Feedback.original_name,
+                model.Feedback.suggested_person_id,
+                model.Feedback.suggested_name,
+                model.Feedback.not_face,
+            )
+            .select_from(model.Image)
+            .join(model.Feedback, model.Feedback.image_id == model.Image.id)
+            .where(model.Image.group_id == group[0], model.Image.hidden.is_(False), model.Feedback.status == 'pending')
+            .order_by(model.Feedback.id)
+        )
+    ]
+    sources = [
+        dict(row, coauthors=row['coauthors'] or [])
+        for row in db.execute(
+            sa.select(
+                model.Source.image_id,
+                model.Post.id,
+                model.Post.post_key,
+                model.Post.author,
+                model.Post.author_name,
+                model.Post.platform,
+                model.Post.coauthors,
+                model.Post.post_text,
+                model.Post.url,
+                model.Post.published_at,
+            )
+            .select_from(model.Image)
+            .join(model.Source, model.Source.image_id == model.Image.id)
+            .join(model.Post, model.Post.id == model.Source.post_id)
+            .where(model.Image.group_id == group[0], model.Image.hidden.is_(False))
+            .order_by(model.Image.id, model.Post.id)
+        )
+    ]
     return dict(image, faces=faces, member_ids=[row['id'] for row in members], members=members, scope_token=token,
                 review_reasons=reasons, incomplete_image_ids=incomplete, pending_feedback=feedback, sources=sources)
 
@@ -139,30 +206,33 @@ def snapshot(db, image_id):
 def start(body):
     from .main import review_selection
 
-    grouped, base, where, params = review_selection(
+    grouped, selection = review_selection(
         body.state, body.image_id, body.start, body.end, body.people, body.match, body.publishers
     )
     if not grouped:
         raise HTTPException(400, '回收站图片不能导出')
     if body.ids:
-        where += ' AND g.representative IN (SELECT value::bigint FROM jsonb_array_elements_text(?::jsonb))'
-        params.append(json.dumps(body.ids))
+        selection = selection.where(model.ReviewGroup.representative.in_(body.ids))
     batch = secrets.token_hex(16)
     with storage.connect(True) as db:
-        ids = [row[0] for row in db.execute(f'SELECT g.representative FROM {base}{where} ORDER BY g.group_id', params)]
+        ids = db.connection.scalars(selection.with_only_columns(model.ReviewGroup.representative).order_by(model.ReviewGroup.group_id)).all()
         if not ids or (body.ids and set(ids) != set(body.ids)):
             raise HTTPException(409, '导出范围已变化或为空，请刷新后重试')
         instructions = storage.settings(db)['agent_review_rules']
         db.execute(
-            "INSERT INTO review_batches(id,status,instructions,total) VALUES(?,'building',?,?)",
-            (batch, instructions, len(ids)),
+            sa.insert(model.ReviewBatch).values(id=batch, status='building', instructions=instructions, total=len(ids)),
         )
         db.executemany(
-            'INSERT INTO review_snapshots VALUES(?,?,?)',
-            ((batch, identifier, jsonb(snapshot(db, identifier))) for identifier in ids),
+            sa.insert(model.ReviewSnapshot),
+            (dict(batch=batch, image_id=identifier, snapshot=snapshot(db, identifier)) for identifier in ids),
         )
-        db.execute('INSERT INTO review_roster SELECT ?,id,id FROM people', (batch,))
-        db.execute('INSERT INTO review_group_roster SELECT ?,id,id,name,name_ja FROM groups', (batch,))
+        db.execute(sa.insert(model.ReviewRoster).from_select(['batch', 'exported_id', 'person_id'], sa.select(sa.literal(batch), model.Person.id, model.Person.id)))
+        db.execute(
+            sa.insert(model.ReviewGroupRoster).from_select(
+                ['batch', 'exported_id', 'group_id', 'name', 'name_ja'],
+                sa.select(sa.literal(batch), model.Group.id, model.Group.id, model.Group.name, model.Group.name_ja),
+            )
+        )
     executor.submit(build, batch, instructions, body.state)
     return Job(id=batch, status='building', total=len(ids))
 
@@ -173,9 +243,14 @@ def write_json(archive, name, value):
 
 def snapshot_rows(db, batch):
     after = 0
-    while rows := db.execute('''SELECT s.image_id,s.snapshot,i.*
-        FROM review_snapshots s LEFT JOIN images i ON i.id=s.image_id AND i.hidden=false
-        WHERE s.batch=? AND s.image_id>? ORDER BY s.image_id LIMIT ?''', (batch, after, media_cache.RECOVERY_WORKERS)).fetchall():
+    while rows := db.execute(
+        sa.select(model.ReviewSnapshot.image_id, model.ReviewSnapshot.snapshot, model.Image)
+        .select_from(model.ReviewSnapshot)
+        .outerjoin(model.Image, sa.and_(model.Image.id == model.ReviewSnapshot.image_id, model.Image.hidden.is_(False)))
+        .where(model.ReviewSnapshot.batch == batch, model.ReviewSnapshot.image_id > after)
+        .order_by(model.ReviewSnapshot.image_id)
+        .limit(media_cache.RECOVERY_WORKERS)
+    ).fetchall():
         recoveries = [media_cache.prefetch(row, 'image') if row['id'] else None for row in rows]
         for row, recovery in zip(rows, recoveries):
             yield row['image_id'], row['snapshot'], recovery
@@ -189,14 +264,13 @@ def build(batch, instructions, selected_state):
     try:
         with zipfile.ZipFile(partial, 'w') as archive, storage.connect() as db:
             roster = []
-            allowed = {row[0] for row in db.execute('SELECT person_id FROM review_roster WHERE batch=?', (batch,))}
+            allowed = {row[0] for row in db.execute(sa.select(model.ReviewRoster.person_id).where(model.ReviewRoster.batch == batch))}
             for person in people():
                 if person['id'] not in allowed:
                     continue
                 refs = []
                 for row in db.execute(
-                    f'SELECT id FROM reference_images WHERE person_id=? AND {storage.ACTIVE_REFERENCE} ORDER BY id',
-                    (person['id'],),
+                    sa.select(model.ReferenceImage.id).where(model.ReferenceImage.person_id == person['id'], storage.active_reference).order_by(model.ReferenceImage.id),
                 ).fetchall():
                     try:
                         with MediaRead(background=True) as reads:
@@ -210,7 +284,15 @@ def build(batch, instructions, selected_state):
                         break
                 roster.append(dict(person, references=refs, missing_references=not refs))
             write_json(archive, 'people.json', roster)
-            groups = db.execute('SELECT exported_id AS id,name,name_ja FROM review_group_roster WHERE batch=? ORDER BY exported_id', (batch,))
+            groups = db.execute(
+                sa.select(
+                    model.ReviewGroupRoster.exported_id.label('id'),
+                    model.ReviewGroupRoster.name,
+                    model.ReviewGroupRoster.name_ja,
+                )
+                .where(model.ReviewGroupRoster.batch == batch)
+                .order_by(model.ReviewGroupRoster.exported_id)
+            )
             write_json(archive, 'groups.json', [dict(row) for row in groups])
             images = []
             for identifier, item, recovery in snapshot_rows(db, batch):
@@ -236,7 +318,11 @@ def build(batch, instructions, selected_state):
                     else:
                         try:
                             with storage.connect() as reader:
-                                row = reader.execute('SELECT id,filename,thumbnail_format FROM images WHERE id=?', (member['id'],)).fetchone()
+                                row = reader.execute(
+                                    sa.select(model.Image.id, model.Image.filename, model.Image.thumbnail_format).where(
+                                        model.Image.id == member['id']
+                                    )
+                                ).fetchone()
                             if row is None:
                                 raise FileNotFoundError(member['id'])
                             handle, current = thumbnails.open_file(row)
@@ -252,7 +338,7 @@ def build(batch, instructions, selected_state):
                 images.append(name)
                 if len(images) == 1 or len(images) % 10 == 0:
                     with storage.connect(True) as progress:
-                        progress.execute('UPDATE review_batches SET done=? WHERE id=?', (len(images), batch))
+                        progress.execute(sa.update(model.ReviewBatch).values(done=len(images)).where(model.ReviewBatch.id == batch))
             write_json(
                 archive,
                 'manifest.json',
@@ -265,15 +351,18 @@ def build(batch, instructions, selected_state):
         partial.replace(partial.with_suffix('.zip'))
         with storage.connect(True) as db:
             db.execute(
-                "UPDATE review_batches SET done=total,status='ready',expires=statement_timestamp()+interval '1 hour' WHERE id=?", (batch,)
+                sa.update(model.ReviewBatch)
+                .values(
+                    done=model.ReviewBatch.total, status='ready', expires=sa.func.statement_timestamp() + timedelta(hours=1)
+                )
+                .where(model.ReviewBatch.id == batch)
             )
     except Exception:
         logger.exception('Review package generation failed: %s', batch)
         partial.unlink(missing_ok=True)
         with storage.connect(True) as db:
             db.execute(
-                "UPDATE review_batches SET status='failed',error='生成失败，请检查图片是否可用并重新导出' WHERE id=?",
-                (batch,),
+                sa.update(model.ReviewBatch).values(status='failed', error='生成失败，请检查图片是否可用并重新导出').where(model.ReviewBatch.id == batch),
             )
 
 
@@ -285,7 +374,7 @@ class Download(FileResponse):
             if complete:
                 self.path.unlink(missing_ok=True)
                 with storage.connect(True) as db:
-                    db.execute("UPDATE review_batches SET status='downloaded' WHERE id=?", (batch,))
+                    db.execute(sa.update(model.ReviewBatch).values(status='downloaded').where(model.ReviewBatch.id == batch))
 
     async def __call__(self, scope, receive, send):
         complete = False
@@ -321,7 +410,7 @@ def install(app, admin):
     @router.get('/exports/{batch}', response_model=Job)
     def export_status(batch: str):
         with storage.connect() as db:
-            row = db.execute('SELECT * FROM review_batches WHERE id=?', (batch,)).fetchone()
+            row = db.execute(sa.select(model.ReviewBatch).where(model.ReviewBatch.id == batch)).fetchone()
             if not row:
                 raise HTTPException(404, '导出任务不存在')
             return dict(row)

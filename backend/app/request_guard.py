@@ -1,4 +1,7 @@
 """Bounded, single-process request admission before multipart/JSON parsing."""
+import sqlalchemy as sa
+
+from . import schema as model
 import asyncio
 import hashlib
 import math
@@ -81,7 +84,16 @@ class RequestGuard:
                     token = cookies.get('session')
                     if token:
                         with connect() as db:
-                            authenticated = bool(db.execute('SELECT 1 FROM sessions WHERE token_hash=? AND expires>statement_timestamp()', (hashlib.sha256(token.value.encode()).hexdigest(),)).fetchone())
+                            authenticated = bool(
+                                db.execute(
+                                    sa.select(sa.literal(1))
+                                    .select_from(model.Session)
+                                    .where(
+                                        model.Session.token_hash == hashlib.sha256(token.value.encode()).hexdigest(),
+                                        model.Session.expires > sa.func.statement_timestamp(),
+                                    )
+                                ).fetchone()
+                            )
                 except HTTPException:
                     return await reject(503, "服务繁忙，请稍后重试")
                 except (ValueError, SQLAlchemyError):

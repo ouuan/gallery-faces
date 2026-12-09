@@ -8,14 +8,14 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from alembic import command
-from sqlalchemy import Boolean, Date, DateTime, func, inspect, select, text
-from sqlalchemy.dialects.postgresql import ARRAY, JSON, JSONB
+from sqlalchemy import ARRAY, JSON, Boolean, Date, DateTime, func, inspect, select, text
+from sqlalchemy.orm import Session
 
 from .database import Database, SCHEMA_LOCK, engine
 from .duplicate_index import unpack_words
 from .group_index import refresh
 from .migration_config import config
-from .schema import dirty_groups, duplicate_groups, metadata, settings
+from .schema import DirtyGroup, DuplicateGroup, Setting, metadata
 
 
 GROUP_INDEXES = {
@@ -30,6 +30,15 @@ ZERO_IS_UNSET = {'paused_until', 'retry_at', 'cache_retry_at', 'download_after',
 
 def quote(name):
     return '"' + name.replace('"', '""') + '"'
+
+
+def decode_json(table, column, value):
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError as error:
+        raise ValueError(f'Invalid JSON in SQLite {table}.{column}') from error
 
 
 def import_sqlite(source, destination):
@@ -49,7 +58,7 @@ def import_sqlite(source, destination):
     purged = source.execute("SELECT value FROM private_config WHERE key='purged_image_id'").fetchone()
     if purged:
         historical_ids['images'] = max(int(purged[0]), historical_ids.get('images', 0))
-    destination.execute(settings.delete())
+    destination.execute(Setting.__table__.delete())
     copied = {}
     for table in reversed(metadata.sorted_tables):
         destination.exec_driver_sql(f'ALTER TABLE {quote(table.name)} DISABLE TRIGGER USER')
@@ -93,13 +102,9 @@ def import_sqlite(source, destination):
                 if isinstance(column.type, Boolean) and column.name in columns:
                     for record in records:
                         record[column.name] = bool(record[column.name])
-                if isinstance(column.type, (JSON, JSONB)) and column.name in columns:
+                if isinstance(column.type, JSON) and column.name in columns:
                     for record in records:
-                        if isinstance(record[column.name], str):
-                            try:
-                                record[column.name] = json.loads(record[column.name])
-                            except json.JSONDecodeError as error:
-                                raise ValueError(f'Invalid JSON in SQLite {name}.{column.name}') from error
+                        record[column.name] = decode_json(name, column.name, record[column.name])
                 if isinstance(column.type, ARRAY) and column.name in columns and name != 'duplicate_word_lists':
                     for record in records:
                         if isinstance(record[column.name], str):
@@ -110,7 +115,8 @@ def import_sqlite(source, destination):
             if name in ('publisher_rules', 'monitors'):
                 for record in records:
                     record['username'] = record['username'].lower()
-            destination.execute(table.insert(), records)
+            if records:
+                destination.execute(table.insert(), records)
             count += len(records)
         if count != destination.scalar(select(func.count()).select_from(table)):
             raise RuntimeError(f'Row count mismatch in {name}')
@@ -124,8 +130,9 @@ def import_sqlite(source, destination):
                                 {'table_name': name, 'column_name': column.name, 'value': max(highest, 1), 'used': highest >= 1})
     for table in metadata.sorted_tables:
         destination.exec_driver_sql(f'ALTER TABLE {quote(table.name)} ENABLE TRIGGER USER')
-    destination.execute(dirty_groups.insert().from_select(['group_id'], select(duplicate_groups.c.id)))
-    refresh(Database(destination))
+    destination.execute(DirtyGroup.__table__.insert().from_select(['group_id'], select(DuplicateGroup.id)))
+    with Session(bind=destination) as session:
+        refresh(Database(session))
     return copied
 
 

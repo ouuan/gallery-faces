@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 from app import db
 from test_workflows import client, image
 
@@ -7,13 +8,13 @@ def test_heatmap_matches_gallery_and_posts(client):
         first = image(conn, date='2025-12-31T15:59:59Z')
         repost = image(conn, group=first, author='bob', date='2026-01-01T16:00:00Z')
         second = image(conn, date='2025-12-31T16:00:00Z')
-        conn.execute('INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,?)', (second, repost, 'extra'))
+        fixture_sql(conn, 'INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,%s,%s)', (second, repost, 'extra'))
         alias = image(conn, group=first, date='2025-12-31T15:59:59Z')
-        conn.execute("UPDATE posts SET url='https://twitter.com/alias/status/1/photo/1' WHERE id=?", (alias,))
+        fixture_sql(conn, "UPDATE posts SET url='https://twitter.com/alias/status/1/photo/1' WHERE id=%s", (alias,))
         image(conn, faces=False)
-        conn.execute("INSERT INTO people(id,name) VALUES(1,'A'),(2,'B')")
-        conn.execute('UPDATE faces SET person_id=1')
-        conn.execute('UPDATE faces SET person_id=2 WHERE image_id=?', (second,))
+        fixture_sql(conn, "INSERT INTO people(id,name) VALUES(1,'A'),(2,'B')")
+        fixture_sql(conn, 'UPDATE faces SET person_id=1')
+        fixture_sql(conn, 'UPDATE faces SET person_id=2 WHERE image_id=%s', (second,))
 
     def days(**filters):
         response = client.get('/api/v1/gallery/heatmap', params={'timezone': 'Asia/Shanghai', **filters})

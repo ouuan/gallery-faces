@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import time
 from datetime import date
 
@@ -18,7 +19,7 @@ def test_cropped_question_uses_matching_visible_faces_and_dates(client):
         target = seed(conn)
         add_face(conn, target, 2)
         ignored = add_face(conn, target, 2)
-        conn.execute("UPDATE faces SET ignored=true,box=ARRAY[8,8,8,8] WHERE id=?", (ignored,))
+        fixture_sql(conn, "UPDATE faces SET ignored=true,box=ARRAY[8,8,8,8] WHERE id=%s", (ignored,))
         photo(conn, faces=False, date='2020-01-01T12:00:00Z')
     for people in ('', '2'):
         question = main.draw_history_room_question(game_rooms.GameFilters(people=people, include_no_faces=True),
@@ -140,7 +141,7 @@ def test_quiz_only_filters_first_public_source(client, monkeypatch):
                 photo(conn, group=first, author='bob', date='2026-03-08T04:59:00Z')
                 photo(conn, group=first, author='bob', date='2026-07-01T12:00:00Z')
                 other_image = photo(conn, date='2026-03-09T04:00:00Z')
-                other = conn.execute('SELECT group_id FROM images WHERE id=?', (other_image,)).fetchone()[0]
+                other = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (other_image,)).fetchone()[0]
                 photo(conn, author='carol', faces=False, date='2020-01-01T12:00:00Z')
             for params in ({'publishers': 'x:bob'}, {'start': '2026-07-01T00:00:00Z'}):
                 assert client.get('/api/v1/gallery', params=params).json()['total'] == 1

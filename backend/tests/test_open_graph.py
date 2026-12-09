@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 from html.parser import HTMLParser
 
 import pytest
@@ -29,7 +30,7 @@ def save(client, **values):
 def test_defaults_migration_and_older_clients(client):
     assert save(client, og_title="Saved title").status_code == 200
     with db.connect(True) as conn:
-        conn.execute("DELETE FROM settings WHERE key='og_description_ja'")
+        fixture_sql(conn, "DELETE FROM settings WHERE key='og_description_ja'")
     db.init()
     config = client.get("/api/v1/admin/settings").json()
     assert config["og_description_ja"] == ""

@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import json
 from types import SimpleNamespace
 
@@ -21,7 +22,7 @@ def test_download_deduplication(client):
     assert submit(['live or True']).status_code == 400
     unfiltered = submit([]).json()[0]
     with db.connect(True) as conn:
-        conn.execute("UPDATE tasks SET payload=payload-'hashtags' WHERE id=?", (unfiltered['task_id'],))
+        fixture_sql(conn, "UPDATE tasks SET payload=payload-'hashtags' WHERE id=%s", (unfiltered['task_id'],))
     assert submit([]).json()[0] == {**unfiltered, 'status': 'duplicate'}
 
 

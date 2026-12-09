@@ -1,8 +1,9 @@
+from postgres_fixture import fixture_sql
 import asyncio
 import stat
 from types import SimpleNamespace
 import pytest
-from app.database import jsonb
+from psycopg.types.json import Jsonb as jsonb
 from app.security import download_url, cookie_bytes, public_user, public_post, save_cookie
 from app.request_guard import RequestGuard, client_key
 from test_workflows import client
@@ -345,13 +346,13 @@ except ValueError:
         return popen([sys.executable, '-c', script, str(returncode)], **kwargs)
     monkeypatch.setattr(worker.subprocess, 'Popen', download)
     with db.connect(True) as conn:
-        task_id = conn.execute(
-            "INSERT INTO tasks(kind,payload) VALUES('download',?) RETURNING id",
+        task_id = fixture_sql(conn,
+            "INSERT INTO tasks(kind,payload) VALUES('download',%s) RETURNING id",
             (jsonb({'url': 'https://x.com/alice'}),),
         ).fetchone()[0]
     worker.step()
     with db.connect() as conn:
-        task = conn.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
+        task = fixture_sql(conn, 'SELECT * FROM tasks WHERE id=%s', (task_id,)).fetchone()
     assert task['status'] == 'failed'
     assert f'task={task_id} image=None exit={returncode}' in caplog.text
     assert 'operator-only diagnostic' in caplog.text
@@ -375,7 +376,7 @@ def test_public_query_execution_budget(client, monkeypatch):
             with db.connect() as conn:
                 monkeypatch.setattr(time, 'monotonic', lambda: 0)
                 # Use a finite but deliberately expensive query; deadline interrupts it.
-                conn.execute('WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n').fetchone()
+                fixture_sql(conn, 'WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n').fetchone()
         assert error.value.status_code == 503
     finally:
         public_query.reset(marker)

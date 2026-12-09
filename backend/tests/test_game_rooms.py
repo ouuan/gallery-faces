@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -12,12 +13,12 @@ BASE = '/api/v1/face-game/rooms'
 
 def test_face_game_requires_two_distinct_people(client):
     with db.connect(True) as conn:
-        conn.execute("INSERT INTO people(id,name) VALUES(1,'甲')")
+        fixture_sql(conn, "INSERT INTO people(id,name) VALUES(1,'甲')")
     for people in ('', '1', '1,1', '1-2'):
         response = client.post(BASE, json={'nickname': '甲', 'filters': {'people': people}})
         assert response.status_code == 422 and response.json()['detail'] == '请至少选择两位人物'
     with db.connect(True) as conn:
-        conn.execute("INSERT INTO people(id,name) VALUES(2,'乙')")
+        fixture_sql(conn, "INSERT INTO people(id,name) VALUES(2,'乙')")
     for people in ('', '1-2'):
         assert client.post(BASE, json={'nickname': '甲', 'filters': {'people': people}}).status_code == 201
 
@@ -346,8 +347,8 @@ def test_shared_round_feedback_and_reconnect(match):
     assert [player['wrong'] for player in state(1)['players']] == [1, 0, 0]
     assert final['remaining'] == 10 and not any(player['ready'] for player in final['players'])
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM feedback').fetchone()[0] == 1
-        assert conn.execute('SELECT person_id FROM faces').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM feedback').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT person_id FROM faces').fetchone()[0] == 1
     act('ready')
     assert act('ready', 1)['phase'] == 'answer'
     assert state(2)['players'][2]['playing']
@@ -452,7 +453,7 @@ def test_same_name_players_keep_the_best_score_in_either_order(client, match, or
     board = client.post('/api/v1/face-game/boards/current', json={'settings': result['settings'], 'filters': result['filters']}).json()
     assert [(row['nickname'], row['correct']) for row in board['records']] == [('小明', 8)]
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM game_uploads WHERE match_id=?', (result['match_id'],)).fetchone()[0] == 2
+        assert fixture_sql(conn, 'SELECT count(*) FROM game_uploads WHERE match_id=%s', (result['match_id'],)).fetchone()[0] == 2
 
 
 def test_capacity_visibility_and_expiry(client, match):
@@ -465,7 +466,7 @@ def test_capacity_visibility_and_expiry(client, match):
         join(str(index))
     assert client.post(path + '/join', json={'nickname': '满'}).status_code == 409
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET ignored=true')
+        fixture_sql(conn, 'UPDATE faces SET ignored=true')
     assert act('start')['phase'] == 'waiting'
     now[0] += game_rooms.RETENTION + 1
     assert state()['detail'] == '房间不存在或已失效'
@@ -617,7 +618,7 @@ def test_unchanged_room_stays_available_while_database_writer_is_busy(match):
     saved = room.saved_seen.copy()
     now[0] += game_rooms.PRESENCE_CHECKPOINT_SECONDS
     with db.connect() as writer:
-        writer.execute('SELECT id FROM game_matches WHERE id=? FOR UPDATE', (room.match_id,))
+        fixture_sql(writer, 'SELECT id FROM game_matches WHERE id=%s FOR UPDATE', (room.match_id,))
         assert state() == view and room.saved_seen == saved
     now[0] += 2
     assert state() == view and room.saved_seen[view['me']] == now[0]
@@ -791,7 +792,7 @@ def test_grid_life_only_eliminates_attempted_wrong_answer(match):
     act('finish'); act('finish', 1); act('finish', 2); again = act('restart')
     assert again['match_id'] != start['match_id']
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM game_matches WHERE code=?', (start['code'],)).fetchone()[0] == 2
+        assert fixture_sql(conn, 'SELECT count(*) FROM game_matches WHERE code=%s', (start['code'],)).fetchone()[0] == 2
 
 
 @pytest.mark.parametrize('last_action', ['correct', 'wrong', 'timeout'])
@@ -983,11 +984,11 @@ def test_stale_feedback_and_concurrent_commands(match):
     act('start'); act('answer', choice=1); act('answer', 1, choice=2)
     stage = act('draft')['stage']
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET revision=revision+1')
+        fixture_sql(conn, 'UPDATE faces SET revision=revision+1')
     act('submit', status=409, not_face=True)
     assert state()['phase'] == 'draft'
     with db.connect(True) as conn:
-        conn.execute('UPDATE faces SET revision=revision-1')
+        fixture_sql(conn, 'UPDATE faces SET revision=revision-1')
     def submit():
         try:
             return act('submit', stage=stage, not_face=True)['phase']
@@ -997,4 +998,4 @@ def test_stale_feedback_and_concurrent_commands(match):
     with ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(lambda _: submit(), range(2))) == ['stale', 'vote']
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM feedback').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM feedback').fetchone()[0] == 1

@@ -1,11 +1,14 @@
 import logging
 
+import sqlalchemy as sa
+
+from . import schema as model
 from . import db as storage, importer, media_cache
 
 
 def migrate_one(identifier):
     with storage.connect() as db:
-        row = db.execute("SELECT * FROM images WHERE id=? AND hidden=false AND display_mode='legacy'", (identifier,)).fetchone()
+        row = db.execute(sa.select(model.Image).where(model.Image.id == identifier, model.Image.hidden.is_(False), model.Image.display_mode == 'legacy')).fetchone()
         if not row:
             return
         original = media_cache.asset_path(row, 'original')
@@ -15,7 +18,7 @@ def migrate_one(identifier):
         return
     with importer.prepare_media(source, row['sha256'], thumbnail=False, calculate_phash=False,
                                 expected_display=row['image_sha256'], display_name=row['filename'], original_hint=original) as media, storage.connect(True) as db:
-        current = db.execute('SELECT * FROM images WHERE id=?', (identifier,)).fetchone()
+        current = db.execute(sa.select(model.Image).where(model.Image.id == identifier)).fetchone()
         if not current or any(current[key] != row[key] for key in ('hidden', 'display_mode', 'sha256', 'original_filename', 'image_sha256')):
             return
         if (media.width, media.height) != (row['width'], row['height']):
@@ -27,10 +30,26 @@ def migrate_one(identifier):
             importer.retire_display(db, row)
         if original and original != installed:
             storage.queue_file_cleanup(db, row, [original])
-        db.execute('''UPDATE images SET display_mode=?,image_sha256=?,original_filename=?,image_evicted=false,
-            original_used=CASE WHEN ? IS TRUE THEN original_used ELSE greatest(coalesce(original_used,0),coalesce(image_used,0)) END,
-            original_evicted=false,original_lost=false,original_failures=0,cache_retry_at=NULL WHERE id=?''',
-                   (media.mode, media.display_hash, installed.name, frame, identifier))
+        db.execute(
+            sa.update(model.Image)
+            .values(
+                display_mode=media.mode,
+                image_sha256=media.display_hash,
+                original_filename=installed.name,
+                image_evicted=False,
+                original_used=sa.case(
+                    (sa.literal(frame).is_(True), model.Image.original_used),
+                    else_=sa.func.greatest(
+                        sa.func.coalesce(model.Image.original_used, 0), sa.func.coalesce(model.Image.image_used, 0)
+                    ),
+                ),
+                original_evicted=False,
+                original_lost=False,
+                original_failures=0,
+                cache_retry_at=None,
+            )
+            .where(model.Image.id == identifier)
+        )
 
 
 def run(stop):
@@ -38,7 +57,12 @@ def run(stop):
         after = 0
         while not stop.is_set():
             with storage.connect() as db:
-                ids = db.execute("SELECT id FROM images WHERE hidden=false AND display_mode='legacy' AND id>? ORDER BY id LIMIT 100", (after,)).fetchall()
+                ids = db.execute(
+                    sa.select(model.Image.id)
+                    .where(model.Image.hidden.is_(False), model.Image.display_mode == 'legacy', model.Image.id > after)
+                    .order_by(model.Image.id)
+                    .limit(100)
+                ).fetchall()
             if not ids:
                 break
             for identifier, in ids:

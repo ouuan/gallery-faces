@@ -1,12 +1,14 @@
-import json
 import re
-from datetime import datetime, timezone
+from datetime import timezone
 from email.utils import format_datetime
 from html import escape
 from urllib.parse import quote, urlencode
 from xml.etree import ElementTree as XML
 
+import sqlalchemy as sa
+
 from . import list_queries, thumbnails
+from .schema import Image, Post, PublicGroup, PublicGroupPerson, PublicGroupPost, Source
 from .metadata import validate_url
 
 
@@ -33,29 +35,31 @@ def find_post(db, key):
     if platform not in ('x', 'instagram'):
         return None
     if identity.startswith('record:'):
-        where, value = 'p.embed_id IS NULL AND p.id=?', identity[7:]
+        try:
+            identifier = int(identity[7:])
+        except ValueError:
+            return None
+        if not 0 < identifier < 2**63:
+            return None
+        condition = sa.and_(Post.embed_id.is_(None), Post.id == identifier)
     else:
-        where, value = 'p.embed_id=?', identity
-    return db.execute(f'''SELECT p.id FROM posts p WHERE p.platform=? AND {where} AND EXISTS(
-        SELECT 1 FROM public_group_posts link WHERE link.post_id=p.id) ORDER BY p.id LIMIT 1''',
-                      (platform, value)).fetchone()
+        condition = Post.embed_id == identity
+    links = sa.select(PublicGroupPost.post_id).where(PublicGroupPost.post_id == Post.id)
+    return db.execute(sa.select(Post.id).where(Post.platform == platform, condition, links.exists()).order_by(Post.id).limit(1)).fetchone()
 
 
-def picture_rows(db, seeds, conditions=(), args=(), *, include_trashed=False):
-    where = ' AND ' + ' AND '.join(conditions) if conditions else ''
-    join = 'LEFT JOIN' if include_trashed else 'JOIN'
-    eligible = '(member.hidden=true OR g.representative IS NOT NULL)' if include_trashed else 'member.hidden=false'
-    rows = db.execute(f'''WITH seeds AS (SELECT p.* FROM jsonb_array_elements_text(?::jsonb) seed JOIN posts p ON p.id=seed.value::bigint),
-        aliases(root,id) AS (SELECT id,id FROM seeds WHERE embed_id IS NULL UNION ALL
-            SELECT s.id,p.id FROM seeds s JOIN posts p ON p.platform=s.platform AND p.embed_id=s.embed_id),
-        pictures AS (SELECT a.root,CASE WHEN member.hidden=true THEN member.id ELSE g.representative END AS selected_id,
-            min(s.id) position FROM aliases a
-            JOIN posts p ON p.id=a.id JOIN sources s ON s.post_id=p.id JOIN images member ON member.id=s.image_id
-            {join} public_groups g ON g.group_id=member.group_id WHERE {eligible} AND member.detection='done'
-            AND p.author IS NOT NULL AND p.published_at IS NOT NULL AND p.url IS NOT NULL {where}
-            GROUP BY a.root,selected_id)
-        SELECT pictures.root,i.* FROM pictures JOIN images i ON i.id=pictures.selected_id
-        ORDER BY pictures.root,pictures.position''', [seeds, *args])
+def picture_rows(db, post_ids, conditions=(), *, include_trashed=False):
+    seeds = sa.select(Post.id, Post.platform, Post.embed_id).where(Post.id.in_(post_ids)).cte('seeds')
+    aliases = sa.union_all(sa.select(seeds.c.id.label('root'), seeds.c.id).where(seeds.c.embed_id.is_(None)),
+                           sa.select(seeds.c.id, Post.id).join(Post, sa.and_(Post.platform == seeds.c.platform, Post.embed_id == seeds.c.embed_id))).cte('aliases')
+    selected = sa.case((Image.hidden, Image.id), else_=PublicGroup.representative).label('selected_id')
+    eligible = sa.or_(Image.hidden, PublicGroup.representative.is_not(None)) if include_trashed else ~Image.hidden
+    pictures = (sa.select(aliases.c.root, selected, sa.func.min(Source.id).label('position')).select_from(aliases)
+                .join(Post, Post.id == aliases.c.id).join(Source, Source.post_id == Post.id).join(Image, Image.id == Source.image_id)
+                .join(PublicGroup, PublicGroup.group_id == Image.group_id, isouter=include_trashed)
+                .where(eligible, Image.detection == 'done', Post.author.is_not(None), Post.published_at.is_not(None), Post.url.is_not(None), *conditions)
+                .group_by(aliases.c.root, selected).subquery())
+    rows = db.execute(sa.select(pictures.c.root, Image).join(Image, Image.id == pictures.c.selected_id).order_by(pictures.c.root, pictures.c.position))
     chosen = {}
     for row in rows:
         key = row['root'], row['group_id']
@@ -64,24 +68,19 @@ def picture_rows(db, seeds, conditions=(), args=(), *, include_trashed=False):
     return chosen.values()
 
 
-def hydrate(db, post_ids, media_urls, gallery_labels, people=(), match='any', source='', args=(), include_no_faces=True, *, include_trashed=False):
+def hydrate(db, post_ids, media_urls, gallery_labels, people=(), match='any', source=None, include_no_faces=True, *, include_trashed=False):
     if not post_ids:
         return []
-    seeds = json.dumps(post_ids)
     posts = {}
-    for row in db.execute('SELECT p.* FROM jsonb_array_elements_text(?::jsonb) seed JOIN posts p ON p.id=seed.value::bigint', (seeds,)):
+    for row in db.execute(sa.select(Post).where(Post.id.in_(post_ids))):
         posts[row['id']] = {name: row[name] for name in ('id', 'platform', 'url', 'author', 'author_name', 'published_at', 'post_text')}
         posts[row['id']].update(key=post_key(row), coauthors=row['coauthors'] or [], images=[])
-    conditions, bindings = [], list(args)
-    if source:
-        conditions.append(source)
+    conditions = list(source.conditions()) if source else []
     if people:
-        selected, selected_args = list_queries.matching_groups('public', people, match)
-        conditions.append(f'g.group_id IN ({selected})')
-        bindings.extend(selected_args)
+        conditions.append(PublicGroup.group_id.in_(list_queries.matching_groups(PublicGroupPerson, people, match)))
     elif not include_no_faces:
-        conditions.append('g.has_face=1')
-    rows = picture_rows(db, seeds, conditions, bindings, include_trashed=include_trashed)
+        conditions.append(PublicGroup.has_face)
+    rows = picture_rows(db, post_ids, conditions, include_trashed=include_trashed)
     labels = gallery_labels(db, list({row['id'] for row in rows if not row['hidden']})) if rows else {}
     for row in rows:
         post = posts[row['root']]

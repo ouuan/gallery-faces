@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -8,7 +9,7 @@ import pytest
 import requests
 
 from app import credential_tests, db, download_accounts, worker
-from app.database import jsonb
+from psycopg.types.json import Jsonb as jsonb
 from test_workflows import client
 
 
@@ -51,7 +52,7 @@ def test_write_only_and_independent_tests(client, monkeypatch):
         assert all(part not in response.text for part in (secret, 'classified-', 'private-proxy.example'))
     assert not client.get(ADMIN + '/accounts').json()[0]['test_result'].get('x')
     with db.connect() as conn:
-        assert not conn.execute('SELECT * FROM download_rotation').fetchall()
+        assert not fixture_sql(conn, 'SELECT * FROM download_rotation').fetchall()
     invalid = client.put(ADMIN + f'/accounts/{account}', data=dict(alias='采集', platform='instagram', proxy_id=proxy,
                          text=json.dumps([dict(domain='.x.com', name='sessionid', value=secret)])))
     assert invalid.status_code == 400 and secret not in invalid.text
@@ -66,7 +67,7 @@ def test_edit_preserves_switch_and_cooldown(client):
     identifier = create(client, 'x', 'A', 'auth_token=secret')
     path = ADMIN + f'/accounts/{identifier}'
     with db.connect(True) as conn:
-        conn.execute("UPDATE download_accounts SET paused_until=TIMESTAMPTZ '2100-01-01 00:00:00+00' WHERE id=?", (identifier,))
+        fixture_sql(conn, "UPDATE download_accounts SET paused_until=TIMESTAMPTZ '2100-01-01 00:00:00+00' WHERE id=%s", (identifier,))
     assert client.patch(path, json={'enabled': False}).status_code == 200
     assert client.put(path, data={'platform': 'x', 'alias': 'B'}).status_code == 200
     record, = client.get(ADMIN + '/accounts').json()
@@ -81,7 +82,7 @@ def test_use_per_task_round_robin_and_retry(client):
     create(client, 'x', 'B', 'auth_token=second')
     create(client, 'instagram', 'IG', 'sessionid=instagram')
     with db.connect(True) as conn:
-        ids = [conn.execute("INSERT INTO tasks(kind) VALUES('download') RETURNING id").fetchone()[0] for _ in range(10)]
+        ids = [fixture_sql(conn, "INSERT INTO tasks(kind) VALUES('download') RETURNING id").fetchone()[0] for _ in range(10)]
     def select(identifier):
         return download_accounts.select_credentials('x', identifier).cookies
     with ThreadPoolExecutor(max_workers=4) as executor:
@@ -91,7 +92,7 @@ def test_use_per_task_round_robin_and_retry(client):
     assert b'instagram' in download_accounts.select_credentials('instagram', ids[0]).cookies
     previous = next(identifier for identifier in ids if b'first==' in select(identifier))
     with db.connect(True) as conn:
-        conn.execute("UPDATE tasks SET status='failed' WHERE id=?", (previous,))
+        fixture_sql(conn, "UPDATE tasks SET status='failed' WHERE id=%s", (previous,))
     assert client.post(ADMIN + f'/tasks/{previous}/retry').status_code == 200
     assert b'second' in select(previous)
     client.delete(ADMIN + f'/credentials/accounts/{first}')
@@ -103,7 +104,7 @@ def test_first_available_account_serves_queue_head(client, monkeypatch):
     first = create(client, 'x', 'A', 'auth_token=first')
     second = create(client, 'x', 'B', 'auth_token=second')
     with db.connect(True) as conn:
-        conn.execute("UPDATE download_accounts SET paused_until=statement_timestamp()+interval '1 hour'")
+        fixture_sql(conn, "UPDATE download_accounts SET paused_until=statement_timestamp()+interval '1 hour'")
     urls = ['https://x.com/' + name for name in ('alice', 'bob', 'carol', 'dave')]
     ids = [row['task_id'] for row in client.post(ADMIN + '/import', json={'urls': urls}).json()]
     ordered = list(reversed(client.get(ADMIN + '/tasks').json()['items']))
@@ -111,20 +112,20 @@ def test_first_available_account_serves_queue_head(client, monkeypatch):
     ranks = [row['queue_rank_at'] for row in ordered]
     assert worker.claim() is None
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=NULL WHERE id=?', (second,))
+        fixture_sql(conn, 'UPDATE download_accounts SET paused_until=NULL WHERE id=%s', (second,))
     monkeypatch.setattr(worker, 'import_task', lambda task: None)
     for expected in ids[:2]:
         task = worker.claim()
         assert task['id'] == expected and task['rounds'] == 1 and task['_credentials'].account_id == second
         worker.execute(task)
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET enabled=false WHERE id=?', (second,))
+        fixture_sql(conn, 'UPDATE download_accounts SET enabled=false WHERE id=%s', (second,))
     worker.recover_tasks()
     assert worker.claim() is None
     with db.connect(True) as conn:
-        waiting = conn.execute("SELECT id,queue_rank_at,rounds,started_at,round_started_at FROM tasks WHERE status='queued' ORDER BY id").fetchall()
+        waiting = fixture_sql(conn, "SELECT id,queue_rank_at,rounds,started_at,round_started_at FROM tasks WHERE status='queued' ORDER BY id").fetchall()
         assert list(map(tuple, waiting)) == [(identifier, rank, 0, None, None) for identifier, rank in zip(ids[2:], ranks[2:])]
-        conn.execute('UPDATE download_accounts SET paused_until=NULL WHERE id=?', (first,))
+        fixture_sql(conn, 'UPDATE download_accounts SET paused_until=NULL WHERE id=%s', (first,))
     for expected in ids[2:]:
         task = worker.claim()
         assert task['id'] == expected and task['rounds'] == 1
@@ -134,15 +135,15 @@ def test_first_available_account_serves_queue_head(client, monkeypatch):
 def test_unbound_monitor_waits_before_its_first_round(client):
     account = create(client, 'x', 'A', 'auth_token=first')
     with db.connect(True) as conn:
-        conn.execute("UPDATE download_accounts SET paused_until=statement_timestamp()+interval '1 hour'")
-        task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?) RETURNING id',
+        fixture_sql(conn, "UPDATE download_accounts SET paused_until=statement_timestamp()+interval '1 hour'")
+        task_id = fixture_sql(conn, 'INSERT INTO tasks(kind,payload) VALUES(%s,%s) RETURNING id',
                                ('monitor', jsonb({'url': 'https://x.com/alice'}))).fetchone()[0]
     assert worker.claim() is None
     row, = client.get(ADMIN + '/tasks').json()['items']
     assert row['download_accounts'] == [] and row['stage'] == '等待可用下载账号'
     assert row['rounds'] == 0 and row['started_at'] is None
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=NULL')
+        fixture_sql(conn, 'UPDATE download_accounts SET paused_until=NULL')
     task = worker.claim()
     assert task['id'] == task_id and task['_credentials'].account_id == account
 
@@ -156,7 +157,7 @@ def test_download_failure_checks_only_the_bound_account(client, monkeypatch, rea
     first = create(client, 'x', 'A', 'auth_token=shared', proxy_id=proxy)
     other = create(client, 'x', 'B', 'auth_token=shared', proxy_id=proxy)
     with db.connect(True) as conn:
-        task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?) RETURNING id',
+        task_id = fixture_sql(conn, 'INSERT INTO tasks(kind,payload) VALUES(%s,%s) RETURNING id',
                                ('download', jsonb({'url': 'https://x.com/alice'}))).fetchone()[0]
     process = MagicMock(returncode=16)
     process.poll.return_value = 16
@@ -172,7 +173,7 @@ def test_download_failure_checks_only_the_bound_account(client, monkeypatch, rea
     monkeypatch.setattr(credential_tests, 'run_probe', probe)
     worker.execute(worker.claim(('download',)))
     with db.connect() as conn:
-        status, error = conn.execute('SELECT status,error FROM tasks WHERE id=?', (task_id,)).fetchone()
+        status, error = fixture_sql(conn, 'SELECT status,error FROM tasks WHERE id=%s', (task_id,)).fetchone()
     accounts = {row['id']: row for row in client.get(ADMIN + '/accounts').json()}
     assert status == ('queued' if reason == '平台限流' else 'failed') and accounts[other]['enabled']
     assert bool(accounts[first]['enabled']) != disabled
@@ -216,7 +217,7 @@ def test_round_pauses_and_resumes_account(client, monkeypatch, result, minutes):
     if result == 'yield':
         assert client.put(ADMIN + f'/accounts/{account}', data=dict(platform='x', alias='A', round_pause_minutes=2)).status_code == 200
     with db.connect(True) as conn:
-        task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?) RETURNING id',
+        task_id = fixture_sql(conn, 'INSERT INTO tasks(kind,payload) VALUES(%s,%s) RETURNING id',
                                ('download', jsonb({'url': 'https://x.com/alice'}))).fetchone()[0]
 
     def download(*args, env, **kwargs):
@@ -230,8 +231,8 @@ def test_round_pauses_and_resumes_account(client, monkeypatch, result, minutes):
     monkeypatch.setattr(worker.subprocess, 'Popen', download)
     worker.execute(worker.claim(('download',)))
     with db.connect() as conn:
-        status, after, stalled = conn.execute('SELECT status,download_after,stalled_rounds FROM tasks WHERE id=?', (task_id,)).fetchone()
-        until, now, enabled = conn.execute('SELECT paused_until,statement_timestamp(),enabled FROM download_accounts WHERE id=?', (account,)).fetchone()
+        status, after, stalled = fixture_sql(conn, 'SELECT status,download_after,stalled_rounds FROM tasks WHERE id=%s', (task_id,)).fetchone()
+        until, now, enabled = fixture_sql(conn, 'SELECT paused_until,statement_timestamp(),enabled FROM download_accounts WHERE id=%s', (account,)).fetchone()
     assert enabled and minutes * 60 - 2 <= (until - now).total_seconds() <= minutes * 60
     assert status == ('done' if result == 'done' else 'queued')
     assert after == (None if result == 'done' else until)
@@ -245,7 +246,7 @@ def test_round_pauses_and_resumes_account(client, monkeypatch, result, minutes):
     with pytest.raises(download_accounts.AccountPaused):
         download_accounts.select_credentials('x', task_id)
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=statement_timestamp() WHERE id=?', (account,))
+        fixture_sql(conn, 'UPDATE download_accounts SET paused_until=statement_timestamp() WHERE id=%s', (account,))
     assert download_accounts.select_credentials('x', task_id).account_id == account
     if result != 'done':
         assert worker.claim(('download',))['id'] == task_id
@@ -281,7 +282,7 @@ def test_bulk_pause_settings_preserve_individual_values(client):
 
 def test_task_details_show_selected_accounts(client):
     with db.connect(True) as conn:
-        task_id = conn.execute("INSERT INTO tasks(kind) VALUES('download') RETURNING id").fetchone()[0]
+        task_id = fixture_sql(conn, "INSERT INTO tasks(kind) VALUES('download') RETURNING id").fetchone()[0]
 
     def accounts():
         items = client.get(ADMIN + '/tasks', params={'kind': 'download'}).json()['items']
@@ -296,7 +297,7 @@ def test_task_details_show_selected_accounts(client):
     client.delete(ADMIN + f'/credentials/accounts/{account}')
     assert accounts() == [anonymous, dict(platform='x', id=account, alias=None)]
     with db.connect(True) as conn:
-        conn.execute("UPDATE tasks SET status='failed' WHERE id=?", (task_id,))
+        fixture_sql(conn, "UPDATE tasks SET status='failed' WHERE id=%s", (task_id,))
     assert client.post(ADMIN + f'/tasks/{task_id}/retry').status_code == 200
     assert accounts() == []
     replacement = create(client, 'x', '备用', 'auth_token=other')
@@ -307,7 +308,7 @@ def test_task_details_show_selected_accounts(client):
 def test_legacy_migration_once(client):
     content = b'# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\tauth_token\told\n'
     with db.connect(True) as conn:
-        conn.execute("DELETE FROM private_config WHERE key='download-accounts:migrated'")
+        fixture_sql(conn, "DELETE FROM private_config WHERE key='download-accounts:migrated'")
     path = db.DATA / 'cookies' / 'x.txt'
     path.write_bytes(content)
     download_accounts.migrate_cookies()

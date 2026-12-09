@@ -3,11 +3,10 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, StringConstraints
-from sqlalchemy import select, text, update
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select, update
 
 from .db import connect
-from .schema import Announcement as AnnouncementRow, NOW
+from .schema import Announcement as AnnouncementRow
 
 
 class AnnouncementInput(BaseModel):
@@ -25,22 +24,20 @@ class AdminAnnouncement(Announcement):
 
 
 def publish(db, body):
-    with Session(bind=db.connection) as session:
-        row = AnnouncementRow(title=body.title, content=body.content)
-        session.add(row)
-        session.flush()
-        return AdminAnnouncement.model_validate(row, from_attributes=True)
+    row = AnnouncementRow(title=body.title, content=body.content)
+    db.session.add(row)
+    db.session.flush()
+    return AdminAnnouncement.model_validate(row, from_attributes=True)
 
 
 def archive(db, announcement_id):
-    with Session(bind=db.connection) as session:
-        statement = (update(AnnouncementRow)
-                     .where(AnnouncementRow.id == announcement_id, AnnouncementRow.archived_at.is_(None))
-                     .values(archived_at=text(NOW)).returning(AnnouncementRow))
-        if row := session.scalar(statement):
-            return AdminAnnouncement.model_validate(row, from_attributes=True)
-        if session.get(AnnouncementRow, announcement_id) is not None:
-            raise HTTPException(409, '通知已归档')
+    statement = (update(AnnouncementRow)
+                 .where(AnnouncementRow.id == announcement_id, AnnouncementRow.archived_at.is_(None))
+                 .values(archived_at=func.statement_timestamp()).returning(AnnouncementRow))
+    if row := db.session.scalar(statement):
+        return AdminAnnouncement.model_validate(row, from_attributes=True)
+    if db.session.get(AnnouncementRow, announcement_id) is not None:
+        raise HTTPException(409, '通知已归档')
     raise HTTPException(404, '通知不存在')
 
 
@@ -50,16 +47,16 @@ def router(admin):
 
     @routes.get('/announcements', response_model=list[Announcement])
     def active_announcements():
-        with connect() as db, Session(bind=db.connection) as session:
+        with connect() as db:
             statement = (select(AnnouncementRow).where(AnnouncementRow.archived_at.is_(None))
                          .order_by(AnnouncementRow.published_at, AnnouncementRow.id))
-            return [Announcement.model_validate(row, from_attributes=True) for row in session.scalars(statement)]
+            return [Announcement.model_validate(row, from_attributes=True) for row in db.session.scalars(statement)]
 
     @manage.get('', response_model=list[AdminAnnouncement])
     def admin_announcements():
-        with connect() as db, Session(bind=db.connection) as session:
+        with connect() as db:
             statement = select(AnnouncementRow).order_by(AnnouncementRow.published_at.desc(), AnnouncementRow.id.desc())
-            return [AdminAnnouncement.model_validate(row, from_attributes=True) for row in session.scalars(statement)]
+            return [AdminAnnouncement.model_validate(row, from_attributes=True) for row in db.session.scalars(statement)]
 
     @manage.post('', response_model=AdminAnnouncement, status_code=201)
     def publish_announcement(body: AnnouncementInput):

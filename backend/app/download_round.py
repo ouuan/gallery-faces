@@ -7,10 +7,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import sqlalchemy as sa
+
+from . import schema as model
+from .task_queue import increment_result
+from .upserts import replace_on_conflict
 from . import db as storage
 from .metadata import publisher_blocked, save_source, source_image
 from .feed_scope import feeds
-from .database import json as pg_json, jsonb
 
 
 ROUND_SECONDS = 300
@@ -35,10 +39,25 @@ class RoundProgress:
 
     @classmethod
     def read(cls, db, task_id):
-        row = db.execute('''SELECT t.done,(SELECT count(*) FROM download_item_errors WHERE task_id=t.id),
-            c.cursor,r.filename,p.validator,p.resume_offset,p.filename FROM tasks t
-            LEFT JOIN download_cursors c ON c.task_id=t.id LEFT JOIN download_ready r ON r.task_id=t.id
-            LEFT JOIN download_parts p ON p.task_id=t.id WHERE t.id=?''', (task_id,)).fetchone()
+        row = db.execute(
+            sa.select(
+                model.Task.done,
+                sa.select(sa.func.count())
+                .select_from(model.DownloadItemError)
+                .where(model.DownloadItemError.task_id == model.Task.id)
+                .scalar_subquery(),
+                model.DownloadCursor.cursor,
+                model.DownloadReady.filename,
+                model.DownloadPart.validator,
+                model.DownloadPart.resume_offset,
+                model.DownloadPart.filename,
+            )
+            .select_from(model.Task)
+            .outerjoin(model.DownloadCursor, model.DownloadCursor.task_id == model.Task.id)
+            .outerjoin(model.DownloadReady, model.DownloadReady.task_id == model.Task.id)
+            .outerjoin(model.DownloadPart, model.DownloadPart.task_id == model.Task.id)
+            .where(model.Task.id == task_id)
+        ).fetchone()
         size = 0
         if row[4]:
             try:
@@ -56,9 +75,19 @@ class RoundProgress:
 
 
 def item_error_summary(db, task_id):
-    count = db.execute('SELECT count(*) FROM download_item_errors WHERE task_id=?', (task_id,)).fetchone()[0]
+    count = db.execute(sa.select(sa.func.count()).select_from(model.DownloadItemError).where(model.DownloadItemError.task_id == task_id)).fetchone()[0]
     if count:
-        rows = db.execute('SELECT platform,post_key,media,reason FROM download_item_errors WHERE task_id=? ORDER BY platform,post_key,media LIMIT 10', (task_id,))
+        rows = db.execute(
+            sa.select(
+                model.DownloadItemError.platform,
+                model.DownloadItemError.post_key,
+                model.DownloadItemError.media,
+                model.DownloadItemError.reason,
+            )
+            .where(model.DownloadItemError.task_id == task_id)
+            .order_by(model.DownloadItemError.platform, model.DownloadItemError.post_key, model.DownloadItemError.media)
+            .limit(10)
+        )
         details = '；'.join(f'{platform}/{post}/{media}: {reason}' for platform, post, media, reason in rows)
         return f'{count} 张图片导入失败，其他已入库图片保留：{details}'
 
@@ -72,7 +101,7 @@ class DownloadRound:
         with storage.connect() as db:
             row = self.owner(db)
             self.payload = row['payload']
-            saved = db.execute('SELECT cursor FROM download_cursors WHERE task_id=?', (task_id,)).fetchone()
+            saved = db.execute(sa.select(model.DownloadCursor.cursor).where(model.DownloadCursor.task_id == task_id)).fetchone()
         self.cursor = saved[0] if saved else None
         self.feeds = feeds(self.payload)
         self.feed_index = 0
@@ -88,8 +117,14 @@ class DownloadRound:
         self.saw_item = False
 
     def owner(self, db):
-        row = db.execute("SELECT payload,tier FROM tasks WHERE id=? AND rounds=? AND status='running' AND cancel_requested=false",
-                         (self.task_id, self.number)).fetchone()
+        row = db.execute(
+            sa.select(model.Task.payload, model.Task.tier).where(
+                model.Task.id == self.task_id,
+                model.Task.rounds == self.number,
+                model.Task.status == 'running',
+                model.Task.cancel_requested.is_(False),
+            )
+        ).fetchone()
         if not row:
             raise ValueError('下载轮次已结束')
         return row
@@ -102,9 +137,9 @@ class DownloadRound:
             cursor = json.dumps([self.feed_index, cursor])
         self.owner(db)
         if cursor:
-            db.execute('INSERT INTO download_cursors VALUES(?,?) ON CONFLICT(task_id) DO UPDATE SET cursor=excluded.cursor', (self.task_id, cursor))
+            db.execute(replace_on_conflict(model.DownloadCursor, dict(task_id=self.task_id, cursor=cursor), key=['task_id'], replace=['cursor']))
         else:
-            db.execute('DELETE FROM download_cursors WHERE task_id=?', (self.task_id,))
+            db.execute(sa.delete(model.DownloadCursor).where(model.DownloadCursor.task_id == self.task_id))
         self.advanced = True
 
     def next_feed(self):
@@ -120,11 +155,11 @@ class DownloadRound:
         return self.task_id, meta['platform'], meta['key'], meta['media']
 
     def record(self, db, meta, image_id, outcome):
-        db.execute('INSERT INTO download_items VALUES(?,?,?,?,?)', (*self.identity(meta), image_id))
+        task_id, platform, post_key, media = self.identity(meta)
+        db.execute(sa.insert(model.DownloadItem).values(task_id=task_id, platform=platform, post_key=post_key, media=media, image_id=image_id))
         self.processed += 1
         speed = self.processed / max(0.01, time.monotonic() - self.started)
-        db.execute('UPDATE tasks SET done=done+1,speed=?,result=jsonb_set(result,ARRAY[?],to_jsonb(coalesce((result->>?)::bigint,0)+1)) WHERE id=?',
-                   (speed, outcome, outcome, self.task_id))
+        db.execute(increment_result(self.task_id, outcome, speed=speed))
 
     def skip(self, meta):
         self.saw_item = True
@@ -136,9 +171,9 @@ class DownloadRound:
             if publisher_blocked(db, meta):
                 return True
             identity = self.identity(meta)
-            if db.execute('''SELECT 1 FROM download_items WHERE (task_id,platform,post_key,media)=(?,?,?,?)
-                UNION ALL SELECT 1 FROM download_item_errors WHERE (task_id,platform,post_key,media)=(?,?,?,?) LIMIT 1''',
-                          identity + identity).fetchone():
+            def recorded(table):
+                return sa.select(table.task_id).where(sa.tuple_(table.task_id, table.platform, table.post_key, table.media) == identity).exists()
+            if db.connection.scalar(sa.select(sa.or_(recorded(model.DownloadItem), recorded(model.DownloadItemError)))):
                 return True
             known = source_image(db, meta)
             if known:
@@ -164,8 +199,8 @@ class DownloadRound:
                 os.fsync(descriptor)
             finally:
                 os.close(descriptor)
-            db.execute('INSERT INTO download_ready VALUES(?,?,?)', (self.task_id, filename, pg_json(meta)))
-            db.execute('DELETE FROM download_parts WHERE task_id=?', (self.task_id,))
+            db.execute(sa.insert(model.DownloadReady).values(task_id=self.task_id, filename=filename, meta=meta))
+            db.execute(sa.delete(model.DownloadPart).where(model.DownloadPart.task_id == self.task_id))
 
     def import_ready(self):
         from contextlib import ExitStack
@@ -173,7 +208,7 @@ class DownloadRound:
         from PIL import Image
         with storage.connect() as db:
             self.owner(db)
-            row = db.execute('SELECT * FROM download_ready WHERE task_id=?', (self.task_id,)).fetchone()
+            row = db.execute(sa.select(model.DownloadReady).where(model.DownloadReady.task_id == self.task_id)).fetchone()
             if not row:
                 return
             path = storage.DATA / 'downloads' / row['filename']
@@ -187,24 +222,28 @@ class DownloadRound:
                 preparation_error = exc
                 db = stack.enter_context(storage.connect(True))
             owner = self.owner(db)
-            if not db.execute('SELECT 1 FROM download_ready WHERE task_id=? AND filename=?', (self.task_id, row['filename'])).fetchone():
+            if not db.execute(
+                sa.select(sa.literal(1))
+                .select_from(model.DownloadReady)
+                .where(model.DownloadReady.task_id == self.task_id, model.DownloadReady.filename == row['filename'])
+            ).fetchone():
                 return
-            db.execute('SAVEPOINT import_item')
             try:
-                if preparation_error:
-                    raise preparation_error
-                image_id, outcome = import_media(db, path, meta, prepared, tier=owner['tier'])
+                with db.connection.begin_nested():
+                    if preparation_error:
+                        raise preparation_error
+                    image_id, outcome = import_media(db, path, meta, prepared, tier=owner['tier'])
             except errors as exc:
                 if isinstance(exc, OSError) and exc.errno is not None:
                     raise
-                db.execute('ROLLBACK TO import_item')
-                db.execute('INSERT INTO download_item_errors VALUES(?,?,?,?,?)', (*self.identity(meta), type(exc).__name__))
+                task_id, platform, post_key, media = self.identity(meta)
+                db.session.add(model.DownloadItemError(task_id=task_id, platform=platform, post_key=post_key,
+                                                      media=media, reason=type(exc).__name__))
                 image_id = None
             else:
                 if image_id is not None:
                     self.record(db, meta, image_id, outcome)
-            db.execute('RELEASE import_item')
-            db.execute('DELETE FROM download_ready WHERE task_id=?', (self.task_id,))
+            db.execute(sa.delete(model.DownloadReady).where(model.DownloadReady.task_id == self.task_id))
         path.unlink(missing_ok=True)
         if image_id is not None and outcome != 'skipped_trashed':
             finish_deduplication(image_id)
@@ -212,16 +251,20 @@ class DownloadRound:
     def resume(self):
         from .importer import finish_deduplication
         with storage.connect() as db:
-            pending = db.execute('''SELECT DISTINCT item.image_id FROM download_items item
-                JOIN pending_deduplications USING(image_id) WHERE task_id=?''', (self.task_id,)).fetchall()
+            pending = db.execute(
+                sa.select(model.DownloadItem.image_id)
+                .join(model.PendingDeduplication, model.PendingDeduplication.image_id == model.DownloadItem.image_id)
+                .where(model.DownloadItem.task_id == self.task_id)
+                .distinct()
+            ).fetchall()
         for row in pending:
             finish_deduplication(row[0])
         self.import_ready()
 
 
 def cleanup_ready():
-    for prefix, table in [('ready', 'download_ready'), ('partial', 'download_parts')]:
+    for prefix, table in [('ready', model.DownloadReady), ('partial', model.DownloadPart)]:
         for path in (storage.DATA / 'downloads').glob(f'{prefix}-*-*'):
             with storage.connect(True) as db:
-                if not db.execute(f'SELECT 1 FROM {table} WHERE filename=?', (path.name,)).fetchone():
+                if not db.execute(sa.select(table.task_id).where(table.filename == path.name)).fetchone():
                     path.unlink(missing_ok=True)

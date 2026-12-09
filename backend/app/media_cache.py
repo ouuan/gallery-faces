@@ -9,6 +9,9 @@ import re
 import shutil
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
+import sqlalchemy as sa
+
+from . import schema as model
 from .database import lock_unavailable
 import tempfile
 import threading
@@ -124,7 +127,7 @@ def asset_path(row, variant):
 
 def locations(db, row):
     from .importer import IMPORT
-    for relative, in db.execute('SELECT path FROM import_locations WHERE image_id=? ORDER BY path', (row['id'],)):
+    for relative, in db.execute(sa.select(model.ImportLocation.path).where(model.ImportLocation.image_id == row['id']).order_by(model.ImportLocation.path)):
         try:
             path = (IMPORT / relative).resolve()
             if path.is_relative_to(IMPORT) and path.is_file():
@@ -134,7 +137,14 @@ def locations(db, row):
 
 
 def post_urls(db, row):
-    for url, in db.execute('SELECT DISTINCT p.url FROM sources s JOIN posts p ON p.id=s.post_id WHERE s.image_id=? AND p.url IS NOT NULL ORDER BY p.url', (row['id'],)):
+    for (url,) in db.execute(
+        sa.select(model.Post.url)
+        .select_from(model.Source)
+        .join(model.Post, model.Post.id == model.Source.post_id)
+        .where(model.Source.image_id == row['id'], model.Post.url.is_not(None))
+        .distinct()
+        .order_by(model.Post.url)
+    ):
         try:
             platform, canonical = download_url(url)
         except ValueError:
@@ -144,7 +154,7 @@ def post_urls(db, row):
 
 
 def active(db, identifier):
-    row = db.execute('SELECT * FROM images WHERE id=? AND hidden=false', (identifier,)).fetchone()
+    row = db.execute(sa.select(model.Image).where(model.Image.id == identifier, model.Image.hidden.is_(False))).fetchone()
     if row is None:
         raise FileNotFoundError(identifier)
     return row
@@ -189,11 +199,19 @@ def publish(row, variant, before, *, temporary=None, digest=None, original_stamp
     with storage.connect(True) as db:
         validate(db, before)
         if variant == 'original':
-            db.execute('UPDATE images SET original_evicted=false,original_used=?,original_failures=0,original_lost=false,cache_retry_at=NULL WHERE id=?',
-                       (time.time(), row['id']))
+            db.execute(
+                sa.update(model.Image)
+                .values(
+                    original_evicted=False,
+                    original_used=time.time(),
+                    original_failures=0,
+                    original_lost=False,
+                    cache_retry_at=None,
+                )
+                .where(model.Image.id == row['id'])
+            )
         else:
-            db.execute('UPDATE images SET image_evicted=false,image_used=?,image_sha256=? WHERE id=?',
-                       (time.time(), digest, row['id']))
+            db.execute(sa.update(model.Image).values(image_evicted=False, image_used=time.time(), image_sha256=digest).where(model.Image.id == row['id']))
         if temporary is not None:
             count_activity(db, time.time(), variant, recoveries=1)
         if round_task and '_restore_batch' in round_task:
@@ -344,8 +362,7 @@ def recover(identifier, variant, *, reserve=None, round_task=None):
                     check_snapshot(db, row)
                     exhausted = not round_task or '_restore_batch' not in round_task or record_item(db, round_task, identifier, 'failed')
                     if exhausted:
-                        db.execute('UPDATE images SET original_failures=?,original_lost=?,cache_retry_at=? WHERE id=?',
-                                   (failures, lost, retry, identifier))
+                        db.execute(sa.update(model.Image).values(original_failures=failures, original_lost=lost, cache_retry_at=retry).where(model.Image.id == identifier))
                 if not exhausted:
                     raise Unavailable('尝试其他原图来源') from error
                 logger.warning('Original %s recovery failed (%d attempts, lost=%s): %s', identifier, failures, lost, error)
@@ -358,7 +375,7 @@ def recover(identifier, variant, *, reserve=None, round_task=None):
                 retry = datetime.now(timezone.utc) + timedelta(minutes=1)
                 with storage.connect(True) as db:
                     check_snapshot(db, row)
-                    db.execute('UPDATE images SET cache_retry_at=? WHERE id=?', (retry, identifier))
+                    db.execute(sa.update(model.Image).values(cache_retry_at=retry).where(model.Image.id == identifier))
                 raise Unavailable('Media storage unavailable', retry_at=retry) from error
         except StaleRecovery:
             return
@@ -415,10 +432,19 @@ def record_access(row, variant, *, hit, touch=False):
     now = time.time()
     try:
         with storage.connect(wait=False) as db:
-            db.execute("SET LOCAL lock_timeout = '25ms'")
+            db.execute(sa.text("SET LOCAL lock_timeout = '25ms'"))
             count_activity(db, now, variant, hits=int(hit), misses=int(not hit))
             if touch and now - (row[variant + '_used'] or 0) >= 1:
-                db.execute(f'UPDATE images SET {variant}_used=greatest(coalesce({variant}_used,0),?) WHERE id=? AND hidden=false', (now, row['id']))
+                db.execute(
+                    sa.update(model.Image)
+                    .where(model.Image.id == row['id'], ~model.Image.hidden)
+                    .values(
+                        {
+                            variant
+                            + '_used': sa.func.greatest(sa.func.coalesce(getattr(model.Image, variant + '_used'), 0), now)
+                        }
+                    )
+                )
     except DBAPIError as error:
         if not lock_unavailable(error):
             logger.warning('Cannot record media access for %s: %s', row['id'], error)
@@ -501,9 +527,11 @@ def free_bytes(path):
     return shutil.disk_usage(path).free
 
 
-EVICTION_ROWS = '''SELECT i.*, (SELECT max(extract(epoch FROM p.published_at::timestamptz)::bigint) FROM sources s
-    JOIN posts p ON p.id=s.post_id WHERE s.image_id=i.id) AS published,
-    EXISTS(SELECT 1 FROM import_locations WHERE image_id=i.id) AS has_import FROM images i WHERE i.hidden=false'''
+published = (sa.select(sa.func.max(sa.cast(sa.extract('epoch', model.Post.published_at), sa.BigInteger)))
+             .select_from(model.Source).join(model.Post, model.Post.id == model.Source.post_id)
+             .where(model.Source.image_id == model.Image.id).scalar_subquery())
+EVICTION_ROWS = sa.select(model.Image, published.label('published'), sa.select(model.ImportLocation.image_id).where(
+    model.ImportLocation.image_id == model.Image.id).exists().label('has_import')).where(~model.Image.hidden)
 
 
 @dataclass(frozen=True, order=True)
@@ -563,8 +591,15 @@ class EvictionSource:
     def registered(self, db, row):
         if self.url:
             return self.url in post_urls(db, row)
-        return self.relative is None or db.execute('SELECT 1 FROM import_locations WHERE image_id=? AND path=?',
-                                                   (row['id'], self.relative)).fetchone() is not None
+        return (
+            self.relative is None
+            or db.execute(
+                sa.select(sa.literal(1))
+                .select_from(model.ImportLocation)
+                .where(model.ImportLocation.image_id == row['id'], model.ImportLocation.path == self.relative)
+            ).fetchone()
+            is not None
+        )
 
 
 def eviction_proof(db, row, variant, path):
@@ -595,7 +630,7 @@ def evict(identifier, variant, volume, now, cutoff, *, queued=None):
         except BlockingIOError:
             return
         with storage.connect() as db:
-            row = db.execute(EVICTION_ROWS + ' AND i.id=?', (identifier,)).fetchone()
+            row = db.execute(EVICTION_ROWS.where(model.Image.id == identifier)).fetchone()
             if row is None or variant != physical_variant(row, variant):
                 return
             path = asset_path(row, variant)
@@ -620,7 +655,7 @@ def evict(identifier, variant, volume, now, cutoff, *, queued=None):
             if queued is not None and rank != queued:
                 return rank
             def eligible(db):
-                latest = db.execute(EVICTION_ROWS + ' AND i.id=?', (identifier,)).fetchone()
+                latest = db.execute(EVICTION_ROWS.where(model.Image.id == identifier)).fetchone()
                 return (latest is not None and asset_path(latest, variant) == path and latest['original_filename'] == row['original_filename']
                         and latest['sha256'] == row['sha256'] and latest['image_sha256'] == row['image_sha256']
                         and not ((variant == 'image' or proof.url) and (latest['original_failures'] or latest['original_lost']))
@@ -630,7 +665,7 @@ def evict(identifier, variant, volume, now, cutoff, *, queued=None):
             with storage.connect(True) as db:
                 if not eligible(db):
                     return
-                db.execute(f'UPDATE images SET {variant}_evicted=true WHERE id=?', (identifier,))
+                db.execute(sa.update(model.Image).where(model.Image.id == identifier).values({variant + '_evicted': True}))
             with storage.connect(True) as db:
                 if not active(db, identifier)[variant + '_evicted'] or not eligible(db):
                     return

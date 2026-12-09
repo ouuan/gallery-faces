@@ -1,3 +1,4 @@
+from postgres_fixture import fixture_sql
 import errno
 import fcntl
 import io
@@ -15,7 +16,7 @@ from PIL import Image
 
 from app import db, importer, main, media_cache as cache, worker
 from app import cache_status
-from app.database import jsonb
+from psycopg.types.json import Jsonb as jsonb
 from test_workflows import client, recycle
 
 
@@ -26,7 +27,7 @@ def photo(tmp_path, number=1, color='red'):
                url=f'https://x.com/alice/status/{number}')
     identifier = importer.import_file(source, raw)
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET detection='done', image_used=1, original_used=1 WHERE id=?", (identifier,))
+        fixture_sql(conn, "UPDATE images SET detection='done', image_used=1, original_used=1 WHERE id=%s", (identifier,))
         row = cache.active(conn, identifier)
     return row, source
 
@@ -42,7 +43,7 @@ def test_corrupt_only_original_preserves_display(client, tmp_path):
     row, source = photo(tmp_path)
     source.unlink()
     with db.connect(True) as conn:
-        conn.execute('UPDATE posts SET url=NULL')
+        fixture_sql(conn, 'UPDATE posts SET url=NULL')
     cache.asset_path(row, 'original').write_bytes(b'bad')
     assert db.file_hash(evict(row, 'image')) == row['image_sha256']
 
@@ -60,7 +61,7 @@ def test_manual_original_restore_uses_download_rounds(client, tmp_path, monkeypa
     second_path = cache.asset_path(second, 'original')
     second_path.unlink()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET original_lost=true, original_failures=12 WHERE id=?', (first['id'],))
+        fixture_sql(conn, 'UPDATE images SET original_lost=true, original_failures=12 WHERE id=%s', (first['id'],))
     response = client.post(endpoint)
     assert response.status_code == 202 and client.post(endpoint).json() == response.json()
     task = worker.claim(('restore',))
@@ -96,7 +97,7 @@ def test_legacy_restore_retry_tracks_all_source_tasks(client, tmp_path, monkeypa
     row, _ = photo(tmp_path)
     evict(row, 'original')
     with db.connect(True) as conn:
-        legacy = conn.execute('''INSERT INTO tasks(kind,status,payload) VALUES('restore','cancelled',?) RETURNING id''',
+        legacy = fixture_sql(conn, '''INSERT INTO tasks(kind,status,payload) VALUES('restore','cancelled',%s) RETURNING id''',
                               (jsonb(dict(mode='cache_restore', last_id=row['id'])),)).fetchone()[0]
     endpoint = f'/api/v1/admin/tasks/{legacy}/retry'
     response = client.post(endpoint).json()
@@ -138,9 +139,9 @@ def test_source_tasks_wait_independently_and_share_results(client, tmp_path, mon
         evict(row, 'original')
     local_path.write_bytes(b'damaged copy')
     with db.connect(True) as conn:
-        conn.execute('DELETE FROM import_locations WHERE image_id=?', (remote['id'],))
-        post = conn.execute("INSERT INTO posts(platform,post_key,url) VALUES('instagram','shared','https://www.instagram.com/p/shared') RETURNING id").fetchone()[0]
-        conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,'1')", (shared['id'], post))
+        fixture_sql(conn, 'DELETE FROM import_locations WHERE image_id=%s', (remote['id'],))
+        post = fixture_sql(conn, "INSERT INTO posts(platform,post_key,url) VALUES('instagram','shared','https://www.instagram.com/p/shared') RETURNING id").fetchone()[0]
+        fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,%s,'1')", (shared['id'], post))
     attempts = []
 
     def download(task, payload, attempt, restore_id, **kwargs):
@@ -166,8 +167,8 @@ def test_source_tasks_wait_independently_and_share_results(client, tmp_path, mon
     for _ in range(60):
         assert claim() is None
     with db.connect() as conn:
-        assert tuple(conn.execute('SELECT status,rounds,started_at,runtime_seconds FROM tasks WHERE id=?', (tasks['x'],)).fetchone()) == ('queued', 0, None, None)
-        assert not conn.execute('SELECT 1 FROM download_bindings WHERE task_id=?', (tasks['x'],)).fetchone()
+        assert tuple(fixture_sql(conn, 'SELECT status,rounds,started_at,runtime_seconds FROM tasks WHERE id=%s', (tasks['x'],)).fetchone()) == ('queued', 0, None, None)
+        assert not fixture_sql(conn, 'SELECT 1 FROM download_bindings WHERE task_id=%s', (tasks['x'],)).fetchone()
     assert client.post(f"/api/v1/admin/tasks/{tasks['x']}/cancel").is_success
     assert client.post(f"/api/v1/admin/tasks/{tasks['x']}/retry").is_success
     assert claim() is None
@@ -226,7 +227,7 @@ def test_present_public_file_with_database_writer(client, tmp_path):
     client.cookies.clear()
     with db.connect(True) as writer:
         assert client.get(url).status_code == 200
-        assert writer.execute('SELECT image_used FROM images WHERE id=?', (row['id'],)).fetchone()[0] > 0
+        assert fixture_sql(writer, 'SELECT image_used FROM images WHERE id=%s', (row['id'],)).fetchone()[0] > 0
     assert client.get(url).status_code == 200
     with db.connect() as conn:
         assert cache.active(conn, row['id'])['image_used'] > 1
@@ -264,8 +265,8 @@ def test_cleanup_skips_inaccessible_candidate(client, tmp_path, monkeypatch):
     blocked = cache.asset_path(denied, 'image')
     available = cache.asset_path(accessible, 'image')
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET image_used=10')
-        conn.execute('UPDATE images SET image_used=1 WHERE id=?', (denied['id'],))
+        fixture_sql(conn, 'UPDATE images SET image_used=10')
+        fixture_sql(conn, 'UPDATE images SET image_used=1 WHERE id=%s', (denied['id'],))
     real_open = type(blocked).open
     def deny(candidate, *args, **kwargs):
         if candidate == blocked:
@@ -280,10 +281,10 @@ def test_cleanup_skips_inaccessible_candidate(client, tmp_path, monkeypatch):
 def test_unavailable_duplicate_deferred_without_blocking_import(client, tmp_path, monkeypatch):
     cold, _ = photo(tmp_path)
     with db.connect(True) as conn:
-        conn.execute("UPDATE settings SET value='1' WHERE key='ssim_threshold'")
+        fixture_sql(conn, "UPDATE settings SET value='1' WHERE key='ssim_threshold'")
     warm, _ = photo(tmp_path, 2, (245, 0, 0))
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET phash='1',image_used=1")
+        fixture_sql(conn, "UPDATE images SET phash='1',image_used=1")
     evict(cold, 'image')
     original = evict(cold, 'original')
     original.unlink(missing_ok=True)
@@ -291,16 +292,16 @@ def test_unavailable_duplicate_deferred_without_blocking_import(client, tmp_path
     monkeypatch.setattr(importer, 'phash', lambda _: '1')
     new, _ = photo(tmp_path, 3, (232, 0, 0))
     with db.connect() as conn:
-        assert conn.execute('SELECT 1 FROM pending_deduplications WHERE image_id=?', (new['id'],)).fetchone()
-        assert conn.execute('SELECT 1 FROM duplicate_decisions WHERE a=? AND b=?', (warm['id'], new['id'])).fetchone()
-        assert not conn.execute('SELECT 1 FROM duplicate_decisions WHERE a=? AND b=?', (cold['id'], new['id'])).fetchone()
+        assert fixture_sql(conn, 'SELECT 1 FROM pending_deduplications WHERE image_id=%s', (new['id'],)).fetchone()
+        assert fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions WHERE a=%s AND b=%s', (warm['id'], new['id'])).fetchone()
+        assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions WHERE a=%s AND b=%s', (cold['id'], new['id'])).fetchone()
     original.write_bytes((tmp_path / 'input-1.png').read_bytes())
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET cache_retry_at=NULL')
+        fixture_sql(conn, 'UPDATE images SET cache_retry_at=NULL')
     importer.recover_deduplications(threading.Event())
     with db.connect() as conn:
-        assert not conn.execute('SELECT 1 FROM pending_deduplications').fetchone()
-        assert conn.execute('SELECT 1 FROM duplicate_decisions WHERE a=? AND b=?', (cold['id'], new['id'])).fetchone()
+        assert not fixture_sql(conn, 'SELECT 1 FROM pending_deduplications').fetchone()
+        assert fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions WHERE a=%s AND b=%s', (cold['id'], new['id'])).fetchone()
 
 
 def test_admin_cache_inventory_and_cleanup_history(client, tmp_path, monkeypatch):
@@ -308,8 +309,8 @@ def test_admin_cache_inventory_and_cleanup_history(client, tmp_path, monkeypatch
     row, _ = photo(tmp_path)
     now = time.time()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET image_used=?,original_used=?', (now - 7 * cache.DAY, now))
-        conn.execute('UPDATE posts SET published_at=NULL')
+        fixture_sql(conn, 'UPDATE images SET image_used=%s,original_used=%s', (now - 7 * cache.DAY, now))
+        fixture_sql(conn, 'UPDATE posts SET published_at=NULL')
     assert client.get(endpoint).json()['config'] is None
     cache_status.record('config', dict(reported_at=now, low_bytes=5, target_bytes=10))
     assert 'min_idle_seconds' not in client.get(endpoint).json()['config']
@@ -340,7 +341,7 @@ def test_admin_cache_inventory_and_cleanup_history(client, tmp_path, monkeypatch
     assert result['volumes'][0]['last_cleanup'] == history
     assert result['inventory'][0]['present'] == result['inventory'][1]['missing'] == 1
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true')
+        fixture_sql(conn, 'UPDATE images SET hidden=true')
     assert all(not any(item[key] for key in ('present', 'missing', 'evicted', 'unknown')) for item in client.get(endpoint).json()['inventory'])
     client.cookies.clear()
     assert client.get(endpoint).status_code == 401
@@ -369,7 +370,7 @@ def test_cache_activity_counts_reads_and_successful_writes(client, tmp_path, mon
     with cache.asset(row, 'image'):
         pass
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM media_cache_activity').fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM media_cache_activity').fetchone()[0] == 1
 
 
 def test_cache_status_distinguishes_volumes_and_unreadable_files(client, tmp_path, monkeypatch):
@@ -377,7 +378,7 @@ def test_cache_status_distinguishes_volumes_and_unreadable_files(client, tmp_pat
     monkeypatch.setattr(cache, 'device', lambda path: 2 if path.name == 'originals' else 1)
     monkeypatch.setattr(cache, 'free_bytes', lambda path: 1 if path.name == 'originals' else 100)
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET original_used=?', (time.time(),))
+        fixture_sql(conn, 'UPDATE images SET original_used=%s', (time.time(),))
     cache.clean(5, 10, cache.DAY)
     (db.DATA / 'images').rename(db.DATA / 'offline')
     result = client.get('/api/v1/admin/media-cache').json()
@@ -412,11 +413,11 @@ def test_pressure_with_no_recovery_source_or_active_reader(client, tmp_path, mon
     row, source = photo(tmp_path)
     monkeypatch.setattr(importer, 'IMPORT', tmp_path)
     with db.connect(True) as conn:
-        conn.execute("UPDATE posts SET url='https://x.com/alice'")
+        fixture_sql(conn, "UPDATE posts SET url='https://x.com/alice'")
         importer.record_location(conn, row['id'], source)
     with cache.asset(row, 'original'):
         with db.connect(True) as conn:
-            conn.execute('UPDATE images SET original_used=1')
+            fixture_sql(conn, 'UPDATE images SET original_used=1')
         assert evict(row, 'original').exists()
     good = source.read_bytes()
     source.write_bytes(b'wrong')
@@ -435,11 +436,11 @@ def test_publication_and_legacy_access_time(client, tmp_path, age, factor):
     used = now - 28 * cache.DAY
     row, _ = photo(tmp_path)
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET image_used=NULL,original_used=NULL,created_at=to_timestamp(?)", (now,))
-        conn.execute("UPDATE posts SET published_at=to_timestamp(?)", (None if age is None else now - 90 * cache.DAY,))
-        post = conn.execute("INSERT INTO posts(platform,post_key,published_at) VALUES('x','new',to_timestamp(?)) RETURNING id",
+        fixture_sql(conn, "UPDATE images SET image_used=NULL,original_used=NULL,created_at=to_timestamp(%s)", (now,))
+        fixture_sql(conn, "UPDATE posts SET published_at=to_timestamp(%s)", (None if age is None else now - 90 * cache.DAY,))
+        post = fixture_sql(conn, "INSERT INTO posts(platform,post_key,published_at) VALUES('x','new',to_timestamp(%s)) RETURNING id",
                             (None if age is None else now - age * cache.DAY,)).fetchone()[0]
-        conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,'1')", (row['id'], post))
+        fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,%s,'1')", (row['id'], post))
     for variant in cache.FOLDERS:
         os.utime(cache.asset_path(row, variant), (used, used))
     ranks = cache.candidates(cache.FOLDERS, now, now - cache.DAY)
@@ -459,7 +460,7 @@ def test_recovery_cost_matrix(client, tmp_path, monkeypatch, present, source, ex
         if source == 'import':
             importer.record_location(conn, row['id'], imported)
         if source == 'none':
-            conn.execute('UPDATE posts SET url=NULL')
+            fixture_sql(conn, 'UPDATE posts SET url=NULL')
         for variant in cache.FOLDERS:
             if present not in ('both', variant):
                 cache.asset_path(row, variant).unlink()
@@ -474,14 +475,14 @@ def test_cleanup_requires_verified_import_before_using_copy_cost(client, tmp_pat
     original, display = [cache.asset_path(row, variant) for variant in ('original', 'image')]
     with db.connect(True) as conn:
         importer.record_location(conn, row['id'], imported)
-        conn.execute('UPDATE images SET image_used=1,original_used=1')
+        fixture_sql(conn, 'UPDATE images SET image_used=1,original_used=1')
     content = imported.read_bytes()
     imported.write_bytes(b'not the registered original')
     monkeypatch.setattr(cache, 'free_bytes', lambda root: 1 if original.exists() and display.exists() else 10)
     cache.clean(5, 10, cache.DAY)
     assert original.exists() and not display.exists()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET original_failures=1')
+        fixture_sql(conn, 'UPDATE images SET original_failures=1')
     assert evict(row, 'original').exists()
     imported.write_bytes(content)
     assert not evict(row, 'original').exists()
@@ -493,7 +494,7 @@ def test_download_cost_tiebreak(client, tmp_path, monkeypatch, days, removed):
     now = time.time()
     paths = {variant: cache.asset_path(row, variant) for variant in cache.FOLDERS}
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET image_used=?,original_used=?', (now - 2 * cache.DAY, now - days * cache.DAY))
+        fixture_sql(conn, 'UPDATE images SET image_used=%s,original_used=%s', (now - 2 * cache.DAY, now - days * cache.DAY))
     monkeypatch.setattr(time, 'time', lambda: now)
     monkeypatch.setattr(cache, 'free_bytes', lambda root: 4 if all(path.exists() for path in paths.values()) else 10)
     cache.clean(5, 10, cache.DAY)
@@ -506,10 +507,10 @@ def test_cleanup_reranks_after_removing_original(client, tmp_path, monkeypatch, 
     second, _ = photo(tmp_path, 2, 'blue')
     now = time.time()
     with db.connect(True) as conn:
-        conn.execute('UPDATE posts SET published_at=NULL')
-        conn.execute('UPDATE images SET image_used=?,original_used=? WHERE id=?',
+        fixture_sql(conn, 'UPDATE posts SET published_at=NULL')
+        fixture_sql(conn, 'UPDATE images SET image_used=%s,original_used=%s WHERE id=%s',
                      (now - 4 * cache.DAY, now - 100 * cache.DAY, first['id']))
-        conn.execute('UPDATE images SET image_used=?,original_used=? WHERE id=?', (now - 2 * cache.DAY, now, second['id']))
+        fixture_sql(conn, 'UPDATE images SET image_used=%s,original_used=%s WHERE id=%s', (now - 2 * cache.DAY, now, second['id']))
     original = cache.asset_path(first, 'original')
     first_display = cache.asset_path(first, 'image')
     second_display = cache.asset_path(second, 'image')
@@ -529,7 +530,7 @@ def test_display_hit_and_rebuild_touch_different_files(client, tmp_path):
         latest = cache.active(conn, row['id'])
         assert latest['image_used'] > 1 and latest['original_used'] == 1
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET image_used=1')
+        fixture_sql(conn, 'UPDATE images SET image_used=1')
     assert not evict(row, 'image').exists()
     with cache.asset(row, 'image'), db.connect() as conn:
         latest = cache.active(conn, row['id'])
@@ -546,7 +547,7 @@ def test_min_idle_cutoff(client, tmp_path, monkeypatch, hours, seconds):
     row, _ = photo(tmp_path)
     cutoff = now - seconds
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET image_used=?, original_used=?', (cutoff, cutoff + 1))
+        fixture_sql(conn, 'UPDATE images SET image_used=%s, original_used=%s', (cutoff, cutoff + 1))
     monkeypatch.setattr(time, 'time', lambda: now)
     monkeypatch.setattr(cache, 'free_bytes', lambda root: 1)
     cache.clean(5, 10, cache.min_idle_seconds())
@@ -574,20 +575,20 @@ def test_evicted_image_urls_and_local_dedup(client, tmp_path, monkeypatch):
     other, _ = photo(tmp_path, number=2, color=(254, 0, 0))
     assert path.exists()
     with db.connect() as conn:
-        assert conn.execute('SELECT count(*) FROM duplicate_decisions WHERE a=? AND b=?', (row['id'], other['id'])).fetchone()[0] == 1
+        assert fixture_sql(conn, 'SELECT count(*) FROM duplicate_decisions WHERE a=%s AND b=%s', (row['id'], other['id'])).fetchone()[0] == 1
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET image_used=1')
+        fixture_sql(conn, 'UPDATE images SET image_used=1')
     expected = path.read_bytes()[:4]
     evict(row, 'image')
     partial = client.get(before['image_url'], headers={'Range': 'bytes=0-3'})
     assert partial.status_code == 206 and partial.content == expected
     assert not path.exists()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET hidden=true WHERE id=?', (other['id'],))
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (other['id'],))
     assert client.head(before['image_url'], headers={'If-None-Match': '*'}).status_code == 304
     assert path.exists()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET image_used=1')
+        fixture_sql(conn, 'UPDATE images SET image_used=1')
     evict(row, 'image')
     monkeypatch.setattr(importer, 'encode_display', lambda original, target: Image.new('RGB', (32, 32), 'blue').save(target, 'JPEG'))
     assert client.get(before['image_url']).status_code == 404
@@ -864,11 +865,11 @@ def test_keep_remaining_display_after_source_failure(client, tmp_path, monkeypat
     evict(row, 'original')
     monkeypatch.setattr(worker, 'download_media', lambda *args, **kwargs: pytest.fail('unexpected recovery'))
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET original_failures=1')
+        fixture_sql(conn, 'UPDATE images SET original_failures=1')
     display = evict(row, 'image')
     assert display.exists()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET original_lost=true,original_failures=12,image_evicted=true')
+        fixture_sql(conn, 'UPDATE images SET original_lost=true,original_failures=12,image_evicted=true')
     redirect = client.head(urls['download_url'], follow_redirects=False)
     assert redirect.headers['location'] == urls['image_url'] + '?download=true'
     assert client.get(redirect.headers['location']).content == display.read_bytes()
@@ -904,7 +905,7 @@ def test_public_write_during_slow_cache_work(client, tmp_path, monkeypatch, work
         assert release.wait(5)
     if work == 'eviction-hash':
         with db.connect(True) as conn:
-            conn.execute('UPDATE posts SET url=?', ('https://x.com/alice',))
+            fixture_sql(conn, 'UPDATE posts SET url=%s', ('https://x.com/alice',))
         file_hash = db.file_hash
         def slow_hash(path):
             digest = file_hash(path)
@@ -980,7 +981,7 @@ def test_restart_preserves_active_fetch_and_resumes_eviction(client, tmp_path):
         worker.cleanup_interrupted_files()
         assert active.is_dir() and not stale.exists()
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET image_evicted=true')
+        fixture_sql(conn, 'UPDATE images SET image_evicted=true')
     db.init()
     with cache.asset(row, 'image') as path:
         assert db.file_hash(path) == row['image_sha256']

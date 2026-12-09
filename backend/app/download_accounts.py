@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -8,13 +8,17 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 
+import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from . import schema as model
 from . import db
 from .security import cookie_bytes, save_cookie
 
 
 PLATFORMS = ('x', 'instagram')
-TABLES = {'accounts': 'download_accounts', 'proxies': 'download_proxies'}
-RESET_TEST = 'test_id=NULL,test_result=NULL,tested_at=NULL'
+TABLES = {'accounts': model.DownloadAccount, 'proxies': model.DownloadProxy}
+RESET_TEST = dict(test_id=None, test_result=None, tested_at=None)
 _recovery_accounts = ContextVar('recovery_accounts', default=None)
 
 
@@ -33,9 +37,11 @@ class AccountPaused(Exception):
 
 
 def pause_account(conn, identifier, *, rate_limit=False):
-    duration = 'rate_limit_pause_minutes' if rate_limit else 'round_pause_minutes'
-    row = conn.execute(f'''UPDATE download_accounts SET paused_until=greatest(coalesce(paused_until,'-infinity'::timestamptz),statement_timestamp()+({duration} * interval '1 minute'))
-        WHERE id=? AND enabled=true AND {duration}>0 RETURNING paused_until''', (identifier,)).fetchone()
+    account = model.DownloadAccount
+    duration = account.rate_limit_pause_minutes if rate_limit else account.round_pause_minutes
+    until = sa.func.statement_timestamp() + duration * timedelta(minutes=1)
+    row = conn.execute(sa.update(account).where(account.id == identifier, account.enabled, duration > 0)
+                       .values(paused_until=sa.func.greatest(account.paused_until, until)).returning(account.paused_until)).fetchone()
     if row:
         return row[0]
 
@@ -109,14 +115,16 @@ def pasted_cookies(text, platform):
 
 
 def legacy(conn, platform, content):
-    conn.execute(f'''INSERT INTO download_accounts(platform,alias,cookies,enabled,legacy) VALUES(?,'默认账号',?,true,1)
-        ON CONFLICT(platform,legacy) DO UPDATE SET cookies=excluded.cookies,hint=NULL,{RESET_TEST}''', (platform, content))
+    account = model.DownloadAccount
+    statement = pg_insert(account).values(platform=platform, alias='默认账号', cookies=content, enabled=True, legacy=1)
+    conn.execute(statement.on_conflict_do_update(index_elements=[account.platform, account.legacy],
+                 set_=dict(cookies=statement.excluded.cookies, hint=None, **RESET_TEST)))
 
 
 def migrate_cookies():
     with db.connect(True) as conn:
-        marker = conn.execute("INSERT INTO private_config VALUES('download-accounts:migrated','1') ON CONFLICT DO NOTHING")
-        if marker.rowcount:
+        marker = pg_insert(model.PrivateConfig).values(key='download-accounts:migrated', value='1').on_conflict_do_nothing()
+        if conn.connection.scalar(marker.returning(model.PrivateConfig.key)) is not None:
             for platform in PLATFORMS:
                 path = db.DATA / 'cookies' / f'{platform}.txt'
                 if path.is_file():
@@ -126,17 +134,21 @@ def migrate_cookies():
 
 
 def lookup(conn, kind, identifier):
-    row = conn.execute(f'SELECT * FROM {TABLES[kind]} WHERE id=?', (identifier,)).fetchone()
+    row = conn.session.get(TABLES[kind], identifier)
     if not row:
         raise HTTPException(404, '记录不存在')
     return row
 
 
 def listing(conn, kind):
-    fields = ('r.platform,r.enabled,r.proxy_id,r.paused_until,r.round_pause_minutes,r.rate_limit_pause_minutes' if kind == 'accounts' else
-              '(SELECT count(*) FROM download_accounts a WHERE a.proxy_id=r.id) AS references_count')
-    rows = conn.execute(f'''SELECT r.id,r.alias,r.hint,r.tested_at,r.test_result,t.status AS test_status,{fields}
-        FROM {TABLES[kind]} r LEFT JOIN tasks t ON t.id=r.test_id ORDER BY r.id''')
+    record = TABLES[kind]
+    account = model.DownloadAccount
+    fields = ((account.platform, account.enabled, account.proxy_id, account.paused_until,
+               account.round_pause_minutes, account.rate_limit_pause_minutes) if kind == 'accounts' else
+              (sa.select(sa.func.count()).where(account.proxy_id == record.id).scalar_subquery().label('references_count'),))
+    rows = conn.execute(sa.select(record.id, record.alias, record.hint, record.tested_at, record.test_result,
+                                  model.Task.status.label('test_status'), *fields)
+                        .outerjoin(model.Task, model.Task.id == record.test_id).order_by(record.id))
     return [dict(row) | {'test_result': row['test_result'] or {}} for row in rows]
 
 
@@ -149,38 +161,63 @@ def recovery_accounts():
         _recovery_accounts.reset(token)
 
 
-ACCOUNT_READY = '''(t.download_platform IS NULL OR coalesce((SELECT a.id IS NULL OR a.enabled=false OR a.paused_until IS NULL OR a.paused_until<=statement_timestamp()
-    FROM download_bindings b LEFT JOIN download_accounts a ON a.id=b.account_id
-    WHERE b.task_id=t.id AND b.platform=t.download_platform AND b.account_id IS NOT NULL AND b.reassign=false),
-    EXISTS(SELECT 1 FROM download_accounts a WHERE a.platform=t.download_platform AND a.enabled=true AND (a.paused_until IS NULL OR a.paused_until<=statement_timestamp()))))'''
+def account_ready(task):
+    account, binding = model.DownloadAccount, model.DownloadBinding
+    available = sa.or_(account.paused_until.is_(None), account.paused_until <= sa.func.statement_timestamp())
+    bound = (sa.select(sa.or_(account.id.is_(None), ~account.enabled, available))
+             .select_from(binding).outerjoin(account, account.id == binding.account_id)
+             .where(binding.task_id == task.id, binding.platform == task.download_platform,
+                    binding.account_id.is_not(None), ~binding.reassign).correlate(task).scalar_subquery())
+    free = sa.select(account.id).where(account.platform == task.download_platform, account.enabled, available).correlate(task).exists()
+    return sa.or_(task.download_platform.is_(None), sa.func.coalesce(bound, free))
 
 
 def assign_account(conn, platform, task_id, *, required=False):
-    binding = conn.execute('SELECT account_id,reassign FROM download_bindings WHERE platform=? AND task_id=?', (platform, task_id)).fetchone()
+    binding = conn.execute(
+        sa.select(model.DownloadBinding.account_id, model.DownloadBinding.reassign).where(
+            model.DownloadBinding.platform == platform, model.DownloadBinding.task_id == task_id
+        )
+    ).fetchone()
     if binding and not binding['reassign'] and (binding['account_id'] is not None or not required):
         return binding['account_id']
-    conn.execute('INSERT INTO download_rotation VALUES(?,0) ON CONFLICT(platform) DO NOTHING', (platform,))
-    last_id = conn.execute('SELECT last_id FROM download_rotation WHERE platform=? FOR UPDATE', (platform,)).fetchone()[0]
-    selected = conn.execute('''SELECT id FROM download_accounts WHERE platform=? AND enabled=true AND (paused_until IS NULL OR paused_until<=statement_timestamp())
-        ORDER BY id IS NOT DISTINCT FROM ?,id<=?,id LIMIT 1''',
-        (platform, binding['account_id'] if binding else None, last_id)).fetchone()
+    conn.execute(pg_insert(model.DownloadRotation).values(platform=platform, last_id=0).on_conflict_do_nothing(index_elements=[model.DownloadRotation.platform]))
+    rotation, account = model.DownloadRotation, model.DownloadAccount
+    last_id = conn.connection.scalar(sa.select(rotation.last_id).where(rotation.platform == platform).with_for_update())
+    selected = conn.execute(sa.select(account.id).where(account.platform == platform, account.enabled,
+                       sa.or_(account.paused_until.is_(None), account.paused_until <= sa.func.statement_timestamp()))
+                       .order_by(account.id.is_not_distinct_from(binding['account_id'] if binding else None),
+                                 account.id <= last_id, account.id).limit(1)).fetchone()
     identifier = selected[0] if selected else None
     if selected:
-        conn.execute('INSERT INTO download_rotation VALUES(?,?) ON CONFLICT(platform) DO UPDATE SET last_id=excluded.last_id', (platform, identifier))
+        conn.execute(sa.update(rotation).where(rotation.platform == platform).values(last_id=identifier))
     else:
-        until = conn.execute('SELECT min(paused_until) FROM download_accounts WHERE platform=? AND enabled=true', (platform,)).fetchone()[0]
+        until = conn.execute(
+            sa.select(sa.func.min(model.DownloadAccount.paused_until)).where(
+                model.DownloadAccount.platform == platform, model.DownloadAccount.enabled.is_(True)
+            )
+        ).fetchone()[0]
         if until or required:
             raise AccountPaused(until)
     if task_id is not None:
-        conn.execute('INSERT INTO download_bindings VALUES(?,?,?,false) ON CONFLICT(task_id,platform) DO UPDATE SET account_id=excluded.account_id,reassign=excluded.reassign', (task_id, platform, identifier))
+        statement = pg_insert(model.DownloadBinding).values(task_id=task_id, platform=platform, account_id=identifier, reassign=False)
+        conn.execute(statement.on_conflict_do_update(index_elements=['task_id', 'platform'], set_=dict(account_id=identifier, reassign=False)))
     return identifier
 
 
 def credentials_for(conn, identifier):
     if identifier is None:
         return Credentials(None, None)
-    row = conn.execute('''SELECT a.cookies,p.url,a.paused_until,a.rate_limit_pause_minutes FROM download_accounts a LEFT JOIN download_proxies p ON p.id=a.proxy_id
-        WHERE a.id=? AND a.enabled=true''', (identifier,)).fetchone()
+    row = conn.execute(
+        sa.select(
+            model.DownloadAccount.cookies,
+            model.DownloadProxy.url,
+            model.DownloadAccount.paused_until,
+            model.DownloadAccount.rate_limit_pause_minutes,
+        )
+        .select_from(model.DownloadAccount)
+        .outerjoin(model.DownloadProxy, model.DownloadProxy.id == model.DownloadAccount.proxy_id)
+        .where(model.DownloadAccount.id == identifier, model.DownloadAccount.enabled.is_(True))
+    ).fetchone()
     if not row:
         raise ValueError('绑定账号已停用或删除，请重试任务')
     if row['paused_until'] is not None and row['paused_until'] > datetime.now(timezone.utc):
@@ -201,9 +238,12 @@ def select_credentials(platform, task_id=None):
 
 
 def retry_bindings(conn, task_id, new_id):
-    conn.execute('''INSERT INTO download_bindings SELECT ?,platform,account_id,true
-        FROM download_bindings WHERE task_id=? ON CONFLICT(task_id,platform) DO UPDATE SET account_id=excluded.account_id,reassign=excluded.reassign''', (new_id, task_id))
-    conn.execute('DELETE FROM download_cursors WHERE task_id=?', (new_id,))
+    binding = model.DownloadBinding
+    source = sa.select(sa.literal(new_id), binding.platform, binding.account_id, sa.true()).where(binding.task_id == task_id)
+    statement = pg_insert(binding).from_select(['task_id', 'platform', 'account_id', 'reassign'], source)
+    conn.execute(statement.on_conflict_do_update(index_elements=[binding.task_id, binding.platform],
+                 set_=dict(account_id=statement.excluded.account_id, reassign=True)))
+    conn.execute(sa.delete(model.DownloadCursor).where(model.DownloadCursor.task_id == new_id))
 
 
 def snapshot(directory, platform, credentials):
