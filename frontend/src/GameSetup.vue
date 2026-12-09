@@ -95,6 +95,7 @@ const advancedDetails = computed(() => {
 const summary = computed(() => [hard.value ? '困难' : '简单', roundLabel(round.value), peopleLabel.value, ...advancedDetails.value].join(' · '));
 const customPeople = computed(() => !selectedTeams.value.length && !partialTeam.value && filter.value.people.length > 0);
 const customRules = computed(() => advancedDetails.value.length > 0 || !rounds.value.includes(round.value) ||
+  (props.history && !filter.value.people.length) ||
   filter.value.match !== 'any' || filter.value.onlySelected || filter.value.include_no_faces || customPeople.value);
 const ready = computed(() => rosterReady.value && !props.loading);
 watch(ready, () => {
@@ -162,8 +163,8 @@ onMounted(async () => {
         <div v-else class="team-options"><button v-for="team in teams" :key="team.id" type="button" :aria-pressed="selectedTeams.some(item => item.id === team.id)" :style="{ '--team-color': team.color ?? undefined }" @click="selectTeam(team.id)">
           <i aria-hidden="true" /><span><strong>{{ team.name }}</strong><small>{{ team.members.length }} 人</small></span><Check :size="17" aria-hidden="true" />
         </button></div>
-        <p v-if="!filter.people.length">不选人物时不筛选人物</p>
-        <p v-else-if="!memberTeam && !teams.length">暂无已设色的人物分组，可在完整设置中选择人物</p>
+        <p v-if="!memberTeam && !teams.length">暂无已设色的人物分组，可在完整设置中选择人物</p>
+        <p v-else-if="!filter.people.length">不选人物时不筛选人物</p>
       </fieldset>
     </div>
     </div>

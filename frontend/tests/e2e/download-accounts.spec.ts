@@ -4,7 +4,7 @@ for (const width of [390, 1280]) {
   test(`account list and credential editor at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 680 });
     const account = { id: 1, alias: '采集 A', hint: '@a•••z', platform: 'x', enabled: true, proxy_id: 1,
-      round_pause_minutes: 2, rate_limit_pause_minutes: 17, paused_until: Math.floor(Date.now() / 1000) + 300, test_status: 'done', tested_at: 1700000000, test_result: { x: { message: '账号可用', milliseconds: 250 } } };
+      round_pause_minutes: 2, rate_limit_pause_minutes: 17, paused_until: new Date(Date.now() + 300_000).toISOString(), test_status: 'done', tested_at: 1700000000, test_result: { x: { message: '账号可用', milliseconds: 250 } } };
     const proxy = { id: 1, alias: '出口 B', hint: 'p•••t', references_count: 2, test_status: 'done', tested_at: 1700000000,
       test_result: { x: { message: '连接成功', milliseconds: 10 }, instagram: { message: '连接超时', milliseconds: 15000 } } };
     await page.route('**/api/v1/**', route => {
@@ -47,7 +47,7 @@ test('visible accounts can be selected, tested and deleted', async ({ page }) =>
   let accounts = [
     { id: 1, alias: '甲', enabled: true }, { id: 2, alias: '乙', enabled: false }, { id: 3, alias: '丙', enabled: true },
   ].map(row => ({ ...row, platform: 'x', round_pause_minutes: 1, rate_limit_pause_minutes: 15,
-    paused_until: row.id === 3 ? Math.floor(Date.now() / 1000) + 300 : 0 }));
+    paused_until: row.id === 3 ? new Date(Date.now() + 300_000).toISOString() : null }));
   const tested: number[] = [];
   await page.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname;
