@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import uvicorn
-from postgres_fixture import postgres_schema
+from .postgres_fixture import postgres_schema
 
 
 if __name__ == '__main__':
