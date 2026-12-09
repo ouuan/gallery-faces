@@ -1,5 +1,7 @@
+import json as std_json
 import os
 import re
+from datetime import date, datetime
 from functools import cache
 
 from psycopg import ClientCursor
@@ -33,11 +35,20 @@ def lock_unavailable(error):
 
 
 def jsonb(value):
-    return Jsonb(value)
+    return Jsonb(value, dumps=json_dumps)
 
 
 def json(value):
-    return Json(value)
+    return Json(value, dumps=json_dumps)
+
+
+def json_dumps(value):
+    def serialize(item):
+        if isinstance(item, (date, datetime)):
+            return item.isoformat()
+        raise TypeError(f'Object of type {type(item).__name__} is not JSON serializable')
+
+    return std_json.dumps(value, default=serialize)
 
 
 @cache

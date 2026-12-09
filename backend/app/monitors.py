@@ -57,7 +57,10 @@ def enqueue(db, mid, start=None, end=None, retry=None, trigger='monitor_now', ti
         if not start and row['progress_at']:
             overlap = (row['progress_at'] - timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
             lower = max(lower, overlap)
-        payload = dict(monitor_id=mid, generation=row['generation'], trigger=trigger, mode='backfill' if start else 'incremental', start=lower, end=end or now(),
+        upper = end or now()
+        if isinstance(upper, datetime):
+            upper = upper.isoformat().replace('+00:00', 'Z')
+        payload = dict(monitor_id=mid, generation=row['generation'], trigger=trigger, mode='backfill' if start else 'incremental', start=lower, end=upper,
                        hashtags=row['hashtags'],
                        scope=saved_scope(row),
                        url=f"https://{'x.com' if row['platform'] == 'x' else 'www.instagram.com'}/{row['username']}/")
@@ -79,7 +82,7 @@ def finish(db, task):
     due = completed + timedelta(minutes=row['interval_minutes'])
     db.execute('UPDATE monitors SET last_checked_at=?,last_task_id=?,next_check_at=? WHERE id=?', (completed, task['id'], due if payload['mode'] == 'incremental' else row['next_check_at'], row['id']))
     if current['status'] == 'done' and payload['mode'] == 'incremental':
-        db.execute('UPDATE monitors SET progress_at=greatest(coalesce(progress_at,start_at),?) WHERE id=?', (payload['end'], row['id']))
+        db.execute('UPDATE monitors SET progress_at=greatest(coalesce(progress_at,start_at),?) WHERE id=?', (instant(payload['end']), row['id']))
 
 def schedule_due():
     with connect(True) as db:

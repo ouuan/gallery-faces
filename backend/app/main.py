@@ -1039,7 +1039,7 @@ def gallery(
         page = rows[:limit]
         next_cursor = (
             base64.urlsafe_b64encode(
-                json.dumps([page[-1]["published_at"], page[-1]["group_id"]]).encode()
+                json.dumps([page[-1]["stamp"].isoformat(), page[-1]["group_id"]]).encode()
             ).decode()
             if len(rows) > limit
             else None
@@ -1621,14 +1621,14 @@ def feedback_create(image_id: int, body: FeedbackInput, request: Request):
     except ValueError:
         pass
     with connect(True) as db:
-        now = datetime.now(timezone.utc)
+        now = datetime.fromtimestamp(time.time(), timezone.utc)
         row = db.execute("SELECT group_id FROM images WHERE id=?", (image_id,)).fetchone()
         if not row or image_id not in [m["id"] for m in visible_members(db, row["group_id"])]:
             fail("图片不存在", 404)
         secret = db.execute("SELECT value FROM private_config WHERE key='feedback_secret'").fetchone()[0]
         key = hmac.new(secret.encode(), host.encode(), hashlib.sha256).hexdigest()
         db.execute('SELECT pg_advisory_xact_lock(hashtextextended(?,0))', (key,))
-        db.execute("DELETE FROM feedback_submissions WHERE submitted_at<=statement_timestamp()-interval '1 day'")
+        db.execute("DELETE FROM feedback_submissions WHERE submitted_at<=to_timestamp(?) - interval '1 day'", (time.time(),))
         timestamps = [r[0] for r in db.execute(
             "SELECT submitted_at FROM feedback_submissions WHERE ip_hash=? ORDER BY submitted_at", (key,)
         )]
@@ -2253,6 +2253,8 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
         fail('包含 Instagram 转发时，不能按日期筛选')
     with connect(True) as db:
         start, end = date_bounds(body.start, body.end)
+        start = start.isoformat().replace('+00:00', 'Z') if start else None
+        end = end.isoformat().replace('+00:00', 'Z') if end else None
         if body.directory is not None:
             try:
                 safe_directory(body.directory)
@@ -2328,7 +2330,7 @@ def tasks(
     if types:
         conditions.insert(0, '(' + ' OR '.join(types) + ')')
     if has_imported is not None:
-        conditions.append("(kind IN ('download','monitor','import') AND coalesce((result->>'imported')::bigint,0)>0)::int = ?")
+        conditions.append("(kind IN ('download','monitor','import') AND coalesce((result->>'imported')::bigint,0)>0) = ?")
         params.append(has_imported)
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     with connect() as db:

@@ -404,7 +404,7 @@ def restore_task(task):
         raise ValueError("图片记录不存在")
     if not row["hidden"]:
         with connect(True) as db:
-        db.execute("UPDATE tasks SET status='done',stage='已恢复',finished_at=statement_timestamp() WHERE id=?", (task["id"],))
+            db.execute("UPDATE tasks SET status='done',stage='已恢复',finished_at=statement_timestamp() WHERE id=?", (task["id"],))
         return
     with connect(True) as db:
         db.execute("UPDATE tasks SET stage='查找原文件',total=1 WHERE id=?", (task["id"],))

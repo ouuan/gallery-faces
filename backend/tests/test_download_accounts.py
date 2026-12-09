@@ -1,5 +1,6 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -65,14 +66,14 @@ def test_edit_preserves_switch_and_cooldown(client):
     identifier = create(client, 'x', 'A', 'auth_token=secret')
     path = ADMIN + f'/accounts/{identifier}'
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=4102444800 WHERE id=?', (identifier,))
+        conn.execute("UPDATE download_accounts SET paused_until=TIMESTAMPTZ '2100-01-01 00:00:00+00' WHERE id=?", (identifier,))
     assert client.patch(path, json={'enabled': False}).status_code == 200
     assert client.put(path, data={'platform': 'x', 'alias': 'B'}).status_code == 200
     record, = client.get(ADMIN + '/accounts').json()
     assert record['alias'] == 'B' and not record['enabled']
     assert client.patch(path, json={'enabled': True}).status_code == 200
     record, = client.get(ADMIN + '/accounts').json()
-    assert record['enabled'] and record['paused_until'] == 4102444800
+    assert record['enabled'] and datetime.fromisoformat(record['paused_until'].replace('Z', '+00:00')) == datetime(2100, 1, 1, tzinfo=timezone.utc)
 
 
 def test_use_per_task_round_robin_and_retry(client):
@@ -102,7 +103,7 @@ def test_first_available_account_serves_queue_head(client, monkeypatch):
     first = create(client, 'x', 'A', 'auth_token=first')
     second = create(client, 'x', 'B', 'auth_token=second')
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=trunc(extract(epoch FROM statement_timestamp()))::bigint+3600')
+        conn.execute("UPDATE download_accounts SET paused_until=statement_timestamp()+interval '1 hour'")
     urls = ['https://x.com/' + name for name in ('alice', 'bob', 'carol', 'dave')]
     ids = [row['task_id'] for row in client.post(ADMIN + '/import', json={'urls': urls}).json()]
     ordered = list(reversed(client.get(ADMIN + '/tasks').json()['items']))
@@ -110,7 +111,7 @@ def test_first_available_account_serves_queue_head(client, monkeypatch):
     ranks = [row['queue_rank_at'] for row in ordered]
     assert worker.claim() is None
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=0 WHERE id=?', (second,))
+        conn.execute('UPDATE download_accounts SET paused_until=NULL WHERE id=?', (second,))
     monkeypatch.setattr(worker, 'import_task', lambda task: None)
     for expected in ids[:2]:
         task = worker.claim()
@@ -123,7 +124,7 @@ def test_first_available_account_serves_queue_head(client, monkeypatch):
     with db.connect(True) as conn:
         waiting = conn.execute("SELECT id,queue_rank_at,rounds,started_at,round_started_at FROM tasks WHERE status='queued' ORDER BY id").fetchall()
         assert list(map(tuple, waiting)) == [(identifier, rank, 0, None, None) for identifier, rank in zip(ids[2:], ranks[2:])]
-        conn.execute('UPDATE download_accounts SET paused_until=0 WHERE id=?', (first,))
+        conn.execute('UPDATE download_accounts SET paused_until=NULL WHERE id=?', (first,))
     for expected in ids[2:]:
         task = worker.claim()
         assert task['id'] == expected and task['rounds'] == 1
@@ -133,7 +134,7 @@ def test_first_available_account_serves_queue_head(client, monkeypatch):
 def test_unbound_monitor_waits_before_its_first_round(client):
     account = create(client, 'x', 'A', 'auth_token=first')
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=trunc(extract(epoch FROM statement_timestamp()))::bigint+3600')
+        conn.execute("UPDATE download_accounts SET paused_until=statement_timestamp()+interval '1 hour'")
         task_id = conn.execute('INSERT INTO tasks(kind,payload) VALUES(?,?) RETURNING id',
                                ('monitor', jsonb({'url': 'https://x.com/alice'}))).fetchone()[0]
     assert worker.claim() is None
@@ -141,7 +142,7 @@ def test_unbound_monitor_waits_before_its_first_round(client):
     assert row['download_accounts'] == [] and row['stage'] == '等待可用下载账号'
     assert row['rounds'] == 0 and row['started_at'] is None
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=0')
+        conn.execute('UPDATE download_accounts SET paused_until=NULL')
     task = worker.claim()
     assert task['id'] == task_id and task['_credentials'].account_id == account
 
@@ -181,7 +182,7 @@ def test_download_failure_checks_only_the_bound_account(client, monkeypatch, rea
         assert client.post(ADMIN + f'/tasks/{task_id}/retry').status_code == 200
         assert download_accounts.select_credentials('x', task_id).account_id == other
     elif reason == '平台限流':
-        assert accounts[first]['paused_until'] > 0 and error is None
+        assert datetime.fromisoformat(accounts[first]['paused_until'].replace('Z', '+00:00')) > datetime.now(timezone.utc) and error is None
     else:
         assert '下载失败' in error and accounts[first]['tested_at'] is None
 
@@ -230,10 +231,10 @@ def test_round_pauses_and_resumes_account(client, monkeypatch, result, minutes):
     worker.execute(worker.claim(('download',)))
     with db.connect() as conn:
         status, after, stalled = conn.execute('SELECT status,download_after,stalled_rounds FROM tasks WHERE id=?', (task_id,)).fetchone()
-        until, now, enabled = conn.execute('SELECT paused_until,trunc(extract(epoch FROM statement_timestamp()))::bigint,enabled FROM download_accounts WHERE id=?', (account,)).fetchone()
-    assert enabled and minutes * 60 - 2 <= until - now <= minutes * 60
+        until, now, enabled = conn.execute('SELECT paused_until,statement_timestamp(),enabled FROM download_accounts WHERE id=?', (account,)).fetchone()
+    assert enabled and minutes * 60 - 2 <= (until - now).total_seconds() <= minutes * 60
     assert status == ('done' if result == 'done' else 'queued')
-    assert after == (0 if result == 'done' else until)
+    assert after == (None if result == 'done' else until)
     assert stalled == (1 if result == 'yield' else 0)
     assert worker.claim(('download',)) is None
     with pytest.raises(download_accounts.AccountPaused) as paused:
@@ -244,7 +245,7 @@ def test_round_pauses_and_resumes_account(client, monkeypatch, result, minutes):
     with pytest.raises(download_accounts.AccountPaused):
         download_accounts.select_credentials('x', task_id)
     with db.connect(True) as conn:
-        conn.execute('UPDATE download_accounts SET paused_until=trunc(extract(epoch FROM statement_timestamp()))::bigint WHERE id=?', (account,))
+        conn.execute('UPDATE download_accounts SET paused_until=statement_timestamp() WHERE id=?', (account,))
     assert download_accounts.select_credentials('x', task_id).account_id == account
     if result != 'done':
         assert worker.claim(('download',))['id'] == task_id

@@ -50,7 +50,7 @@ def test_task_finish_time_and_retry(client, ready_accounts, monkeypatch, outcome
 def test_cancel_queued_task_time(client):
     task_id = client.post("/api/v1/admin/import", json={"urls": ["https://x.com/alice"]}).json()[0]["task_id"]
     client.post(f"/api/v1/admin/tasks/{task_id}/cancel")
-    assert record(client)["finished_at"].endswith("Z")
+    assert datetime.fromisoformat(record(client)["finished_at"])
     assert record(client)["started_at"] is None
 
 
@@ -59,7 +59,7 @@ def test_round_start_advances_independently(client, ready_accounts):
     worker.claim()
     first = '2020-01-01T00:00:00Z'
     with db.connect(True) as conn:
-        conn.execute("UPDATE tasks SET started_at=?,round_started_at=to_char(statement_timestamp() AT TIME ZONE 'UTC' - interval '2 minutes','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') WHERE id=?", (first, task_id))
+        conn.execute("UPDATE tasks SET started_at=?,round_started_at=statement_timestamp() - interval '2 minutes' WHERE id=?", (first, task_id))
         worker.requeue_round(conn, task_id)
     paused = record(client)
     assert 120 <= paused['elapsed_seconds'] <= 121
@@ -67,7 +67,8 @@ def test_round_start_advances_independently(client, ready_accounts):
     worker.claim()
     row = record(client)
     assert row['rounds'] == 2
-    assert row['started_at'] == first < row['round_started_at']
+    assert datetime.fromisoformat(row['started_at']) == datetime.fromisoformat(first)
+    assert row['started_at'] < row['round_started_at']
     assert row['elapsed_seconds'] == paused['elapsed_seconds'] + row['round_seconds']
 
 

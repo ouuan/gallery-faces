@@ -193,7 +193,7 @@ def test_transfer_interruption_expiry_and_restart_cleanup(client):
     batch = export(client)
     path = packages.directory() / (batch + '.zip')
     with db.connect() as conn:
-        remaining = conn.execute('SELECT expires FROM review_batches WHERE id=?', (batch,)).fetchone()[0] - time.time()
+        remaining = conn.execute('SELECT expires FROM review_batches WHERE id=?', (batch,)).fetchone()[0].timestamp() - time.time()
         assert 3590 < remaining <= 3600
     scope = dict(type='http', method='GET', headers=[], asgi={'spec_version': '2.4'})
 
@@ -223,7 +223,7 @@ def test_transfer_interruption_expiry_and_restart_cleanup(client):
     stale = export(client)
     path = packages.directory() / (stale + '.zip')
     with db.connect(True) as conn:
-        conn.execute('UPDATE review_batches SET expires=? WHERE id=?', (time.time() - 1, stale))
+        conn.execute('UPDATE review_batches SET expires=to_timestamp(?) WHERE id=?', (time.time() - 1, stale))
     packages.transfers.add(stale)
     try:
         packages.cleanup()

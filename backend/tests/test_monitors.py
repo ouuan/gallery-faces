@@ -1,5 +1,6 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 import pytest
@@ -74,13 +75,13 @@ def test_list_title_refresh(client, ready_accounts):
     assert title() == '街拍'
 
 def test_success_overlap_backfill_and_failure(client, ready_accounts, monkeypatch):
-    monkeypatch.setattr(monitors, 'now', lambda: '2026-01-02T00:00:00Z')
+    monkeypatch.setattr(monitors, 'now', lambda: datetime(2026, 1, 2, tzinfo=timezone.utc))
     item = create(client, start='2026-01-01T00:00:00Z')
     assert get_task(item['task_id'])['tier'] == 'bulk'
     run(monkeypatch)
     row = monitors.listing()[0]
-    assert row['progress_at'] == '2026-01-02T00:00:00Z'
-    monkeypatch.setattr(monitors, 'now', lambda: '2026-01-03T00:00:00Z')
+    assert row['progress_at'] == datetime(2026, 1, 2, tzinfo=timezone.utc)
+    monkeypatch.setattr(monitors, 'now', lambda: datetime(2026, 1, 3, tzinfo=timezone.utc))
     monitors.schedule_due()
     tid = monitors.listing()[0]['active_task_id']
     assert get_task(tid)['payload']['start'] == '2026-01-01T23:55:00Z'
@@ -90,7 +91,7 @@ def test_success_overlap_backfill_and_failure(client, ready_accounts, monkeypatc
     assert result['task_id']
     run(monkeypatch)
     assert monitors.listing()[0]['progress_at'] == row['progress_at']
-    assert monitors.listing()[0]['next_check_at'] == '2026-01-03T01:00:00Z'
+    assert monitors.listing()[0]['next_check_at'] == datetime(2026, 1, 3, 1, tzinfo=timezone.utc)
 
 def test_pause_resume_cancel_race_and_delete(client, ready_accounts, monkeypatch):
     item = create(client, start='2025-01-01T00:00:00Z')
@@ -168,7 +169,7 @@ def test_validation_candidates_interval_and_source_roundtrip(client):
     payload = {'author':'alice','published_at':'2026-01-01T12:34:56+05:45','url':'https://x.com/alice/status/1'}
     assert client.put(f'/api/v1/admin/posts/{post}',json=payload).status_code == 200
     with db.connect() as conn:
-        assert conn.execute('SELECT published_at FROM posts WHERE id=?',(post,)).fetchone()[0] == '2026-01-01T06:49:56Z'
+        assert conn.execute('SELECT published_at FROM posts WHERE id=?',(post,)).fetchone()[0] == datetime(2026, 1, 1, 6, 49, 56, tzinfo=timezone.utc)
     assert client.post('/api/v1/admin/monitors/batch',json={'ids':[item['id']],'action':'backfill','start':''}).status_code == 400
     client.post('/api/v1/logout',json={})
     assert client.get('/api/v1/admin/monitors').status_code == 401
@@ -176,7 +177,7 @@ def test_validation_candidates_interval_and_source_roundtrip(client):
 
 @pytest.mark.parametrize('mode', ['catch_up', 'new', 'start'])
 def test_batch_pause_resume_respects_task_state(client, ready_accounts, monkeypatch, mode):
-    timestamp = '2026-01-02T00:00:00Z'
+    timestamp = datetime(2026, 1, 2, tzinfo=timezone.utc)
     monkeypatch.setattr(monitors, 'now', lambda: timestamp)
     original_start = '2025-01-01T00:00:00Z'
     running = create(client, start=original_start)
@@ -198,7 +199,7 @@ def test_batch_pause_resume_respects_task_state(client, ready_accounts, monkeypa
     assert [row['status'] for row in resumed] == ['error', 'error', 'resumed']
     assert resumed[0]['error'] == '请等待活动任务结束后恢复'
     payload = get_task(resumed[2]['task_id'])['payload']
-    assert payload['start'] == {'catch_up': original_start, 'new': timestamp, 'start': body['start']}[mode]
+    assert payload['start'] == {'catch_up': original_start, 'new': timestamp.isoformat().replace('+00:00', 'Z'), 'start': body['start']}[mode]
     assert {row['id']: row['paused'] for row in monitors.listing()} == {
         running['id']: 1, queued['id']: 0, untouched['id']: 0,
     }

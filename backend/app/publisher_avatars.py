@@ -41,7 +41,7 @@ def status(platform, username):
             raise HTTPException(404)
         row = conn.execute('SELECT digest,next_check FROM publisher_avatars WHERE platform=? AND username=?',
                            (platform, username)).fetchone()
-        pending = not row or row['next_check'] is None or row['next_check'] <= datetime.now(timezone.utc)
+        pending = not row or row['next_check'] is None or row['next_check'] <= datetime.fromtimestamp(time.time(), timezone.utc)
         if pending:
             conn.execute("INSERT INTO tasks(kind,payload) VALUES('avatar',?) ON CONFLICT DO NOTHING", (jsonb(payload),))
         digest = row and row['digest']

@@ -76,8 +76,8 @@ def test_backfill_defers_and_resumes_using_local_original(client, tmp_path, monk
     while duplicate_backfill.step():
         pass
     with db.connect(True) as connection:
-        assert connection.execute('SELECT count(*) FROM duplicate_backfill WHERE retry_at>0').fetchone()[0] >= 1
-        connection.execute('UPDATE duplicate_backfill SET retry_at=0')
+        assert connection.execute('SELECT count(*) FROM duplicate_backfill WHERE retry_at IS NOT NULL').fetchone()[0] >= 1
+        connection.execute('UPDATE duplicate_backfill SET retry_at=NULL')
     (tmp_path / 'cold.png').rename(original)
     while duplicate_backfill.step():
         pass

@@ -109,7 +109,9 @@ def history_question(filters, last, pin, cropped):
                 box = face['box']
             stamp = db.execute('SELECT stamp FROM public_groups WHERE group_id=?', (group,)).fetchone()[0]
             bounds = db.execute(f'SELECT MIN(stamp), MAX(stamp) FROM ({matches})', args).fetchone()
-            earliest, latest, answer = (datetime.fromisoformat(value).astimezone().date() for value in (*bounds, stamp))
+            dates = (value.astimezone().date() if isinstance(value, datetime) else datetime.fromisoformat(value).astimezone().date()
+                     for value in (*bounds, stamp))
+            earliest, latest, answer = dates
             return group, asset, earliest, latest, answer, box
     raise HTTPException(404, '当前筛选下没有可用于史官测验的照片')
 
@@ -165,6 +167,7 @@ def filter_key(people, match, accounts, bounds, include_no_faces):
     match = canonical_people_match(len(people), match)
     publishers = sorted({(platform, str(int(author)) if platform == 'person' else
                           author.translate(_ASCII_LOWER)) for platform, author in accounts})
+    bounds = [value.isoformat().replace('+00:00', 'Z') if value else None for value in bounds]
     return json.dumps([people, match, publishers, bounds, include_no_faces and not people], separators=(',', ':'))
 
 

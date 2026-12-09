@@ -6,6 +6,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from types import SimpleNamespace
 from zipfile import ZipFile
 
@@ -295,7 +296,7 @@ def test_unavailable_duplicate_deferred_without_blocking_import(client, tmp_path
         assert not conn.execute('SELECT 1 FROM duplicate_decisions WHERE a=? AND b=?', (cold['id'], new['id'])).fetchone()
     original.write_bytes((tmp_path / 'input-1.png').read_bytes())
     with db.connect(True) as conn:
-        conn.execute('UPDATE images SET cache_retry_at=0')
+        conn.execute('UPDATE images SET cache_retry_at=NULL')
     importer.recover_deduplications(threading.Event())
     with db.connect() as conn:
         assert not conn.execute('SELECT 1 FROM pending_deduplications').fetchone()
@@ -434,9 +435,9 @@ def test_publication_and_legacy_access_time(client, tmp_path, age, factor):
     used = now - 28 * cache.DAY
     row, _ = photo(tmp_path)
     with db.connect(True) as conn:
-        conn.execute("UPDATE images SET image_used=NULL,original_used=NULL,created_at=to_char(to_timestamp(?) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')", (now,))
-        conn.execute("UPDATE posts SET published_at=to_char(to_timestamp(?) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')", (None if age is None else now - 90 * cache.DAY,))
-        post = conn.execute("INSERT INTO posts(platform,post_key,published_at) VALUES('x','new',to_char(to_timestamp(?) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')) RETURNING id",
+        conn.execute("UPDATE images SET image_used=NULL,original_used=NULL,created_at=to_timestamp(?)", (now,))
+        conn.execute("UPDATE posts SET published_at=to_timestamp(?)", (None if age is None else now - 90 * cache.DAY,))
+        post = conn.execute("INSERT INTO posts(platform,post_key,published_at) VALUES('x','new',to_timestamp(?)) RETURNING id",
                             (None if age is None else now - age * cache.DAY,)).fetchone()[0]
         conn.execute("INSERT INTO sources(image_id,post_id,media_key) VALUES(?,?,'1')", (row['id'], post))
     for variant in cache.FOLDERS:
@@ -800,7 +801,7 @@ def test_original_wait_timeout_falls_back_without_counting(client, tmp_path, mon
         assert row['filename'] in response.headers['content-disposition']
         with db.connect() as conn:
             latest = cache.active(conn, row['id'])
-            assert latest['original_failures'] == latest['cache_retry_at'] == 0
+            assert latest['original_failures'] == 0 and latest['cache_retry_at'] is None
     finally:
         release.set()
     with cache.asset(row, 'original', timeout=5):
@@ -820,6 +821,7 @@ def test_exponential_backoff_lost_fallback_and_reimport(client, tmp_path, monkey
     monkeypatch.setattr(worker, 'download_media', failed)
     now = time.time()
     monkeypatch.setattr(cache, 'time', SimpleNamespace(time=lambda: now, monotonic=time.monotonic))
+    monkeypatch.setattr(cache, 'datetime', SimpleNamespace(now=lambda tz=None: datetime.fromtimestamp(now, tz)))
     for attempt in range(1, 13):
         response = client.get(urls['download_url'], follow_redirects=False)
         with db.connect() as conn:
@@ -827,13 +829,13 @@ def test_exponential_backoff_lost_fallback_and_reimport(client, tmp_path, monkey
         assert latest['original_failures'] == len(calls) == attempt
         if attempt < 12:
             assert response.status_code == 503 and int(response.headers['retry-after']) == 60 * 2 ** (attempt - 1)
-            assert not latest['original_lost'] and latest['cache_retry_at'] == now + 60 * 2 ** (attempt - 1)
-            now = latest['cache_retry_at'] - 1
+            assert not latest['original_lost'] and latest['cache_retry_at'].timestamp() == pytest.approx(now + 60 * 2 ** (attempt - 1))
+            now = latest['cache_retry_at'].timestamp() - 1
             cooling = client.get(urls['image_url'])
             assert cooling.status_code == 503 and cooling.headers['retry-after'] == '1'
             now += 1
         else:
-            assert latest['original_lost'] and latest['cache_retry_at'] == 0
+            assert latest['original_lost'] and latest['cache_retry_at'] is None
             assert response.status_code == 307 and response.headers['location'] == urls['thumbnail_url'] + '?download=true'
     db.init()
     thumb = db.DATA / 'thumbs' / db.thumbnails.name(row)
@@ -853,7 +855,7 @@ def test_exponential_backoff_lost_fallback_and_reimport(client, tmp_path, monkey
     assert client.get(urls['download_url']).content == source.read_bytes()
     with db.connect() as conn:
         latest = cache.active(conn, row['id'])
-        assert latest['original_failures'] == latest['original_lost'] == latest['cache_retry_at'] == 0
+        assert latest['original_failures'] == 0 and not latest['original_lost'] and latest['cache_retry_at'] is None
 
 
 def test_keep_remaining_display_after_source_failure(client, tmp_path, monkeypatch):
@@ -889,7 +891,7 @@ def test_reimport_wins_over_inflight_original_recovery(client, tmp_path, monkeyp
         assert os.path.samestat(recovered.stat(), installed[0]) and recovered.read_bytes() == source.read_bytes()
     with db.connect() as conn:
         latest = cache.active(conn, row['id'])
-        assert latest['original_failures'] == latest['cache_retry_at'] == latest['original_evicted'] == 0
+        assert latest['original_failures'] == 0 and latest['cache_retry_at'] is None and not latest['original_evicted']
 
 
 @pytest.mark.parametrize('work', ['copy', 'encode', 'eviction-hash'])

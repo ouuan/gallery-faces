@@ -183,16 +183,13 @@ test('switching to quick setup drops custom room rules and only replaces unsuppo
   }
 });
 
-test('an empty colored roster requires an explicit choice to play without a person filter', async ({ guests }) => {
+test('an empty colored roster can play without a person filter', async ({ guests }) => {
   const page = guests[0]!;
   await page.route('**/api/v1/groups', route => route.fulfill({ json: [] }));
   await page.goto('/face-game/rooms');
   await setNickname(page, '甲');
   await expect(page.getByText(/暂无已设色的人物分组/)).toBeVisible();
   const create = page.getByRole('button', { name: '创建并进入' });
-  await expect(create).toBeDisabled();
-  await page.getByRole('tab', { name: '完整设置' }).click();
-  await page.getByRole('button', { name: '使用全部人物' }).click();
   await expect(create).toBeEnabled();
 });
 

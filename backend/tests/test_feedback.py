@@ -185,7 +185,7 @@ def test_failed_transaction_does_not_consume_quota(client):
     from sqlalchemy.exc import IntegrityError
     target, _ = seed()
     with db.connect(True) as conn:
-        conn.execute("ALTER TABLE feedback_submissions ADD CONSTRAINT reject_submission CHECK (submitted_at < 0)")
+        conn.execute("ALTER TABLE feedback_submissions ADD CONSTRAINT reject_submission CHECK (submitted_at < 'epoch'::timestamptz)")
     with pytest.raises(IntegrityError, match='reject_submission'):
         submit(client, target)
     with db.connect() as conn:

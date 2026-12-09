@@ -28,9 +28,9 @@ def create(db, last_id, *, after=0, legacy_task=None):
 
 def finish_empty(db, batch, *, low_water=False):
     db.execute("""UPDATE tasks SET status='done',stage='已完成',total=done,finished_at=statement_timestamp(),
-        result=CASE WHEN ?<>0 THEN jsonb_set(result,'{low_water}','true'::jsonb) ELSE result END
+        result=CASE WHEN ? IS TRUE THEN jsonb_set(result,'{low_water}','true'::jsonb) ELSE result END
         WHERE status='queued' AND id IN (SELECT s.task_id FROM restore_sources s WHERE s.batch_id=? AND
-        (?<>0 OR NOT EXISTS(SELECT 1 FROM restore_pending p WHERE p.batch_id=s.batch_id AND p.source=s.source)))""",
+        (? IS TRUE OR NOT EXISTS(SELECT 1 FROM restore_pending p WHERE p.batch_id=s.batch_id AND p.source=s.source)))""",
         (low_water, batch, low_water))
 
 

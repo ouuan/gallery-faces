@@ -630,7 +630,7 @@ def evict(identifier, variant, volume, now, cutoff, *, queued=None):
             with storage.connect(True) as db:
                 if not eligible(db):
                     return
-                db.execute(f'UPDATE images SET {variant}_evicted=1 WHERE id=?', (identifier,))
+                db.execute(f'UPDATE images SET {variant}_evicted=true WHERE id=?', (identifier,))
             with storage.connect(True) as db:
                 if not active(db, identifier)[variant + '_evicted'] or not eligible(db):
                     return

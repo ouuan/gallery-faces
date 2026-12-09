@@ -66,8 +66,10 @@ class BoardView(BaseModel):
 def board_for(game, rules, parse, bounds):
     ids, accounts = parse(rules.filters.people, rules.filters.publishers)
     start, end = bounds(rules.filters.start, rules.filters.end)
+    start = start.isoformat().replace('+00:00', 'Z') if start else ''
+    end = end.isoformat().replace('+00:00', 'Z') if end else ''
     filters = rules.filters.model_copy(update=dict(people=','.join(map(str, ids)),
-        publishers=','.join(sorted({f'{platform}:{author.lower()}' for platform, author in accounts})), start=start or '', end=end or ''))
+        publishers=','.join(sorted({f'{platform}:{author.lower()}' for platform, author in accounts})), start=start, end=end))
     return canonical_board(game, rules.settings, filters)
 
 

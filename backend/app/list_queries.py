@@ -55,7 +55,7 @@ def gallery_matches(people, match, source, source_args, include_no_faces, group_
         args.append(group_id)
     if source and first_source:
         conditions.append(source)
-        matches = ('SELECT g.group_id,g.first_post,g.stamp FROM public_groups g JOIN posts p ON p.id=g.first_post WHERE '
+        matches = ('SELECT g.group_id,g.first_post,g.stamp::timestamptz AS stamp FROM public_groups g JOIN posts p ON p.id=g.first_post WHERE '
                    + ' AND '.join(conditions))
         args.extend(source_args)
     elif source:
@@ -63,11 +63,11 @@ def gallery_matches(people, match, source, source_args, include_no_faces, group_
         args.extend(source_args)
         links = ('public_groups g JOIN public_group_posts link ON link.group_id=g.group_id JOIN posts p ON p.id=link.post_id'
                  if people or required or group_id is not None else 'posts p JOIN public_group_posts link ON link.post_id=p.id JOIN public_groups g ON g.group_id=link.group_id')
-        matches = f'''SELECT group_id,first_post,stamp FROM (SELECT g.group_id,p.id first_post,p.published_at stamp,
+        matches = f'''SELECT group_id,first_post,stamp FROM (SELECT g.group_id,p.id first_post,p.published_at AS stamp,
             row_number() OVER(PARTITION BY g.group_id ORDER BY p.published_at,p.id) AS rank
             FROM {links} WHERE ''' + ' AND '.join(conditions) + ') WHERE rank=1'
     else:
-        matches = 'SELECT group_id,first_post,stamp FROM public_groups g'
+        matches = 'SELECT group_id,first_post,stamp::timestamptz AS stamp FROM public_groups g'
         if conditions:
             matches += ' WHERE ' + ' AND '.join(conditions)
     return matches, args
@@ -83,7 +83,7 @@ def gallery_rows(db, people, match, source, source_args, include_no_faces, order
     count = '(SELECT count(*) FROM matches)' if total else 'NULL'
     rows = db.execute(f'''WITH matches AS {materialize} ({matches}), page AS MATERIALIZED (
         SELECT * FROM matches {boundary} ORDER BY stamp {direction},group_id {direction} LIMIT ?)
-        SELECT t.total,page.group_id,p.id post_id,p.platform,p.author,p.author_name,p.published_at,p.url
+        SELECT t.total,page.group_id,page.stamp,p.id post_id,p.platform,p.author,p.author_name,p.published_at,p.url
         FROM (SELECT {count} AS total) t LEFT JOIN page ON true LEFT JOIN posts p ON p.id=page.first_post
         ORDER BY page.stamp {direction},page.group_id {direction}''', [*args, *edge, limit + 1])
     items, count = [], None
@@ -168,7 +168,7 @@ def heatmap_days(db, people, match, source_template, source_args, include_no_fac
     photos, photo_args = gallery_matches(people, match, source_template.format(post='p'), source_args, include_no_faces)
     posts, post_args = post_matches(db, people, match, source_template, source_args, include_no_faces)
     return [dict(row) for row in db.execute(f'''WITH activity AS (
-        SELECT stamp, 1 AS new_photos, 0 AS posts FROM ({photos}) AS photos
+        SELECT stamp::timestamptz, 1 AS new_photos, 0 AS posts FROM ({photos}) AS photos
         UNION ALL SELECT published_at, 0, 1 FROM ({posts}) AS posts
     ) SELECT to_char(stamp::timestamptz AT TIME ZONE ?, 'YYYY-MM-DD') AS date,
       sum(new_photos) AS new_photos, sum(posts) AS posts FROM activity GROUP BY date ORDER BY date''',

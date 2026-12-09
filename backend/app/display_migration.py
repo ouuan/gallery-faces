@@ -28,7 +28,7 @@ def migrate_one(identifier):
         if original and original != installed:
             storage.queue_file_cleanup(db, row, [original])
         db.execute('''UPDATE images SET display_mode=?,image_sha256=?,original_filename=?,image_evicted=false,
-            original_used=CASE WHEN ?<>0 THEN original_used ELSE greatest(coalesce(original_used,0),coalesce(image_used,0)) END,
+            original_used=CASE WHEN ? IS TRUE THEN original_used ELSE greatest(coalesce(original_used,0),coalesce(image_used,0)) END,
             original_evicted=false,original_lost=false,original_failures=0,cache_retry_at=NULL WHERE id=?''',
                    (media.mode, media.display_hash, installed.name, frame, identifier))
 

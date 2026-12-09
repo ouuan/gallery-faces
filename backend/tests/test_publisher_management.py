@@ -85,7 +85,7 @@ def test_purge_scrubs_shared_review_snapshot_and_invalidates_package(client, tmp
         removed = image(conn, group=group)
     with db.connect(True) as conn:
         snap = review_packages.snapshot(conn, kept)
-        conn.execute("INSERT INTO review_batches(id,status,instructions,total,expires) VALUES('batch','ready','',1,9999999999)")
+        conn.execute("INSERT INTO review_batches(id,status,instructions,total,expires) VALUES('batch','ready','',1,to_timestamp(9999999999))")
         conn.execute("INSERT INTO review_snapshots VALUES('batch',?,?)", (kept, jsonb(snap)))
     assert purge(client, preview(client)['scope_token'], []).status_code == 200
     assert client.get('/api/v1/admin/review-packages/exports/batch/download').status_code == 410

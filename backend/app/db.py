@@ -11,7 +11,7 @@ from sqlalchemy.exc import DBAPIError, TimeoutError
 from . import group_index, thumbnails
 from .database import Database, engine, jsonb, lock_unavailable
 from .migration_config import check_schema
-from .schema import settings as settings_table
+from .schema import DEFAULT_SETTINGS, settings as settings_table
 
 
 DATA = Path(os.environ.get('DATA_DIR', './data')).resolve()
@@ -57,6 +57,7 @@ def init():
     for folder in ('images', 'originals', 'thumbs', 'references', 'models', 'cookies', 'downloads'):
         (DATA / folder).mkdir(parents=True, exist_ok=True)
     with connect(True) as db:
+        db.executemany('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT DO NOTHING', DEFAULT_SETTINGS.items())
         db.execute("INSERT INTO private_config VALUES('feedback_secret',?) ON CONFLICT DO NOTHING", (secrets.token_hex(32),))
         db.execute("DELETE FROM feedback_submissions WHERE submitted_at<=statement_timestamp()-interval '1 day'")
         recover_hidden_files(db)

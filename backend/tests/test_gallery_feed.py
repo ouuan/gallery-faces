@@ -100,11 +100,11 @@ def test_avatar_refresh_lifecycle(client, monkeypatch):
     assert client.get(image_url).content == b'avatar'
     with db.connect() as conn:
         deadline = conn.execute('SELECT next_check FROM publisher_avatars').fetchone()[0]
-        assert abs(deadline - publisher_avatars.time.time() - 86400) < 5
+        assert abs(deadline.timestamp() - publisher_avatars.time.time() - 86400) < 5
     with monkeypatch.context() as clock:
-        clock.setattr(publisher_avatars.time, 'time', lambda: deadline - 1)
+        clock.setattr(publisher_avatars.time, 'time', lambda: deadline.timestamp() - 1)
         assert not client.get(endpoint).json()['pending']
-        clock.setattr(publisher_avatars.time, 'time', lambda: deadline)
+        clock.setattr(publisher_avatars.time, 'time', lambda: deadline.timestamp())
         assert client.get(endpoint).json() == {'image_url': image_url, 'pending': True}
     def unavailable(*args, **kwargs):
         raise subprocess.TimeoutExpired('avatar', 45)
@@ -112,7 +112,7 @@ def test_avatar_refresh_lifecycle(client, monkeypatch):
     worker.execute(worker.claim(('avatar',)))
     assert client.get(endpoint).json() == state
     with db.connect(True) as conn:
-        conn.execute('UPDATE publisher_avatars SET next_check=0')
+        conn.execute("UPDATE publisher_avatars SET next_check='epoch'::timestamptz")
     client.get(endpoint)
     monkeypatch.setattr(subprocess, 'run', lambda *args, **kw: SimpleNamespace(stdout=b'new avatar'))
     worker.execute(worker.claim(('avatar',)))
