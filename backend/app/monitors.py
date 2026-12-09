@@ -189,7 +189,7 @@ class Monitor(BaseModel):
     last_task_id: int | None
     generation: int
     last_status: str | None
-    last_result: str | None
+    last_result: dict | None
     last_error: str | None
     active_task_id: int | None
 

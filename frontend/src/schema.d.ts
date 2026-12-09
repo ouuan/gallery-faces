@@ -3409,7 +3409,9 @@ export interface components {
             /** Last Status */
             last_status: string | null;
             /** Last Result */
-            last_result: string | null;
+            last_result: {
+                [key: string]: unknown;
+            } | null;
             /** Last Error */
             last_error: string | null;
             /** Active Task Id */

@@ -175,7 +175,7 @@ function toggle(ids: number[], checked: boolean) {
   selected.value = [...next];
 }
 function resultLabel(item: Monitor) {
-  const result = JSON.parse(item.last_result || "{}");
+  const result = item.last_result ?? {};
   const status = item.last_status && (({ done: '已完成', failed: '失败', cancelled: '已取消' } as Record<string, string>)[item.last_status] || item.last_status);
   const counts = 'imported' in result ? `新入库 ${result.imported} · 跳过已收录 ${result.skipped_existing} · 跳过回收站 ${result.skipped_trashed}` : '';
   return [status, counts].filter(Boolean).join(' · ') || (item.last_checked_at ? '暂无导入结果' : '');

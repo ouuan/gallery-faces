@@ -7,7 +7,7 @@ async function chooseMore(group: Locator, name: string) {
 
 test("monitor selection, partial batch results, resume and responsive actions", async ({ page }) => {
   const calls: any[] = [];
-  const items = [1, 2].map(id => ({ id, platform: "x", username: id === 1 ? "alice" : "bob", interval_minutes: 60, paused: id === 2 ? 1 : 0, active_task_id: null, last_checked_at: null, next_check_at: "2026-11-19T00:00:00Z", last_result: "{}", last_status: null, last_error: null }));
+  const items = [1, 2].map(id => ({ id, platform: "x", username: id === 1 ? "alice" : "bob", interval_minutes: 60, paused: id === 2 ? 1 : 0, active_task_id: null, last_checked_at: null, next_check_at: "2026-11-19T00:00:00Z", last_result: {}, last_status: null, last_error: null }));
   await page.route("**/api/v1/**", async route => {
     const path = new URL(route.request().url()).pathname;
     if (route.request().method() === "POST") {
@@ -265,7 +265,7 @@ test("monitor layout preserves disclosure drafts and handles long content", asyn
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/session")) return route.fulfill({ json: { admin: true } });
     if (path.endsWith("/site")) return route.fulfill({ json: { site_title: "Gallery Faces" } });
-    if (path.endsWith("/monitors")) return route.fulfill({ json: empty ? [] : [{ id: 1, platform: "instagram", username: "long_account_".repeat(8), interval_minutes: 60, paused: false, active_task_id: null, last_checked_at: null, next_check_at: "2026-11-19T00:00:00Z", last_result: "{}", last_error: "HTTPError:" + "abcdef0123456789".repeat(30) }] });
+    if (path.endsWith("/monitors")) return route.fulfill({ json: empty ? [] : [{ id: 1, platform: "instagram", username: "long_account_".repeat(8), interval_minutes: 60, paused: false, active_task_id: null, last_checked_at: null, next_check_at: "2026-11-19T00:00:00Z", last_result: {}, last_error: "HTTPError:" + "abcdef0123456789".repeat(30) }] });
     return route.fulfill({ json: [] });
   });
   await page.goto("/admin/monitors");

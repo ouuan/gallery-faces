@@ -117,12 +117,12 @@ async function loadTasks(page = taskPage.value, background = false) {
   taskStatuses.value.forEach((status) => query.append("status", status));
   try {
     const data = await api<{
-      items: (Omit<TaskRecord, 'payload' | 'result'> & { payload: string; result?: string })[];
+      items: TaskRecord[];
       total: number;
       page: number;
     }>(`/admin/tasks?${query}`, { signal });
     if (request !== taskRequest || (background && mutation !== taskMutation)) return;
-    tasks.value = data.items.map(task => ({ ...task, payload: JSON.parse(task.payload), result: JSON.parse(task.result || "{}") }));
+    tasks.value = data.items;
     taskTotal.value = data.total;
     taskPage.value = data.page;
     tasksError.value = "";
