@@ -58,8 +58,8 @@ for (const width of [390, 1280]) {
     await trigger.click();
     await expect(items).toHaveText(['人物甲0.760', '人物乙0.650']);
     const topColor = await page.locator('.score span').evaluate(element => getComputedStyle(element).color);
-    await expect(items.first().locator('span')).toHaveCSS('font-weight', '400');
-    await expect(items.last().locator('span')).toHaveCSS('font-weight', '400');
+    await expect(items.first().getByText('人物甲', { exact: true })).toHaveCSS('font-weight', '400');
+    await expect(items.last().getByText('人物乙', { exact: true })).toHaveCSS('font-weight', '400');
     await expect(items.first().getByText('0.760', { exact: true })).toHaveCSS('color', topColor);
     await expect(items.last().getByText('0.650', { exact: true })).not.toHaveCSS('color', topColor);
     await trigger.press('Enter');
