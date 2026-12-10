@@ -35,6 +35,7 @@ import FaceBoxEditor from "./FaceBoxEditor.vue";
 import PersonDetailsFields from "./PersonDetailsFields.vue";
 import { emptyGroup, personGroupPayload, type SelectedGroup } from "./person-groups";
 import PersonSelect from "./PersonSelect.vue";
+import MatchScore from "./MatchScore.vue";
 const route = useRoute();
 const router = useRouter();
 const suggestionsView = computed(() => route.query.view === 'suggestions');
@@ -912,7 +913,7 @@ onMounted(load);
                     :value="candidate.person_id"
                   >
                     {{ store.people.find((p) => p.id === candidate.person_id)?.name }}
-                    <span class="candidate-score">{{ candidate.score.toFixed(3) }}</span>
+                    <MatchScore class="candidate-score" :score="candidate.score" />
                   </n-radio>
                 </n-radio-group>
               </div>
@@ -1296,8 +1297,6 @@ onMounted(load);
 }
 .candidate-score {
   margin-left: 4px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
 }
 .review-sources .person-row {
   align-items: start;

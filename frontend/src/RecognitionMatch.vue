@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue';
 import { ArrowRight, Info } from '@lucide/vue';
 import { NPopover } from 'naive-ui';
 import type { components } from './schema';
+import MatchScore from './MatchScore.vue';
 
 const props = defineProps<{
   number: number; photo: string; size: [number, number];
@@ -11,12 +12,6 @@ const props = defineProps<{
 const hovered = ref(false), pinned = ref(false);
 const expanded = computed(() => hovered.value || pinned.value);
 const failedPortrait = ref<string>();
-function scoreColor(score: number) {
-  const strength = Math.min(1, Math.max(0, score / 0.8)) * 100;
-  return strength <= 50
-    ? `color-mix(in srgb, var(--match-mid) ${strength * 2}%, var(--error))`
-    : `color-mix(in srgb, var(--success) ${(strength - 50) * 2}%, var(--match-mid))`;
-}
 const crop = computed(() => {
   const [width, height] = props.size;
   const [left, top, boxWidth, boxHeight] = props.face.box;
@@ -55,7 +50,7 @@ function close() { hovered.value = false; pinned.value = false; }
         <small>人脸 {{ number }}<template v-if="face.candidates.length"> 最像</template></small>
         <span v-if="face.candidates.length" class="person-name">{{ face.candidates[0].name }}</span>
         <span v-else>没有可匹配的人物</span>
-        <span v-if="face.candidates.length" class="score">匹配度 <span :style="{ color: scoreColor(face.candidates[0].score) }">{{ face.candidates[0].score.toFixed(3) }}</span></span>
+        <span v-if="face.candidates.length" class="score">匹配度 <MatchScore :score="face.candidates[0].score" /></span>
       </span>
       <n-popover v-if="face.candidates.length > 1" trigger="manual" placement="bottom-end" :show="expanded" :on-clickoutside="outside">
         <template #trigger>
@@ -65,7 +60,7 @@ function close() { hovered.value = false; pinned.value = false; }
           </button>
         </template>
         <ol :id="`rank-${number}`" aria-label="完整候选排名" @pointerenter="enter" @pointerleave="leave">
-          <li v-for="candidate in face.candidates" :key="candidate.person_id"><span>{{ candidate.name }}</span><small :style="{ color: scoreColor(candidate.score) }">{{ candidate.score.toFixed(3) }}</small></li>
+          <li v-for="candidate in face.candidates" :key="candidate.person_id"><span>{{ candidate.name }}</span><MatchScore class="rank-score" :score="candidate.score" /></li>
         </ol>
       </n-popover>
     </div>
@@ -92,6 +87,6 @@ function close() { hovered.value = false; pinned.value = false; }
 .person-name { font-size: clamp(20px, 1.8vw, 24px); line-height: 1.25; }
 .person-name { font-weight: 700; }
 .score { color: var(--muted); font-size: 13px; }
-small { color: var(--muted); font-size: 13px; } .score, li small { font-variant-numeric: tabular-nums; }
-ol { min-width: 140px; max-width: min(280px, 65vw); margin: 0; padding-inline-start: 24px; } li { padding: 4px 0; overflow-wrap: anywhere; } li small { float: right; margin-inline-start: 12px; }
+small { color: var(--muted); font-size: 13px; }
+ol { min-width: 140px; max-width: min(280px, 65vw); margin: 0; padding-inline-start: 24px; } li { padding: 4px 0; overflow-wrap: anywhere; } .rank-score { float: right; margin-inline-start: 12px; font-size: 13px; }
 </style>
