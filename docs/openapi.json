@@ -5,6 +5,87 @@
     "version": "1.0.0"
   },
   "paths": {
+    "/api/v1/face-recognition": {
+      "post": {
+        "summary": "Submit",
+        "operationId": "submit_api_v1_face_recognition_post",
+        "requestBody": {
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecognitionTicket"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/face-recognition/status": {
+      "get": {
+        "summary": "Poll",
+        "operationId": "poll_api_v1_face_recognition_status_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecognitionStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/accounts": {
       "get": {
         "summary": "List Accounts",
@@ -4566,7 +4647,8 @@
                   "restore",
                   "monitor",
                   "avatar",
-                  "credential_test"
+                  "credential_test",
+                  "recognition"
                 ],
                 "type": "string"
               },
@@ -4602,6 +4684,7 @@
               "type": "array",
               "items": {
                 "enum": [
+                  "recognition",
                   "post",
                   "account",
                   "list",
@@ -4634,6 +4717,7 @@
               "type": "array",
               "items": {
                 "enum": [
+                  "interactive",
                   "avatar",
                   "single",
                   "scheduled",
@@ -6587,12 +6671,14 @@
           },
           "published_at": {
             "type": "string",
+            "format": "date-time",
             "title": "Published At"
           },
           "archived_at": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"
@@ -6631,6 +6717,7 @@
           },
           "published_at": {
             "type": "string",
+            "format": "date-time",
             "title": "Published At"
           }
         },
@@ -8780,12 +8867,14 @@
           },
           "created_at": {
             "type": "string",
+            "format": "date-time",
             "title": "Created At"
           },
           "resolved_at": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"
@@ -10684,12 +10773,14 @@
           },
           "start_at": {
             "type": "string",
+            "format": "date-time",
             "title": "Start At"
           },
           "progress_at": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"
@@ -10699,12 +10790,14 @@
           },
           "next_check_at": {
             "type": "string",
+            "format": "date-time",
             "title": "Next Check At"
           },
           "last_checked_at": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"
@@ -11106,6 +11199,7 @@
         "properties": {
           "date": {
             "type": "string",
+            "format": "date",
             "title": "Date"
           },
           "group_id": {
@@ -11260,6 +11354,7 @@
           },
           "published_at": {
             "type": "string",
+            "format": "date-time",
             "title": "Published At"
           },
           "url": {
@@ -11629,6 +11724,7 @@
           },
           "published_at": {
             "type": "string",
+            "format": "date-time",
             "title": "Published At"
           }
         },
@@ -12152,6 +12248,124 @@
         ],
         "title": "RankedRecord"
       },
+      "RecognitionCandidate": {
+        "properties": {
+          "person_id": {
+            "type": "integer",
+            "title": "Person Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "person_id",
+          "name",
+          "score"
+        ],
+        "title": "RecognitionCandidate"
+      },
+      "RecognitionFace": {
+        "properties": {
+          "box": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 4,
+            "title": "Box"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/RecognitionCandidate"
+            },
+            "type": "array",
+            "title": "Candidates"
+          },
+          "portrait": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Portrait"
+          }
+        },
+        "type": "object",
+        "required": [
+          "box",
+          "candidates"
+        ],
+        "title": "RecognitionFace"
+      },
+      "RecognitionStatus": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status"
+          },
+          "faces": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RecognitionFace"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Faces"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "RecognitionStatus"
+      },
+      "RecognitionTicket": {
+        "properties": {
+          "token": {
+            "type": "string",
+            "title": "Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "title": "RecognitionTicket"
+      },
       "Recycle": {
         "properties": {
           "id": {
@@ -12523,12 +12737,14 @@
           },
           "created_at": {
             "type": "string",
+            "format": "date-time",
             "title": "Created At"
           },
           "resolved_at": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "format": "date-time"
               },
               {
                 "type": "null"

@@ -4,9 +4,9 @@ import sqlalchemy as sa
 from .schema import Task
 
 
-Subtype = Literal['post', 'account', 'list', 'monitor_scheduled', 'monitor_now', 'monitor_initial',
+Subtype = Literal['recognition', 'post', 'account', 'list', 'monitor_scheduled', 'monitor_now', 'monitor_initial',
                   'monitor_backfill', 'monitor', 'auto', 'highres', 'unknown', 'all_faces', 'import', 'restore', 'avatar', 'trash_restore', 'cache_restore']
-Tier = Literal['avatar', 'single', 'scheduled', 'bulk', 'maintenance']
+Tier = Literal['interactive', 'avatar', 'single', 'scheduled', 'bulk', 'maintenance']
 TIERS = ('avatar', 'single', 'scheduled', 'bulk', 'maintenance')
 
 

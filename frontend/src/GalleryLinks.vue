@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useRoute } from 'vue-router';
-import { CalendarDays, Grid2x2, History, House, Network, ScanFace, Settings, Shuffle } from '@lucide/vue';
+import { CalendarDays, Gamepad2, Grid2x2, History, House, Network, ScanFace, Settings, Shuffle } from '@lucide/vue';
 import { filterOnlyQuery, fromQuery } from './filters';
 
 defineProps<{ drawer: boolean }>();
@@ -13,7 +13,8 @@ const items = [
   { path: '/heatmap', name: '热力图', icon: Grid2x2 },
   { path: '/relationships', name: '人物关系图', icon: Network },
   { path: '/daily', name: '每日一图', icon: CalendarDays }, { path: '/random', name: '随机图片', icon: Shuffle },
-  { path: '/face-game', name: '认脸挑战', icon: ScanFace }, { path: '/history-quiz', name: '史官测验', icon: History },
+  { path: '/face-recognition', name: '人脸识别', icon: ScanFace },
+  { path: '/face-game', name: '认脸挑战', icon: Gamepad2 }, { path: '/history-quiz', name: '史官测验', icon: History },
 ];
 </script>
 

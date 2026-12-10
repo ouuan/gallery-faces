@@ -98,7 +98,7 @@ function duration(seconds: number) {
         </td>
         <td class="actions">
           <n-button v-if="['queued', 'running'].includes(task.status)" :disabled="loading || !!task.cancel_requested || pendingActions?.has(task.id)" @click="$emit('action', task.id, 'cancel')">取消</n-button>
-          <n-button v-else-if="['failed', 'cancelled'].includes(task.status)" :disabled="loading || pendingActions?.has(task.id)" @click="$emit('action', task.id, 'retry')">重试</n-button>
+          <n-button v-else-if="task.kind !== 'recognition' && ['failed', 'cancelled'].includes(task.status)" :disabled="loading || pendingActions?.has(task.id)" @click="$emit('action', task.id, 'retry')">重试</n-button>
         </td>
       </tr>
       <tr v-if="expanded === task.id" :id="`task-detail-${task.id}`" class="detail-row"><td colspan="5">
@@ -116,6 +116,7 @@ function duration(seconds: number) {
             <span v-if="task.started_at">任务开始：<time :datetime="task.started_at">{{ dateLabel(task.started_at) }}</time></span>
             <span v-if="task.round_started_at">第 {{ task.rounds }} 轮开始：<time :datetime="task.round_started_at">{{ dateLabel(task.round_started_at) }}</time></span>
             <span v-if="task.finished_at && finishLabels[task.status]">{{ finishLabels[task.status] }}：<time :datetime="task.finished_at">{{ dateLabel(task.finished_at) }}</time></span>
+          <span v-if="task.kind === 'recognition' && 'network' in task.payload">网络标识：{{ task.payload.network }}</span>
           </div>
           <div class="facts">
             <span v-if="progress(task)">进度：{{ progress(task) }}</span>

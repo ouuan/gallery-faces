@@ -438,10 +438,10 @@ onUnmounted(() => {
           </p>
           <h2>人物匹配</h2>
           <p class="muted">
-            相似度不表示准确率。只有同时满足阈值和领先差值时才会自动采用
+            匹配度不表示准确率。只有同时满足阈值和领先差值时才会自动采用
           </p>
           <label class="field-label"
-            >最低余弦相似度<n-input-number
+            >最低匹配度<n-input-number
               :value="Number(settings.threshold)"
               @update:value="settings.threshold = $event"
               :min="0"
@@ -456,13 +456,13 @@ onUnmounted(() => {
               :step="0.01"
           /></label>
           <h2>认脸挑战</h2>
-          <label class="field-label">出题最低相似度<n-input-number
+          <label class="field-label">出题最低匹配度<n-input-number
             :value="settings.face_game_threshold === null ? null : Number(settings.face_game_threshold ?? 0.3)"
             @update:value="settings.face_game_threshold = $event"
-            :input-props="{ 'aria-label': '出题最低相似度', 'aria-describedby': 'face-game-threshold-help' }"
+            :input-props="{ 'aria-label': '出题最低匹配度', 'aria-describedby': 'face-game-threshold-help' }"
             :min="0" :max="1" :step="0.01" :disabled="savingSettings"
           /></label>
-          <p id="face-game-threshold-help" class="hint">默认 0.3。只有自动检测到、且当前标注人物的识别相似度达到此值的人脸才可用于出题。</p>
+          <p id="face-game-threshold-help" class="hint">默认 0.3。只有自动检测到、且当前标注人物的匹配度达到此值的人脸才可用于出题。</p>
           <h2>视觉去重</h2>
           <label class="field-label"
             >pHash 最大距离<n-input-number

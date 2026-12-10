@@ -15,6 +15,7 @@ const router = createRouter({
     ] },
     { path: "/:mode(daily|random)", component: () => import("./PhotoDraw.vue"), props: true },
     { path: '/heatmap', component: () => import('./Heatmap.vue') },
+    { path: '/face-recognition', component: () => import('./FaceRecognition.vue') },
     { path: '/relationships', component: () => import('./Relationships.vue') },
     { path: '/:game(face-game|history-quiz)/boards/:scope(current|filters|all)', component: () => import('./GameBoards.vue') },
     { path: '/face-game', component: () => import('./GameRoom.vue'), props: { solo: true, key: 'face-solo' } },

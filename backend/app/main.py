@@ -52,6 +52,7 @@ from .archives import stream_zip
 from . import media_cache
 from . import cache_status, thumbnails
 from . import relationships
+from . import recognition
 from .hashtags import Hashtags
 from .upserts import replace_on_conflict
 
@@ -65,6 +66,7 @@ async def lifespan(app):
             with startup_phase('pending file deletions'):
                 cleanup_deleted_files()
             feedback_limits()
+            await services.enter_async_context(recognition.service())
             services.enter_context(review_packages.service())
             await services.enter_async_context(game_rooms.service())
         yield
@@ -73,6 +75,7 @@ async def lifespan(app):
 app = FastAPI(title="Gallery Faces", version="1.0.0", lifespan=lifespan)
 from .request_guard import RequestGuard
 app.add_middleware(RequestGuard)
+app.include_router(recognition.router)
 
 
 @app.exception_handler(Exception)
@@ -2446,7 +2449,7 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
 def tasks(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    kind: list[Literal["download", "import", "detect", "rematch", "restore", "monitor", "avatar", "credential_test"]] = Query(default=[]),
+    kind: list[Literal["download", "import", "detect", "rematch", "restore", "monitor", "avatar", "credential_test", "recognition"]] = Query(default=[]),
     status: list[Literal["queued", "running", "done", "failed", "cancelled"]] = Query(default=[]),
     subtype: list[Subtype] = Query(default=[]),
     tier: list[Tier] = Query(default=[]),
@@ -2525,6 +2528,8 @@ def task_action(
                 .where(model.Task.id == task_id, model.Task.status.in_(['queued', 'running'])),
             )
         elif row["status"] in ("failed", "cancelled"):
+            if row['kind'] == 'recognition':
+                fail('图片不保留，请重新上传', 409)
             if row['subtype'] == 'cache_restore':
                 batch = row['payload'].get('batch_id')
                 if not batch:

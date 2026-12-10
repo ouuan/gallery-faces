@@ -1,4 +1,5 @@
 export const taskKindLabels: Record<string, string> = {
+  recognition: '公开人脸识别',
   credential_test: '账号与代理测试',
   download: '链接下载', import: '目录导入', monitor: '发布者监控', detect: '人脸检测',
   rematch: '人物匹配', restore: '图片恢复', avatar: '发布者头像',
@@ -15,5 +16,6 @@ export const taskTypeOptions = Object.entries(taskKindLabels).map(([key, label])
   key, label, children: children[key] && Object.entries(children[key]).map(([key, label]) => ({ key, label })),
 }));
 export const tierLabels: Record<string, string> = {
+  interactive: '公开识别',
   avatar: '发布者头像', single: '单帖或单图', scheduled: '定时监控', bulk: '批量处理', maintenance: '全库维护',
 };

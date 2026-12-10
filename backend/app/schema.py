@@ -739,6 +739,15 @@ class Source(Base):
     media_key: Mapped[str] = mapped_column(Text)
 
 
+class RecognitionClaim(Base):
+    __tablename__ = 'recognition_claims'
+    digest: Mapped[str] = mapped_column(Text, primary_key=True)
+    network: Mapped[str] = mapped_column(Text)
+    task_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey('tasks.id', ondelete='CASCADE'), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=text(NOW))
+    lease: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class Task(Base):
     __tablename__ = 'tasks'
 
@@ -846,6 +855,7 @@ CASE tier
     ELSE NULL
 END)""")
 Index('task_compute_queue', queue_priority, text("(kind='rematch') DESC"), Task.id, postgresql_where=text("status='queued' AND kind IN ('detect','rematch')"), _table=Task.__table__)
+Index('public_recognition_queue', Task.id, postgresql_where=text("kind='recognition' AND status='queued'"), _table=Task.__table__)
 Index('task_image_queue', Task.image_id, Task.id, postgresql_where=text("status IN ('queued','running')"), _table=Task.__table__)
 Index('task_image_status', Task.image_id, Task.status, Task.kind, Task.id, _table=Task.__table__)
 Index('task_io_queue', queue_priority, Task.queue_rank_at, Task.id, postgresql_where=text("status='queued' AND NOT (kind IN ('detect','rematch'))"), _table=Task.__table__)

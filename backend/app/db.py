@@ -71,6 +71,7 @@ def init():
     with startup_phase('database defaults and file recovery'), connect(True) as db:
         db.executemany(pg_insert(model.Setting).on_conflict_do_nothing(), [dict(key=key, value=value) for key, value in DEFAULT_SETTINGS.items()])
         db.execute(pg_insert(model.PrivateConfig).values(key='feedback_secret', value=secrets.token_hex(32)).on_conflict_do_nothing())
+        db.execute(pg_insert(model.PrivateConfig).values(key='recognition_secret', value=secrets.token_hex(32)).on_conflict_do_nothing())
         db.execute(sa.delete(model.FeedbackSubmission).where(model.FeedbackSubmission.submitted_at <= sa.func.statement_timestamp() - timedelta(days=1)))
         recover_hidden_files(db)
     with startup_phase('download cookie migration'):

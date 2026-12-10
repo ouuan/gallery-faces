@@ -7,16 +7,40 @@ import tarfile
 from pathlib import Path
 
 
+def review_archives():
+    import sqlalchemy as sa
+    from .database import engine
+    from .schema import ReviewBatch
+
+    with engine().connect() as db:
+        return set(db.scalars(sa.select(ReviewBatch.id).where(ReviewBatch.status == 'ready', ReviewBatch.expires > sa.func.now())))
+
+
+def media_paths(root, available_exports=review_archives):
+    for name in ('originals', 'images', 'thumbs', 'references', 'models'):
+        path = root / name
+        if path.is_dir() and not path.is_symlink():
+            yield path
+    for name, patterns in [('downloads', ('ready-*', 'partial-*')), ('review-exports', ('*.zip',))]:
+        folder = root / name
+        if folder.is_symlink():
+            continue
+        valid = available_exports() if name == 'review-exports' and folder.is_dir() and any(folder.glob('*.zip')) else None
+        for pattern in patterns:
+            for path in sorted(folder.glob(pattern)):
+                if path.is_file() and not path.is_symlink() and (valid is None or path.stem in valid):
+                    yield path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['export', 'restore'])
     args = parser.parse_args()
     root = Path(os.environ.get('DATA_DIR', '/data'))
     if args.action == 'export':
-        with tarfile.open(mode='w|', fileobj=sys.stdout.buffer, dereference=True) as archive:
-            for path in sorted(root.iterdir()):
-                if path.name not in ('gallery.sqlite3', 'gallery.sqlite3-wal', 'gallery.sqlite3-shm', 'gallery.sqlite3-journal'):
-                    archive.add(path, arcname=path.name, filter=lambda item: item if item.isfile() or item.isdir() else None)
+        with tarfile.open(mode='w|', fileobj=sys.stdout.buffer) as archive:
+            for path in media_paths(root):
+                archive.add(path, arcname=path.relative_to(root), filter=lambda item: item if item.isfile() or item.isdir() else None)
     else:
         root.mkdir(parents=True, exist_ok=True)
         if any(root.iterdir()):

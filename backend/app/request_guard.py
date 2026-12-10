@@ -101,6 +101,8 @@ class RequestGuard:
                 if not authenticated:
                     return await reject(401, '请先登录管理员')
             public_query.set(not authenticated)
+            if scope['path'] == '/api/v1/face-recognition' and scope.get('method') == 'POST':
+                return await self.app(scope, receive, send)
             limit = 21 * 1024 * 1024 if authenticated else 16 * 1024
             # Read with a total deadline before handing anything to the multipart parser.
             chunks = []

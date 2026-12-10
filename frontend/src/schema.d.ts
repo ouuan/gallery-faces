@@ -4,6 +4,40 @@
  */
 
 export interface paths {
+    "/api/v1/face-recognition": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Submit */
+        post: operations["submit_api_v1_face_recognition_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/face-recognition/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Poll */
+        get: operations["poll_api_v1_face_recognition_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/accounts": {
         parameters: {
             query?: never;
@@ -2019,7 +2053,10 @@ export interface components {
             content: string;
             /** Id */
             id: number;
-            /** Published At */
+            /**
+             * Published At
+             * Format: date-time
+             */
             published_at: string;
             /** Archived At */
             archived_at: string | null;
@@ -2032,7 +2069,10 @@ export interface components {
             content: string;
             /** Id */
             id: number;
-            /** Published At */
+            /**
+             * Published At
+             * Format: date-time
+             */
             published_at: string;
         };
         /** AnnouncementInput */
@@ -2714,7 +2754,10 @@ export interface components {
              * @enum {string}
              */
             status: "pending" | "resolved";
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             */
             created_at: string;
             /** Resolved At */
             resolved_at: string | null;
@@ -3394,11 +3437,17 @@ export interface components {
             interval_minutes: number;
             /** Paused */
             paused: number;
-            /** Start At */
+            /**
+             * Start At
+             * Format: date-time
+             */
             start_at: string;
             /** Progress At */
             progress_at: string | null;
-            /** Next Check At */
+            /**
+             * Next Check At
+             * Format: date-time
+             */
             next_check_at: string;
             /** Last Checked At */
             last_checked_at: string | null;
@@ -3541,7 +3590,10 @@ export interface components {
         };
         /** PhotoDraw */
         PhotoDraw: {
-            /** Date */
+            /**
+             * Date
+             * Format: date
+             */
             date: string;
             /** Group Id */
             group_id: number;
@@ -3623,7 +3675,10 @@ export interface components {
             author: string;
             /** Author Name */
             author_name: string | null;
-            /** Published At */
+            /**
+             * Published At
+             * Format: date-time
+             */
             published_at: string;
             /** Url */
             url: string;
@@ -3732,7 +3787,10 @@ export interface components {
             author: string;
             /** Author Name */
             author_name: string | null;
-            /** Published At */
+            /**
+             * Published At
+             * Format: date-time
+             */
             published_at: string;
         };
         /** Publisher */
@@ -3881,6 +3939,44 @@ export interface components {
             /** Rank */
             rank: number;
         };
+        /** RecognitionCandidate */
+        RecognitionCandidate: {
+            /** Person Id */
+            person_id: number;
+            /** Name */
+            name: string;
+            /** Score */
+            score: number;
+        };
+        /** RecognitionFace */
+        RecognitionFace: {
+            /** Box */
+            box: [
+                number,
+                number,
+                number,
+                number
+            ];
+            /** Candidates */
+            candidates: components["schemas"]["RecognitionCandidate"][];
+            /** Portrait */
+            portrait?: string | null;
+        };
+        /** RecognitionStatus */
+        RecognitionStatus: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "running" | "done" | "failed" | "cancelled";
+            /** Faces */
+            faces?: components["schemas"]["RecognitionFace"][] | null;
+        };
+        /** RecognitionTicket */
+        RecognitionTicket: {
+            /** Token */
+            token: string;
+        };
         /** Recycle */
         Recycle: {
             /** Id */
@@ -4027,7 +4123,10 @@ export interface components {
              * @enum {string}
              */
             status: "pending" | "resolved";
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             */
             created_at: string;
             /** Resolved At */
             resolved_at: string | null;
@@ -4538,6 +4637,63 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    submit_api_v1_face_recognition_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "image/jpeg": string;
+                "image/png": string;
+                "image/webp": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecognitionTicket"];
+                };
+            };
+        };
+    };
+    poll_api_v1_face_recognition_status_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecognitionStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_accounts_api_v1_admin_accounts_get: {
         parameters: {
             query?: never;
@@ -7413,10 +7569,10 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
-                kind?: ("download" | "import" | "detect" | "rematch" | "restore" | "monitor" | "avatar" | "credential_test")[];
+                kind?: ("download" | "import" | "detect" | "rematch" | "restore" | "monitor" | "avatar" | "credential_test" | "recognition")[];
                 status?: ("queued" | "running" | "done" | "failed" | "cancelled")[];
-                subtype?: ("post" | "account" | "list" | "monitor_scheduled" | "monitor_now" | "monitor_initial" | "monitor_backfill" | "monitor" | "auto" | "highres" | "unknown" | "all_faces" | "import" | "restore" | "avatar" | "trash_restore" | "cache_restore")[];
-                tier?: ("avatar" | "single" | "scheduled" | "bulk" | "maintenance")[];
+                subtype?: ("recognition" | "post" | "account" | "list" | "monitor_scheduled" | "monitor_now" | "monitor_initial" | "monitor_backfill" | "monitor" | "auto" | "highres" | "unknown" | "all_faces" | "import" | "restore" | "avatar" | "trash_restore" | "cache_restore")[];
+                tier?: ("interactive" | "avatar" | "single" | "scheduled" | "bulk" | "maintenance")[];
                 has_imported?: boolean | null;
             };
             header?: never;

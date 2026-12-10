@@ -895,7 +895,7 @@ onMounted(load);
                 </div>
               </div>
               <div v-if="face.candidates.length" class="candidate-row">
-                <span :id="`similarity-${face.id}`" class="candidate-heading">相似度</span>
+                <span :id="`similarity-${face.id}`" class="candidate-heading">匹配度</span>
                 <n-radio-group
                   class="candidate-options"
                   role="radiogroup"

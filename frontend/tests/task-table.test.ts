@@ -25,6 +25,18 @@ it.each([
   table.unmount();
 });
 
+it('shows the recognition network identifier only in expanded details', async () => {
+  const task = { ...download, kind: 'recognition', subtype: 'recognition', payload: { network: 'test-network' } };
+  const table = mount(TaskTable, { props: { tasks: [task], loading: false } });
+  const disclosure = table.get('.disclosure');
+  expect(table.html()).not.toContain('test-network');
+  await disclosure.trigger('click');
+  expect(table.get('.detail').text()).toContain('网络标识：test-network');
+  await disclosure.trigger('click');
+  expect(table.html()).not.toContain('test-network');
+  table.unmount();
+});
+
 it('shows the retry count on the original row and the latest task IDs in its details', async () => {
   const task = { ...download, status: 'failed', retry_info: { count: 2, task_ids: [12, 13] } };
   const table = mount(TaskTable, { props: { tasks: [task], loading: false } });

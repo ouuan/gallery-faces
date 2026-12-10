@@ -25,7 +25,7 @@ test("detection threshold can be saved and restored", async ({ page }) => {
   await expect(page.getByRole('textbox', { name: '每轮下载结束后（分钟）' })).toHaveCount(0);
   const input = page.getByRole("textbox", { name: "人脸检测阈值" });
   await expect(input).toHaveValue("0.5");
-  const game = page.getByRole("textbox", { name: "出题最低相似度" });
+  const game = page.getByRole("textbox", { name: "出题最低匹配度" });
   await expect(game).toHaveValue("0.3");
   await game.fill("");
   await game.blur();

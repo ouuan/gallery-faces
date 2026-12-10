@@ -338,7 +338,15 @@ def image_phash(im):
     return f"{sum(int(bit) << i for i, bit in enumerate(bits)):016x}"
 
 
-def candidates(embedding, references):
+def automatic_match(ranked, config):
+    if ranked and ranked[0]['score'] >= float(config['threshold']):
+        runner_up = ranked[1]['score'] if len(ranked) > 1 else -1
+        if ranked[0]['score'] - runner_up >= float(config['margin']):
+            return ranked[0]['person_id']
+    return None
+
+
+def candidates(embedding, references, *, with_reference=False):
     vector = validate_embedding(embedding)
     scores = {}
     for ref in references:
@@ -347,10 +355,9 @@ def candidates(embedding, references):
             ref["model_version"] if "model_version" in ref.keys() else MODEL_VERSION,
         )
         score = float(np.dot(vector, v) / (np.linalg.norm(vector) * np.linalg.norm(v)))
-        scores[ref["person_id"]] = max(scores.get(ref["person_id"], -1), score)
-    return [
-        {"person_id": person, "score": score}
-        for person, score in sorted(scores.items(), key=lambda x: x[1], reverse=True)[
-            :5
-        ]
-    ]
+        person = ref['person_id']
+        if person not in scores or score > scores[person]['score']:
+            scores[person] = {'person_id': person, 'score': score}
+            if with_reference:
+                scores[person]['reference_id'] = ref['reference_id']
+    return sorted(scores.values(), key=lambda item: item['score'], reverse=True)[:5]

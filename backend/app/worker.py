@@ -23,6 +23,7 @@ from .db import DATA, connect, init, settings, unknown_face, cleanup_deleted_fil
 from .vision import (
     Vision,
     MODEL_VERSION,
+    automatic_match,
     candidates,
     install_models,
     validate_embedding,
@@ -60,14 +61,7 @@ def rematch(task):
                 raise DetectionCancelled()
             validate_embedding(face["embedding"], face["model_version"])
             result = candidates(face["embedding"], refs)
-            person = (
-                result[0]["person_id"]
-                if result
-                and result[0]["score"] >= float(config["threshold"])
-                and result[0]["score"] - (result[1]["score"] if len(result) > 1 else -1)
-                >= float(config["margin"])
-                else None
-            )
+            person = automatic_match(result, config)
             with connect(True) as db:
                 if db.execute(
                     sa.select(model.Task.cancel_requested).where(model.Task.id == task['id'])
@@ -495,14 +489,14 @@ def uses_download_round(task):
     return task['kind'] in DOWNLOAD_KINDS or task.get('subtype') == 'cache_restore'
 
 
-def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor", "avatar", "credential_test")):
+def claim(kinds=("recognition", "detect", "rematch", "import", "download", "restore", "monitor", "avatar", "credential_test")):
     with connect(True) as db:
         task_table = model.Task
         compute = ('detect', 'rematch')
         order = [priority(task_table.tier)]
         if set(kinds).intersection(compute):
             order.append((task_table.kind == 'rematch').desc())
-        if not set(kinds).issubset(compute):
+        if not set(kinds).difference({'recognition'}).issubset(compute):
             order.append(sa.case((task_table.kind.not_in(compute), task_table.queue_rank_at))
                          if set(kinds).intersection(compute) else task_table.queue_rank_at)
         other = aliased(task_table)
@@ -514,8 +508,14 @@ def claim(kinds=("detect", "rematch", "import", "download", "restore", "monitor"
                            ~competing.where(other.status.in_(['queued', 'running']), other.id < task_table.id).exists(),
                            ~competing.where(other.status == 'running').exists())
         queued = sa.select(task_table).where(task_table.status == 'queued', eligible).limit(1).with_for_update(of=task_table, skip_locked=True)
-        task = db.execute(queued.where(task_table.kind.in_(kinds)).order_by(*order, task_table.id)).fetchone()
-        if task and 'rematch' in kinds and task['tier'] != 'avatar':
+        task = None
+        if 'recognition' in kinds:
+            live = sa.select(model.RecognitionClaim.task_id).where(model.RecognitionClaim.task_id == task_table.id,
+                model.RecognitionClaim.lease > sa.func.statement_timestamp()).exists()
+            task = db.execute(queued.where(task_table.kind == 'recognition', live).order_by(task_table.id)).fetchone()
+        if task is None:
+            task = db.execute(queued.where(task_table.kind.in_([kind for kind in kinds if kind != 'recognition'])).order_by(*order, task_table.id)).fetchone()
+        if task and 'rematch' in kinds and task['tier'] not in ('avatar', 'interactive'):
             highres = aliased(task_table)
             prerequisite = db.execute(queued.join(highres, highres.image_id == task_table.image_id).where(
                 highres.kind == 'detect', highres.tier == 'single', highres.subtype == 'highres', highres.status == 'queued',
@@ -659,7 +659,10 @@ def execute(task):
         if task["kind"] == "rematch":
             rematch(task)
             return True
-        if task["kind"] == "detect":
+        if task['kind'] == 'recognition':
+            from .recognition import run
+            run(task['id'])
+        elif task["kind"] == "detect":
             detect(task)
         elif task["kind"] == "restore":
             restore_task(task)
@@ -834,6 +837,8 @@ def cleanup_asset_temporaries():
 
 def recover_tasks():
     with connect(True) as db:
+        db.execute(sa.update(model.Task).where(model.Task.kind == 'recognition', model.Task.status == 'running').values(
+            status='failed', stage='识别中断', finished_at=sa.func.statement_timestamp()))
         db.execute(sa.update(model.Task).values(runtime_seconds=None).where(model.Task.status == 'running'))
         for row in db.execute(
             sa.select(model.Task.id).where(
@@ -932,7 +937,7 @@ def run_worker(stop, limits, min_idle):
                 cleanup_ready()
                 next_schedule = time.monotonic() + 30
             for executor, limit, kinds in (
-                (compute, concurrency, ("detect", "rematch")),
+                (compute, concurrency, ("recognition", "detect", "rematch")),
                 (io, 1, ("download", "import", "restore", "monitor", "avatar", "credential_test")),
             ):
                 finished = {future for future in running[executor] if future.done()}
