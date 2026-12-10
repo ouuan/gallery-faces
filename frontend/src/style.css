@@ -522,16 +522,17 @@ svg {
   overflow: hidden;
 }
 .lightbox-tools {
+  --tool-gap: 8px;
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 16px;
+  gap: var(--tool-gap);
   padding: 12px;
   border-bottom: 1px solid var(--line);
 }
 .lightbox-tool-group {
   display: flex;
-  gap: 8px;
+  gap: var(--tool-gap);
 }
 .lightbox-tools .n-button {
   width: 44px;
@@ -1253,11 +1254,8 @@ td:first-child {
     padding: 20px max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
   }
   .lightbox-tools {
-    gap: 8px;
+    --tool-gap: 4px;
     padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 8px max(8px, env(safe-area-inset-left));
-  }
-  .lightbox-tool-group {
-    gap: 4px;
   }
 }
 
@@ -1268,6 +1266,13 @@ td:first-child {
   }
   .gallery-download-label {
     display: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .lightbox-tools:has([aria-label="切换图片"]) {
+    --tool-gap: clamp(0px, calc((100vw - 316px) / 6), 4px);
+    padding-inline: 4px;
   }
 }
 

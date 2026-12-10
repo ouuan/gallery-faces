@@ -45,7 +45,7 @@ test('keeps the selected filters and score across mobile navigation', async ({ g
   const post = page.getByRole('dialog', { name: '帖子详情' });
   await expect(post.getByText('hello', { exact: false })).toBeVisible();
   await expect(post.getByRole('link', { name: '打开 X 原帖' })).toHaveAttribute('target', '_blank');
-  await post.getByRole('button', { name: '关闭帖子详情' }).click();
+  await post.getByRole('button', { name: '关闭全部弹窗' }).click();
   await expect(page).toHaveURL(original);
   await expect(post).toHaveCount(0);
   await expect(result).toBeVisible();

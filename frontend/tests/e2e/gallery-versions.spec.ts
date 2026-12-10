@@ -75,4 +75,13 @@ test('compares distinct files from the source heading or a specific resolution w
   await page.getByRole('dialog', { name: '帖子详情' }).getByRole('link', { name: '查看照片 1' }).click();
   await expect(compare).toHaveCount(0);
   await expect(page.getByRole('dialog', { name: '照片详情' })).toBeVisible();
+  await resolution.click(); await source.click();
+  await page.getByRole('dialog', { name: '帖子详情' }).getByRole('button', { name: '返回', exact: true }).click();
+  await expect(source).toBeFocused();
+  await compare.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(resolution).toBeFocused();
+  await resolution.click(); await source.click();
+  await page.getByRole('dialog', { name: '帖子详情' }).getByRole('button', { name: '关闭全部弹窗' }).click();
+  await expect(page).toHaveURL('/');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });

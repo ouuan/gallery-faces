@@ -7,9 +7,12 @@ import CompareButton from './CompareButton.vue';
 import ComparisonPair from './ComparisonPair.vue';
 import ComparisonSources from './ComparisonSources.vue';
 import PostDetail from './PostDetail.vue';
+import DetailBack from './DetailBack.vue';
+import { useDetailNavigation } from './detail-navigation';
 
 const props = defineProps<{ images: PhotoMember[]; count: number; sources: DetailSource[]; urls: Map<number, string>; failed: Set<number> }>();
 const indices = defineModel<[number, number]>({ required: true });
+const { closeAll } = useDetailNavigation();
 const emit = defineEmits<{ close: []; failedImage: [id: number] }>();
 const preview = ref<'left' | 'right' | null>(null), postKey = ref<string | null>(null);
 const byImage = computed(() => {
@@ -32,9 +35,10 @@ watch([indices, postKey], () => { preview.value = null; });
   <n-modal :show="true" @update:show="!$event && emit('close')">
     <div class="lightbox version-dialog" role="dialog" aria-modal="true" aria-labelledby="version-heading">
       <header class="version-tools">
+        <DetailBack @click="emit('close')" />
         <h2 id="version-heading">来源图片对比</h2>
         <CompareButton v-model="preview" />
-        <n-button quaternary circle aria-label="关闭来源图片对比" @click="emit('close')"><X :size="20" /></n-button>
+        <n-button quaternary circle aria-label="关闭全部弹窗" title="关闭全部弹窗" @click="closeAll"><X :size="20" /></n-button>
       </header>
       <ComparisonPair :images="images" :urls="urls" :failed="failed" :preview="preview" label="来源图片" @failed-image="emit('failedImage', $event)">
         <template #preview-label="{ index }"> · {{ indices[index] + 1 }}/{{ count }}</template>

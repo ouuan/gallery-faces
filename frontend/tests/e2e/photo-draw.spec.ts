@@ -31,7 +31,8 @@ for (const [mode, label, width] of [['daily', '每日一图', 390], ['random', '
     if (mode === 'daily') await tabs.getByRole('link', { name: label }).click();
     await expect(tabs.getByRole('link', { name: label })).toHaveAttribute('aria-current', 'page');
     await expect(page).toHaveURL(new RegExp(`/${mode}\\?include_no_faces=true$`));
-    await expect(page.getByRole('link', { name: '在图库中查看' })).toHaveAttribute('href', `/?include_no_faces=true&photo=${mode === 'random' ? 1 : 7}`);
+    const details = page.getByRole('link', { name: '查看图片详情' });
+    await expect(details).toHaveAttribute('href', `/${mode}?include_no_faces=true&photo=${mode === 'random' ? 1 : 7}`);
     await page.reload();
     await expect(page.getByRole('img', { name: mode === 'daily' ? `2026-11-22 的${label}` : label, exact: true })).toBeVisible();
     const date = page.getByText('2026-11-22', { exact: true });
@@ -39,11 +40,11 @@ for (const [mode, label, width] of [['daily', '每日一图', 390], ['random', '
     else await expect(date).toHaveCount(0);
     await expect(page.locator('.draw-picture')).toHaveAttribute('aria-busy', 'false');
     await expect(page.getByRole('link', { name: '图片直链' })).toHaveAttribute('href', `/api/v1/gallery/${mode}/image?include_no_faces=true`);
-    await expect(page.getByRole('link', { name: '在图库中查看' })).toHaveAttribute('href', `/?include_no_faces=true&photo=${mode === 'random' ? 2 : 7}`);
+    await expect(details).toHaveAttribute('href', `/${mode}?include_no_faces=true&photo=${mode === 'random' ? 2 : 7}`);
     expect(requests).toEqual(['?include_no_faces=true', '?include_no_faces=true']);
     if (mode === 'random') {
       await page.getByRole('button', { name: '换一张' }).click();
-      await expect(page.getByRole('link', { name: '在图库中查看' })).toHaveAttribute('href', '/?include_no_faces=true&photo=3');
+      await expect(details).toHaveAttribute('href', '/random?include_no_faces=true&photo=3');
       expect(requests.at(-1)).toBe('?include_no_faces=true&previous=2');
       await tabs.getByRole('link', { name: '每日一图' }).click();
       await expect(page).toHaveURL('/daily?include_no_faces=true');
@@ -56,6 +57,42 @@ for (const [mode, label, width] of [['daily', '每日一图', 390], ['random', '
     await expect(page).toHaveURL(/\/\?include_no_faces=true$/);
   });
 }
+
+test('browses related posts and photos without losing the original draw', async ({ page }) => {
+  const original = '/random?people=3&title=Favorites';
+  const media = '/image.svg';
+  const source = { id: 4, key: 'x:4', platform: 'x', author: 'alice', url: 'https://x.com/alice/status/4', published_at: '2026-01-01', images: [] };
+  const photo = (id: number) => ({ id, image_id: id, width: 100, height: 100, people: [], sources: [source], source_count: 1, image_url: media, thumbnail_url: media });
+  let draws = 0;
+  await page.route('**/image.svg', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"/>' }));
+  await page.route('**/api/v1/**', route => {
+    const path = decodeURIComponent(new URL(route.request().url()).pathname);
+    if (path.endsWith('/random')) return route.fulfill({ json: { group_id: ++draws, image_url: media } });
+    if (/\/gallery\/[12]$/.test(path)) return route.fulfill({ json: photo(Number(path.at(-1))) });
+    if (path.endsWith('/posts/x:4')) return route.fulfill({ json: { ...source, coauthors: [], images: [photo(2)] } });
+    return route.fulfill({ json: /\/(people|groups)$/.test(path) ? [] : {} });
+  });
+  await page.goto(original);
+  await page.getByRole('link', { name: '查看图片详情' }).click();
+  const details = page.getByRole('dialog', { name: '照片详情' });
+  await details.getByRole('link', { name: 'X · alice' }).click();
+  const post = page.getByRole('dialog', { name: '帖子详情' });
+  await expect(post).toBeVisible();
+  await expect(page).toHaveURL(`${original}&post=x:4`);
+  await post.getByRole('link', { name: '查看照片 1' }).click();
+  await expect(page).toHaveURL(`${original}&photo=2`);
+  await details.getByRole('button', { name: '返回', exact: true }).click();
+  await post.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(page).toHaveURL(`${original}&photo=1`);
+  await details.getByRole('link', { name: 'X · alice' }).click();
+  await post.getByRole('link', { name: '查看照片 1' }).click();
+  await details.getByRole('button', { name: '关闭全部弹窗' }).click();
+  await expect(page).toHaveURL(original);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('img', { name: 'Favorites' })).toBeVisible();
+  await expect(page).toHaveTitle(/ · Favorites$/);
+  expect(draws).toBe(1);
+});
 
 test('draw filters apply, carry over to random, and clear', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -73,7 +110,7 @@ test('draw filters apply, carry over to random, and clear', async ({ page }) => 
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('随机图片');
 });
 
-test('gallery link stays visible and in place during initial load and redraw', async ({ page }) => {
+test('detail link stays visible and in place during initial load and redraw', async ({ page }) => {
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
   await page.route('**/api/v1/gallery/random', async route => {
@@ -82,12 +119,12 @@ test('gallery link stays visible and in place during initial load and redraw', a
   });
   await page.route('**/api/v1/gallery/random?previous=7', () => {});
   await page.goto('/random');
-  const link = page.getByRole('link', { name: '在图库中查看' });
+  const link = page.getByRole('link', { name: '查看图片详情' });
   await expect(link).toBeVisible();
   await expect(link).toBeDisabled();
   const position = await link.boundingBox();
   release();
-  await expect(link).toHaveAttribute('href', '/?photo=7');
+  await expect(link).toHaveAttribute('href', '/random?photo=7');
   expect(await link.boundingBox()).toEqual(position);
   await page.getByRole('button', { name: '换一张' }).click();
   await expect(link).toBeDisabled();

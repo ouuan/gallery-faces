@@ -116,7 +116,7 @@ test('filtered RSS and post navigation on mobile', async ({ page, request }) => 
   await page.getByRole('link', { name: 'X · 发布者' }).click();
   await expect(page).toHaveURL(/\/posts\/x:42\?people=3&sort=oldest$/);
   await expect(postDialog).toBeVisible();
-  await postDialog.getByRole('button', { name: '关闭帖子详情' }).click();
+  await postDialog.getByRole('button', { name: '返回', exact: true }).click();
   await expect(photoDialog).toBeVisible();
   await photoDialog.getByRole('link', { name: 'X · 发布者' }).click();
   await expect(page.locator('link[rel=alternate]')).toHaveCount(0);
@@ -151,7 +151,7 @@ test('filtered RSS and post navigation on mobile', async ({ page, request }) => 
   await expect(page.getByRole('tooltip')).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('heading', { name: '照片库' }).hover();
-  const closePhoto = photoDialog.getByRole('button', { name: '关闭详情' });
+  const closePhoto = photoDialog.getByRole('button', { name: '关闭全部弹窗' });
   for (const dismiss of [() => closePhoto.click(), () => closePhoto.press('Enter')]) {
     await card.press('Tab');
     await page.keyboard.press('Shift+Tab');

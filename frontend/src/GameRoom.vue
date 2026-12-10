@@ -40,7 +40,7 @@ const props = defineProps<{ history?: boolean; solo?: boolean }>();
 const gamePath = props.history ? '/history-quiz' : '/face-game';
 const route = useRoute(), router = useRouter(), toast = useMessage(), library = useLibrary();
 const confirm = useConfirm();
-const PostDetail = defineAsyncComponent(() => import('./PostDetail.vue'));
+const DetailDialogs = defineAsyncComponent(() => import('./DetailDialogs.vue'));
 const postKey = computed(() => (props.solo || props.history) && typeof route.query.post === 'string' ? route.query.post : '');
 const { code, token, room: live, busy, error, syncError, seconds, gridStarted, enter, act, refresh } = useGameRoom(props.history, props.solo);
 const room = computed(() => live.value?.result ?? live.value);
@@ -370,7 +370,7 @@ async function saveSettings() {
       <router-link v-if="(room.phase === 'finished' || personalResult) && hasRuleBoard" class="result-board-link" :to="boardRoute">查看本局规则榜</router-link>
     </template>
   </main>
-  <PostDetail v-if="postKey" :post-key="postKey" :return-path="route.path" />
+  <DetailDialogs v-if="postKey || route.query.photo" />
 </template>
 
 <style scoped>

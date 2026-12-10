@@ -25,7 +25,7 @@ test("gallery cancels unfinished full images when switching and closing details"
   await page.getByRole('button', { name: '下一张', exact: true }).click();
   await expect.poll(() => cancelled.has(1)).toBe(true);
   await expect.poll(() => started.has(2)).toBe(true);
-  await page.getByRole('button', { name: '关闭详情', exact: true }).click();
+  await page.getByRole('button', { name: '关闭全部弹窗', exact: true }).click();
   await expect.poll(() => cancelled.has(2)).toBe(true);
 });
 

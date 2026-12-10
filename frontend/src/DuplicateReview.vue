@@ -11,7 +11,8 @@ import { api, ApiError, send, type Source } from "./api";
 import CompareButton from './CompareButton.vue';
 import ComparisonPair from './ComparisonPair.vue';
 import ComparisonSources from './ComparisonSources.vue';
-import PostDetail from './PostDetail.vue';
+import DetailDialogs from './DetailDialogs.vue';
+import { detailEntryState } from './detail-navigation';
 import { useReviewImages } from "./use-review-images";
 import { useLatestRequest } from "./use-latest-request";
 import { duplicateIndex } from './duplicate-cursor';
@@ -45,7 +46,7 @@ const current = ref(0), saving = ref<Action | null>(null), loading = ref(false),
 const menuOpen = ref(false);
 const pageSize = 50, page = ref(1), total = ref(0);
 const position = computed(() => (page.value - 1) * pageSize + current.value);
-const postKey = ref<string | null>(null);
+const detailOpen = computed(() => Boolean(route.query.post || route.query.photo));
 const row = computed(() => rows.value[current.value]);
 const images = computed(() => row.value?.images.map(image => ({ ...image, thumbnail_url: `/api/v1/admin/media/${image.id}?thumbnail=true` })) ?? []);
 const blocked = computed(() => !!saving.value || loading.value || !!error.value);
@@ -58,7 +59,7 @@ const postRelation = computed(() => {
   return '不同帖子';
 });
 const preview = ref<'left' | 'right' | null>(null);
-watch([row, blocked, postKey, menuOpen], () => { preview.value = null; });
+watch([row, blocked, detailOpen, menuOpen], () => { preview.value = null; });
 const people = (image: CandidateImage) => image.people.map(p => p.name).join("、") || "未知人物";
 let request = 0;
 const listRequest = useLatestRequest();
@@ -106,7 +107,7 @@ async function load() {
     if (id === request) loading.value = false;
   }
 }
-watch(() => route.fullPath, () => {
+watch([() => route.path, scopedImage, status], () => {
   if (route.path !== '/admin/duplicates') return;
   const cursor = history.state?.duplicateCursor;
   const saved = cursor?.path === route.fullPath ? cursor : null;
@@ -134,7 +135,7 @@ useReviewShortcuts({
   arrowright: { run: () => moveGroup(current.value + 1), enabled: () => position.value < total.value - 1 },
   m: { run: () => decide("merge") },
   x: { run: () => decide("separate") },
-}, () => !!row.value && !blocked.value && !postKey.value && !menuOpen.value);
+}, () => !!row.value && !blocked.value && !detailOpen.value && !menuOpen.value);
 async function decide(action: Action) {
   if (blocked.value || !row.value) return;
   saving.value = action;
@@ -213,7 +214,7 @@ async function decide(action: Action) {
           <span>{{ image.width }} × {{ image.height }}</span></p>
         <p class="duplicate-people" :title="people(image)">{{ people(image) }}</p>
       </div>
-      <ComparisonSources :key="image.id" :sources="image.sources" @open="postKey = $event" />
+      <ComparisonSources :key="image.id" :sources="image.sources" @open="router.push({ query: { ...route.query, post: $event }, state: detailEntryState(route) })" />
     </ComparisonPair>
     <div class="duplicate-actions">
       <n-button class="stable-loading-button" type="primary" :disabled="blocked" :loading="saving === 'merge'" aria-label="合并为一组" aria-keyshortcuts="m" @click="decide('merge')">合并为一组<kbd class="shortcut-key" aria-hidden="true">M</kbd></n-button>
@@ -227,7 +228,7 @@ async function decide(action: Action) {
     </div>
   </article>
   </div>
-  <PostDetail v-if="postKey" :post-key="postKey" :on-dismiss="() => postKey = null" />
+  <DetailDialogs v-if="detailOpen" />
 </template>
 
 <style scoped>

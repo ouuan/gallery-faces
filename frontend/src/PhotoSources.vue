@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ExternalLink } from '@lucide/vue';
 import { computed } from 'vue';
+import { useRoute } from 'vue-router';
+import { detailEntryState } from './detail-navigation';
 import { NButton } from 'naive-ui';
 import { dateLabel, platformLabel, type DetailSource, type Photo } from './api';
 import { useLibrary } from './store';
@@ -9,6 +11,7 @@ import SourceText from './SourceText.vue';
 
 const props = defineProps<{ detail: Photo; query: Record<string, string>; inlinePost?: boolean; newTab?: boolean; compareVersion?: (id?: number) => void }>();
 const store = useLibrary();
+const route = useRoute();
 const versions = computed(() => new Map(props.detail.members?.map((member, index) => [member.id, index + 1])));
 function resolutions(source: DetailSource) {
   const sizes = source.images.map(image => `${image.width} × ${image.height}`);
@@ -22,8 +25,8 @@ function resolutions(source: DetailSource) {
   });
 }
 function postLink(key: string) {
-  const state = { fromPhoto: true };
-  return props.inlinePost ? { query: { ...props.query, post: key }, state }
+  const state = detailEntryState(route);
+  return props.inlinePost ? { path: route.path, query: { ...props.query, ...route.query, photo: undefined, post: key }, state }
     : { name: 'gallery-post', params: { key }, query: props.query, state };
 }
 function coauthorLabel(coauthor: { username: string; full_name?: string | null }) {

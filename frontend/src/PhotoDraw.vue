@@ -7,6 +7,8 @@ import { api, ApiError } from './api';
 import { clearFilters, filterOnlyQuery, fromQuery, hasFilters } from './filters';
 import { rangeError } from './date-range';
 import Filters from './Filters.vue';
+import DetailDialogs from './DetailDialogs.vue';
+import { detailEntryState } from './detail-navigation';
 import { useLibrary } from './store';
 import { useLatestRequest } from './use-latest-request';
 import { usePageTitle } from './page-title';
@@ -87,15 +89,16 @@ watch([() => props.mode, suffix], () => load(), { immediate: true });
     <footer class="draw-meta">
       <time v-if="mode === 'daily' && photo" :datetime="photo.date">{{ photo.date }}</time>
       <nav :aria-label="`${title}链接`">
-        <router-link v-if="photo" :to="{ path: '/', query: { ...query, photo: photo.group_id } }">
-          <Images :size="17" aria-hidden="true" />在图库中查看
+        <router-link v-if="photo" aria-haspopup="dialog" :to="{ query: { ...route.query, photo: photo.group_id }, state: detailEntryState(route) }">
+          <Images :size="17" aria-hidden="true" />查看图片详情
         </router-link>
         <router-link v-else-if="error" :to="{ path: '/', query }">返回图库</router-link>
-        <a v-else role="link" aria-disabled="true"><Images :size="17" aria-hidden="true" />在图库中查看</a>
+        <a v-else role="link" aria-disabled="true"><Images :size="17" aria-hidden="true" />查看图片详情</a>
         <a :href="`/api/v1/gallery/${mode}/image${suffix}`"><Link :size="17" aria-hidden="true" />图片直链</a>
       </nav>
     </footer>
   </main>
+  <DetailDialogs v-if="route.query.photo || route.query.post" />
   <n-drawer v-if="!customTitle" v-model:show="drawer" placement="left" width="min(340px, 100vw)" aria-label="筛选照片">
     <n-drawer-content><Filters v-model="draft" contained @clear="draft = clearFilters(draft)" />
       <template #footer><n-button type="primary" block :disabled="!!rangeError(draft.start, draft.end)" @click="applyFilters">应用筛选</n-button></template>

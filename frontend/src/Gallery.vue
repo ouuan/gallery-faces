@@ -1,24 +1,18 @@
 <script setup lang="ts">
 import LoadingOverlay from "./LoadingOverlay.vue";
-import { ref, watch, computed, nextTick, onMounted, onUnmounted, defineAsyncComponent } from "vue";
+import { ref, watch, computed, onMounted, onUnmounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
+  NAlert,
   NButton,
   NSelect,
   NDrawer,
   NDrawerContent,
-  NModal,
-  NAlert,
 } from "naive-ui";
 import {
   SlidersHorizontal,
   Images,
-  X,
-  ChevronLeft,
-  ChevronRight,
   Download,
-  ZoomIn,
-  ZoomOut,
   Check,
 } from "@lucide/vue";
 import { useLibrary } from "./store";
@@ -27,10 +21,9 @@ import { api, type Photo } from "./api";
 import SocialTime from './SocialTime.vue';
 import { feedHref, hasFilters, clearFilters, emptyFilter, fromQuery, toQuery, type Filter } from "./filters";
 import Filters from "./Filters.vue";
-import PhotoSidebar from "./PhotoSidebar.vue";
+import DetailDialogs from "./DetailDialogs.vue";
+import { detailEntryState } from './detail-navigation';
 import { useMasonry } from "./use-masonry";
-import { useImageDownloads } from "./use-review-images";
-const VersionComparison = defineAsyncComponent(() => import('./VersionComparison.vue'));
 const store = useLibrary(),
   route = useRoute(),
   router = useRouter();
@@ -44,53 +37,11 @@ const photos = ref<Photo[]>([]),
   total = ref<number | null>(null),
   cursor = ref<string | null>(null),
   loading = ref(false),
-  error = ref(""),
-  detail = ref<Photo | null>(null),
-  detailError = ref(""),
-  zoom = ref(1);
+  error = ref("");
 const relationScope = computed((): Record<string, string> => typeof route.query.required === 'string' && route.query.required
   ? { required: route.query.required, ...(route.query.required_exact === 'true' ? { required_exact: 'true' } : {}) } : {});
 const galleryQuery = computed(() => ({ ...toQuery(filter.value), ...relationScope.value }));
 const scopeNames = computed(() => relationScope.value.required?.split(',').map(id => store.people.find(person => person.id === Number(id))?.name ?? id).join('、'));
-const viewport = ref<HTMLElement | null>(null), photoImage = ref<HTMLImageElement | null>(null);
-const drag = ref<{ pointer: number; x: number; y: number; left: number; top: number } | null>(null);
-
-async function zoomTo(value: number, point?: MouseEvent) {
-  const frame = viewport.value, image = photoImage.value;
-  const scale = Math.max(1, Math.min(3, value));
-  if (!frame || !image || scale === zoom.value) return;
-  const before = image.getBoundingClientRect(), bounds = frame.getBoundingClientRect();
-  if (!before.width || !before.height) return;
-  const x = point?.clientX ?? bounds.left + bounds.width / 2;
-  const y = point?.clientY ?? bounds.top + bounds.height / 2;
-  const fractionX = (x - before.left) / before.width, fractionY = (y - before.top) / before.height;
-  zoom.value = scale;
-  await nextTick();
-  if (frame !== viewport.value || zoom.value !== scale) return;
-  const after = image.getBoundingClientRect();
-  frame.scrollBy(after.left + fractionX * after.width - x, after.top + fractionY * after.height - y);
-}
-function wheelZoom(event: WheelEvent) {
-  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.value!.clientHeight : 1;
-  zoomTo(zoom.value * Math.exp(-event.deltaY * unit * 0.002), event);
-}
-let mouseDown = false, zoomedOnFirstClick = false;
-function clickPhoto(event: MouseEvent) {
-  if (event.detail !== 1) return;
-  zoomedOnFirstClick = mouseDown && zoom.value === 1 && event.target === photoImage.value;
-  if (zoomedOnFirstClick) zoomTo(2, event);
-}
-function pointerDown(event: PointerEvent) {
-  mouseDown = event.pointerType === 'mouse';
-  const frame = viewport.value;
-  if (!frame || !mouseDown || event.button !== 0 || zoom.value <= 1) return;
-  frame.setPointerCapture(event.pointerId);
-  drag.value = { pointer: event.pointerId, x: event.clientX, y: event.clientY, left: frame.scrollLeft, top: frame.scrollTop };
-}
-function pan(event: PointerEvent) {
-  const start = drag.value;
-  if (start?.pointer === event.pointerId) viewport.value?.scrollTo(start.left + start.x - event.clientX, start.top + start.y - event.clientY);
-}
 const alternate = (document.getElementById('gallery-rss') as HTMLLinkElement | null) ?? document.createElement('link');
 Object.assign(alternate, { id: 'gallery-rss', rel: 'alternate', type: 'application/rss+xml', title: '订阅图库 RSS' });
 watch([postOpen, () => feedHref(filter.value)], ([open, href]) => {
@@ -98,7 +49,6 @@ watch([postOpen, () => feedHref(filter.value)], ([open, href]) => {
   else { alternate.href = href; document.head.append(alternate); }
 }, { immediate: true });
 onUnmounted(() => alternate.remove());
-const authenticated = ref(false);
 const selecting = ref(false),
   downloadSelection = ref(new Set<number>()),
   preparingDownload = ref(false),
@@ -174,26 +124,9 @@ async function downloadSelected() {
 }
 const photoGrid = ref<HTMLElement | null>(null);
 useMasonry(photoGrid, () => layout.value === "masonry", () => photos.value);
-let requestVersion = 0,
-  detailVersion = 0;
-const selectedId = computed(() => !postOpen.value && Number(route.query.photo) || null);
+let requestVersion = 0;
 const photoDialogPresent = ref(false);
-const versionIndices = ref<[number, number] | null>(null);
-const members = computed(() => detail.value?.members ?? []);
-const pair = computed(() => versionIndices.value?.map(index => members.value[index]) ?? []);
-function compareVersions(imageId?: number) {
-  if (members.value.length < 2) return;
-  const first = Math.max(0, members.value.findIndex(member => member.id === detail.value?.image_id));
-  const second = imageId === undefined ? (first + 1) % members.value.length : members.value.findIndex(member => member.id === imageId);
-  if (second >= 0 && second !== first) versionIndices.value = [first, second];
-}
-const { urls: detailImageUrls, failed: failedDetailImages } = useImageDownloads(() =>
-  versionIndices.value ? pair.value.map(image => ({ id: image.id, url: image.image_url })) :
-  selectedId.value && detail.value?.id === selectedId.value && detail.value.image_url
-    ? [{ id: detail.value.image_id, url: detail.value.image_url }] : [],
-);
 let galleryController: AbortController | null = null;
-let detailController: AbortController | null = null;
 async function load(more = false) {
   if (more && (loading.value || !cursor.value)) return;
   galleryController?.abort();
@@ -236,6 +169,7 @@ function applyAndCloseFilters() {
 }
 function open(photo: Photo) {
   router.push({
+    state: detailEntryState(route),
     query: {
       ...route.query,
       photo: photo.id,
@@ -243,84 +177,26 @@ function open(photo: Photo) {
     },
   });
 }
-function close() {
-  if (window.history.state?.fromPost) { router.back(); return; }
-  const { photo, source, ...query } = route.query;
-  router.replace({ query });
-}
-async function loadDetail() {
-  detailController?.abort();
-  detailController = new AbortController();
-  const version = ++detailVersion;
-  detailError.value = "";
-  detail.value = null;
-  zoom.value = 1;
-  drag.value = null;
-  if (!selectedId.value) return;
-  try {
-    const result = await api<Photo>(
-      `/gallery/${selectedId.value}`,
-      { signal: detailController.signal },
-    );
-    if (version === detailVersion) detail.value = result;
-  } catch (e) {
-    if (version === detailVersion) detailError.value = (e as Error).message;
-  }
-}
-const index = computed(() =>
-  photos.value.findIndex((p) => p.id === selectedId.value),
-);
-function move(delta: number) {
-  const photo = photos.value[index.value + delta];
-  if (photo)
-    router.replace({
-      query: {
-        ...route.query,
-        photo: photo.id,
-        source: undefined,
-      },
-    });
-}
 function keys(event: KeyboardEvent) {
-  if (postOpen.value || versionIndices.value) return;
-  if (event.key === "Escape" && selecting.value && !drawer.value && !selectedId.value) {
+  if (postOpen.value) return;
+  if (event.key === "Escape" && selecting.value && !drawer.value && !route.query.photo) {
     stopSelecting();
-    return;
   }
-  if (
-    !selectedId.value ||
-    ["INPUT", "TEXTAREA"].includes((event.target as HTMLElement).tagName)
-  )
-    return;
-  if (event.key === "ArrowLeft") move(-1);
-  if (event.key === "ArrowRight") move(1);
 }
 watch(
   () => JSON.stringify(galleryQuery.value),
   () => { stopSelecting(); load(); },
   { immediate: true },
 );
-watch(selectedId, id => {
-  versionIndices.value = null;
-  if (id) photoDialogPresent.value = true;
-  loadDetail();
-}, {
-  immediate: true,
-});
 watch(layout, (v) => localStorage.setItem("layout", v));
 onMounted(() => {
-  api<{ admin: boolean }>("/session")
-    .then((session) => (authenticated.value = session.admin === true))
-    .catch(() => (authenticated.value = false));
   store.load().catch((e) => (error.value = e.message));
   window.addEventListener("keydown", keys);
 });
 onUnmounted(() => {
   window.removeEventListener("keydown", keys);
   requestVersion++;
-  detailVersion++;
   galleryController?.abort();
-  detailController?.abort();
   downloadController?.abort();
 });
 </script>
@@ -474,73 +350,6 @@ onUnmounted(() => {
       ></n-drawer-content
     ></n-drawer
   >
-  <n-modal
-    :show="!!selectedId"
-    @after-leave="photoDialogPresent = false"
-    @update:show="!$event && close()"
-    :auto-focus="true"
-    ><div
-      class="lightbox"
-      role="dialog"
-      aria-modal="true"
-      aria-label="照片详情"
-    >
-      <div class="lightbox-tools">
-        <div class="lightbox-tool-group" role="group" aria-label="切换图片">
-          <n-button aria-label="上一张" :disabled="index <= 0" @click="move(-1)">
-            <ChevronLeft />
-          </n-button>
-          <n-button
-            aria-label="下一张"
-            :disabled="index < 0 || index >= photos.length - 1"
-            @click="move(1)"
-          ><ChevronRight /></n-button>
-        </div>
-        <div class="lightbox-tool-group" role="group" aria-label="图片操作">
-          <n-button aria-label="缩小" :disabled="zoom <= 1" @click="zoomTo(zoom - 0.25)">
-            <ZoomOut />
-          </n-button>
-          <n-button aria-label="放大" :disabled="!detail || zoom >= 3" @click="zoomTo(zoom + 0.25)">
-            <ZoomIn />
-          </n-button>
-          <a
-            v-if="detail"
-            class="icon-link"
-            :href="detail.download_url"
-            aria-label="下载图片"
-          ><Download /></a>
-        </div>
-        <n-button class="close-detail" aria-label="关闭详情" @click="close"><X /></n-button>
-      </div>
-      <n-alert v-if="detailError" type="error"
-        >{{ detailError }}<n-button @click="loadDetail">重试</n-button></n-alert
-      >
-      <div v-else-if="detail" class="detail-body">
-        <div ref="viewport" class="detail-image loading-region" :class="{ zoomed: zoom > 1, dragging: drag }"
-          :aria-busy="!detailImageUrls.has(detail.image_id) && !failedDetailImages.has(detail.image_id)"
-          @wheel.prevent="wheelZoom" @click="clickPhoto"
-          @dblclick="!zoomedOnFirstClick && ($event.target === photoImage || zoom > 1) && zoomTo(zoom > 1 ? 1 : 2, $event)"
-          @pointerdown="pointerDown" @pointermove="pan" @lostpointercapture="drag = null">
-          <img
-            ref="photoImage"
-            :key="detail.image_id"
-            :src="!failedDetailImages.has(detail.image_id) && detailImageUrls.get(detail.image_id) || detail.thumbnail_url"
-            :style="{
-              width: `calc(min(${detail.width}px, 100cqw, ${100 * detail.width / detail.height}cqh) * ${zoom})`,
-              aspectRatio: `${detail.width} / ${detail.height}`,
-            }"
-            alt="当前照片"
-            draggable="false"
-            @error="detailImageUrls.has(detail.image_id) && failedDetailImages.add(detail.image_id)"
-          />
-          <LoadingOverlay :show="failedDetailImages.has(detail.image_id) || !detailImageUrls.has(detail.image_id)" center :error="failedDetailImages.has(detail.image_id)" :label="failedDetailImages.has(detail.image_id) ? '图片加载失败' : '正在加载图片…'" />
-        </div>
-        <PhotoSidebar :detail="detail" :authenticated="authenticated" :query="galleryQuery" :compare-version="compareVersions"
-          @changed="detail.pending_feedback_count = (detail.pending_feedback_count || 0) + 1" />
-      </div>
-      <div v-else class="detail-loading loading-region" aria-busy="true"><LoadingOverlay show center label="正在加载照片详情" /></div></div
-  ></n-modal>
-  <VersionComparison v-if="versionIndices && detail" v-model="versionIndices" :images="pair" :count="members.length" :sources="detail.sources ?? []"
-    :urls="detailImageUrls" :failed="failedDetailImages" @failed-image="failedDetailImages.add($event)" @close="versionIndices = null" />
+  <DetailDialogs :photos="photos" :query="galleryQuery" @present="photoDialogPresent = $event" />
   <router-view />
 </template>

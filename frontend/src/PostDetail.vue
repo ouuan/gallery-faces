@@ -1,24 +1,25 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute } from 'vue-router';
 import { X, ExternalLink, UserRound } from '@lucide/vue';
 import { NAlert, NButton, NModal, NTooltip } from 'naive-ui';
 import { api, ApiError, platformLabel } from './api';
-import { toQuery, fromQuery, publisherRoute } from './filters';
+import { publisherRoute } from './filters';
+import DetailBack from './DetailBack.vue';
+import { detailEntryState, useDetailNavigation } from './detail-navigation';
 import type { components } from './schema';
 import { useLatestRequest } from './use-latest-request';
 import { usePageTitle } from './page-title';
 import SocialTime from './SocialTime.vue';
 import LoadingOverlay from './LoadingOverlay.vue';
 
-const props = defineProps<{ postKey: string; returnPath?: string; onDismiss?: () => void }>();
+const props = defineProps<{ postKey: string; inline?: boolean; onDismiss?: () => void }>();
 const emit = defineEmits<{ openPicture: [] }>();
-const route = useRoute(), router = useRouter();
-const filters = computed(() => toQuery(fromQuery(route.query)));
-function close() {
-  if (props.onDismiss) return props.onDismiss();
-  if (window.history.state?.fromPhoto) router.back();
-  else router.replace({ path: props.returnPath ?? '/', query: filters.value });
+const route = useRoute();
+const { back, closeAll } = useDetailNavigation();
+function pictureLink(id: number) {
+  const path = route.name === 'gallery-post' ? '/' : route.path;
+  return { path, query: { ...route.query, post: undefined, photo: id }, state: detailEntryState(route) };
 }
 const post = ref<components['schemas']['PostDetail'] | null>(null);
 const unavailableTip = ref<number | null>(null);
@@ -33,7 +34,7 @@ const textParts = computed(() => {
 });
 const error = ref(''), missing = ref(false), avatar = ref<string | null>(null);
 const latest = useLatestRequest();
-if (!props.onDismiss) usePageTitle(() => post.value ? `@${post.value.author} 的帖子` : '帖子详情');
+if (!props.onDismiss && !props.inline) usePageTitle(() => post.value ? `@${post.value.author} 的帖子` : '帖子详情');
 async function load() {
   const signal = latest.start();
   unavailableTip.value = null;
@@ -71,10 +72,10 @@ watch(post, (current, _, cleanup) => {
 </script>
 
 <template>
-  <n-modal :show="true" @update:show="!$event && close()">
+  <n-modal :show="true" @update:show="!$event && (onDismiss ?? back)()">
   <div class="post-dialog" role="dialog" aria-modal="true" aria-labelledby="post-dialog-title">
-    <header class="post-toolbar"><h2 id="post-dialog-title">帖子详情</h2>
-      <n-button quaternary circle title="关闭帖子详情" aria-label="关闭帖子详情" @click="close"><X :size="20" /></n-button>
+    <header class="post-toolbar"><DetailBack @click="(onDismiss ?? back)()" /><h2 id="post-dialog-title">帖子详情</h2>
+      <n-button quaternary circle title="关闭全部弹窗" aria-label="关闭全部弹窗" @click="closeAll"><X :size="20" /></n-button>
     </header>
     <div class="post-scroll">
     <n-alert v-if="error" type="error">{{ error }} <n-button v-if="!missing" @click="load">重试</n-button></n-alert>
@@ -94,7 +95,7 @@ watch(post, (current, _, cleanup) => {
       <p v-if="post.post_text" class="post-copy"><template v-for="(part, index) in textParts" :key="index"><a v-if="part.href" :href="part.href" target="_blank" rel="noopener noreferrer">{{ part.label }}</a><template v-else>{{ part.label }}</template></template></p>
       <div v-if="post.images.length" class="post-pictures" :class="{ single: post.images.length === 1, 'triple-tail': post.images.length >= 3 && post.images.length % 2 === 1 }">
         <template v-for="(picture, index) in post.images" :key="picture.id">
-        <router-link v-if="picture.image_url !== null" class="post-tile" :to="{ path: '/', query: { ...filters, photo: picture.id }, state: { fromPost: true } }" @click.left.exact="emit('openPicture')">
+        <router-link v-if="picture.image_url !== null" class="post-tile" :to="pictureLink(picture.id)" @click.left.exact="emit('openPicture')">
           <img :src="post.images.length === 1 ? picture.image_url : picture.thumbnail_url" :width="picture.width" :height="picture.height" :loading="index < 4 ? 'eager' : 'lazy'" :alt="`查看照片 ${index + 1}${picture.people.length ? '：' + picture.people.map(person => person.name).join('、') : ''}`" />
         </router-link>
         <n-tooltip v-else trigger="manual" :show="unavailableTip === picture.id" :animated="false" @clickoutside="unavailableTip = null">
@@ -120,7 +121,7 @@ watch(post, (current, _, cleanup) => {
 <style scoped>
 .post-dialog { display: flex; flex-direction: column; width: min(620px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); overflow: hidden; background: var(--panel); color: var(--text); border-radius: 8px; }
 .post-toolbar { display: flex; flex: none; justify-content: space-between; align-items: center; padding: 6px 12px 6px 20px; border-bottom: 1px solid var(--line); }
-.post-toolbar h2 { font-size: 18px; }
+.post-toolbar h2 { margin-inline: 8px auto; font-size: 18px; }
 .post-scroll { overflow: auto; overscroll-behavior: contain; padding: 20px; }
 .post { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: start; gap: 10px; }
 .post-author, .post-header { display: flex; align-items: baseline; gap: 4px; }
