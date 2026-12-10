@@ -45,7 +45,6 @@ test("masonry preserves sorted reading order through append, resize, layout and 
   await page.emulateMedia({ reducedMotion: "reduce" });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.addInitScript(() => localStorage.setItem("layout", "masonry"));
   let releaseImages!: () => void;
   const imagesReady = new Promise<void>((resolve) => { releaseImages = resolve; });
   await page.route("**/fixtures/masonry-*.svg", async (route) => {

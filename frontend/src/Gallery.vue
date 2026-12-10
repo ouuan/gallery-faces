@@ -39,7 +39,7 @@ usePageTitle(() => postOpen.value ? '帖子详情' : '照片库');
 const filter = computed(() => fromQuery(route.query)),
   draft = ref(emptyFilter()),
   drawer = ref(false),
-  layout = ref(localStorage.getItem("layout") || "justified");
+  layout = ref(localStorage.getItem("layout") || "masonry");
 const photos = ref<Photo[]>([]),
   total = ref<number | null>(null),
   cursor = ref<string | null>(null),
