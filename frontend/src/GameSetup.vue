@@ -138,7 +138,6 @@ onMounted(async () => {
     <div v-if="ready" :id="`${id}-panel`" role="tabpanel" :aria-labelledby="`${id}-tab-${full}`">
     <div v-if="full" class="setup-panes"><GameRoomSettings v-model="settings" :history="history" :solo="solo" />
       <div><GameFilterEditor :model-value="filter" :face="!history || settings.cropped" @update:model-value="updateFilter" />
-        <p v-if="!filter.people.length" class="muted">不选人物时不筛选人物</p>
       </div>
     </div>
     <div v-else class="setup-panes"><div>
@@ -164,7 +163,6 @@ onMounted(async () => {
           <i aria-hidden="true" /><span><strong>{{ team.name }}</strong><small>{{ team.members.length }} 人</small></span><Check :size="17" aria-hidden="true" />
         </button></div>
         <p v-if="!memberTeam && !teams.length">暂无已设色的人物分组，可在完整设置中选择人物</p>
-        <p v-else-if="!filter.people.length">不选人物时不筛选人物</p>
       </fieldset>
     </div>
     </div>

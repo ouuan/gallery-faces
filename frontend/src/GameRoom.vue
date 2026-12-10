@@ -189,7 +189,7 @@ function tooFewPeople(filter: Filter) {
   if (props.history) return false;
   const selected = new Set(filter.people);
   const count = selected.size ? library.people.filter(person => selected.has(person.id)).length
-    : coloredTeams(library.people, library.groups).length ? 0 : library.people.length;
+    : library.people.length;
   return count < 2;
 }
 const tooFewSelected = computed(() => tooFewPeople(filters.value));

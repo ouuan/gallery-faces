@@ -36,15 +36,16 @@ test('quick setup shares rules with the full editor and unions overlapping color
   await expect(page.getByRole('heading', { name: '玩法设置' })).toBeVisible();
   const groups = page.getByRole('group', { name: '题库范围', exact: true });
   await groups.getByRole('button', { name: '取消全选' }).click();
-  await expect(begin).toBeDisabled();
+  await expect(begin).toBeEnabled();
   await first.click();
   await groups.getByRole('button', { name: '全选', exact: true }).click();
   await expect(first).toHaveAttribute('aria-pressed', 'true');
   await expect(second).toHaveAttribute('aria-pressed', 'true');
   await expect(page).toHaveURL(/people=1-3/);
   await first.click(); await expect(page).toHaveURL(/people=2-3/);
-  await second.click(); await expect(begin).toBeDisabled();
-  await page.reload(); await expect(begin).toBeDisabled();
+  await second.click(); await expect(begin).toBeEnabled();
+  await page.reload(); await expect(begin).toBeEnabled();
+  await expect(page.getByLabel('开局摘要')).toContainText('不限人物');
   await first.click(); await expect(begin).toBeEnabled();
   await page.getByRole('tab', { name: '完整设置' }).click();
   const count = page.getByLabel('题数', { exact: true });
@@ -88,7 +89,7 @@ test('quick setup restores a partial selection on reload and selects the whole g
   await expect(second).toHaveAttribute('aria-pressed', 'true');
   await expect(third).toHaveAttribute('aria-pressed', 'true');
   await members.getByRole('button', { name: '取消全选' }).click();
-  await expect(page.getByRole('button', { name: '开始挑战' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '开始挑战' })).toBeEnabled();
   await members.getByRole('button', { name: '全选', exact: true }).click();
   await second.click();
   await expect(page).toHaveURL(/people=3(?:&|$)/);
