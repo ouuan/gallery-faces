@@ -64,6 +64,17 @@ def test_random_draws_again_for_page_and_image_without_changing_daily(client, mo
     assert client.get(DAILY).json()['group_id'] == first
 
 
+def test_random_redraw_prefers_another_matching_photo(client):
+    with db.connect(True) as conn:
+        first = photo(conn)
+        photo(conn, faces=False)
+    params = {'previous': first}
+    assert client.get(RANDOM, params=params).json()['group_id'] == first
+    with db.connect(True) as conn:
+        second = photo(conn)
+    assert client.get(RANDOM, params=params).json()['group_id'] == second
+
+
 def test_filter_identity_and_gallery_eligibility(client):
     with db.connect(True) as conn:
         group = photo(conn)

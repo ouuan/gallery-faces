@@ -6038,6 +6038,7 @@ export interface operations {
                 start?: string;
                 end?: string;
                 include_no_faces?: boolean;
+                previous?: number | null;
             };
             header?: never;
             path?: never;
@@ -6074,6 +6075,7 @@ export interface operations {
                 start?: string;
                 end?: string;
                 include_no_faces?: boolean;
+                previous?: number | null;
             };
             header?: never;
             path?: never;

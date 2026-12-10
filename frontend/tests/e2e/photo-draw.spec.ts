@@ -23,9 +23,13 @@ for (const [mode, label, width] of [['daily', '每日一图', 390], ['random', '
       await page.getByRole('button', { name: '应用筛选' }).click();
       await page.getByRole('button', { name: '图库菜单' }).click();
     }
-    const entry = page.getByRole('link', { name: label, exact: true });
+    const entry = page.getByRole('navigation', { name: '图库导航' }).getByRole('link', { name: '随机图片', exact: true });
     await expect(entry).toBeVisible();
     await entry.click();
+    await expect(page).toHaveURL('/random?include_no_faces=true');
+    const tabs = page.getByRole('navigation', { name: '图片模式' });
+    if (mode === 'daily') await tabs.getByRole('link', { name: label }).click();
+    await expect(tabs.getByRole('link', { name: label })).toHaveAttribute('aria-current', 'page');
     await expect(page).toHaveURL(new RegExp(`/${mode}\\?include_no_faces=true$`));
     await expect(page.getByRole('link', { name: '在图库中查看' })).toHaveAttribute('href', `/?include_no_faces=true&photo=${mode === 'random' ? 1 : 7}`);
     await page.reload();
@@ -37,6 +41,14 @@ for (const [mode, label, width] of [['daily', '每日一图', 390], ['random', '
     await expect(page.getByRole('link', { name: '图片直链' })).toHaveAttribute('href', `/api/v1/gallery/${mode}/image?include_no_faces=true`);
     await expect(page.getByRole('link', { name: '在图库中查看' })).toHaveAttribute('href', `/?include_no_faces=true&photo=${mode === 'random' ? 2 : 7}`);
     expect(requests).toEqual(['?include_no_faces=true', '?include_no_faces=true']);
+    if (mode === 'random') {
+      await page.getByRole('button', { name: '换一张' }).click();
+      await expect(page.getByRole('link', { name: '在图库中查看' })).toHaveAttribute('href', '/?include_no_faces=true&photo=3');
+      expect(requests.at(-1)).toBe('?include_no_faces=true&previous=2');
+      await tabs.getByRole('link', { name: '每日一图' }).click();
+      await expect(page).toHaveURL('/daily?include_no_faces=true');
+    }
+    await expect(page.getByRole('button', { name: '换一张' })).toHaveCount(0);
     if (width < 600) {
       await page.getByRole('button', { name: '图库菜单' }).click();
       await page.getByRole('link', { name: '图库', exact: true }).click();
@@ -44,6 +56,43 @@ for (const [mode, label, width] of [['daily', '每日一图', 390], ['random', '
     await expect(page).toHaveURL(/\/\?include_no_faces=true$/);
   });
 }
+
+test('draw filters apply, carry over to random, and clear', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/v1/**', route => route.fulfill({ json: /\/(people|groups)$/.test(route.request().url()) ? [] : {} }));
+  await page.goto('/daily');
+  await page.getByRole('button', { name: '筛选', exact: true }).click();
+  await page.getByRole('checkbox', { name: '包含无人脸图片' }).check();
+  await page.getByRole('button', { name: '应用筛选' }).click();
+  await page.getByRole('navigation', { name: '图片模式' }).getByRole('link', { name: '随机图片' }).click();
+  await expect(page.getByRole('link', { name: '图片直链' })).toHaveAttribute('href', '/api/v1/gallery/random/image?include_no_faces=true');
+  await page.getByRole('button', { name: '已筛选' }).click();
+  await page.getByRole('button', { name: '清空', exact: true }).click();
+  await page.getByRole('button', { name: '应用筛选' }).click();
+  await expect(page.getByRole('link', { name: '图片直链' })).toHaveAttribute('href', '/api/v1/gallery/random/image');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('随机图片');
+});
+
+test('gallery link stays visible and in place during initial load and redraw', async ({ page }) => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/v1/gallery/random', async route => {
+    await pending;
+    await route.fulfill({ json: { date: '2026-11-22', group_id: 7, image_url: '/favicon.svg' } });
+  });
+  await page.route('**/api/v1/gallery/random?previous=7', () => {});
+  await page.goto('/random');
+  const link = page.getByRole('link', { name: '在图库中查看' });
+  await expect(link).toBeVisible();
+  await expect(link).toBeDisabled();
+  const position = await link.boundingBox();
+  release();
+  await expect(link).toHaveAttribute('href', '/?photo=7');
+  expect(await link.boundingBox()).toEqual(position);
+  await page.getByRole('button', { name: '换一张' }).click();
+  await expect(link).toBeDisabled();
+  expect(await link.boundingBox()).toEqual(position);
+});
 
 test('daily page retries temporary failures and preserves filters for empty results', async ({ page }) => {
   let temporary = true;
@@ -57,19 +106,22 @@ test('daily page retries temporary failures and preserves filters for empty resu
   await expect(page.getByRole('link', { name: '返回图库' })).toHaveAttribute('href', '/?people=3');
 });
 
-test('daily title changes page text but not the draw or the image link', async ({ page }) => {
+test('custom titles hide mode and filter controls without changing the draw', async ({ page }) => {
   let search: string | undefined;
-  await page.route('**/api/v1/gallery/daily?*', route => {
+  await page.route(/\/api\/v1\/gallery\/(daily|random)\?/, route => {
     search = new URL(route.request().url()).search;
     return route.fulfill({ json: { date: '2026-11-22', group_id: 7, image_url: '/favicon.svg' } });
   });
   await page.route('**/favicon.svg', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' }));
-  for (const [value, title] of [['  精选 & 合照  ', '精选 & 合照'], ['   ', '每日一图']]) {
-    await page.goto('/daily?' + new URLSearchParams({ people: '3', title: value }));
+  for (const [mode, value, title] of [['daily', '  精选 & 合照  ', '精选 & 合照'], ['random', '精选', '精选'], ['daily', '   ', '每日一图']]) {
+    await page.goto(`/${mode}?` + new URLSearchParams({ people: '3', title: value }));
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(title);
     await expect(page).toHaveTitle(new RegExp(` · ${title}$`));
-    await expect(page.getByRole('img', { name: `2026-11-22 的${title}` })).toBeVisible();
-    await expect(page.getByRole('link', { name: '图片直链' })).toHaveAttribute('href', '/api/v1/gallery/daily/image?people=3');
+    await expect(page.getByRole('img', { name: mode === 'daily' ? `2026-11-22 的${title}` : title })).toBeVisible();
+    await expect(page.getByRole('navigation', { name: '图片模式' })).toHaveCount(value.trim() ? 0 : 1);
+    await expect(page.getByRole('button', { name: /筛选/ })).toHaveCount(value.trim() ? 0 : 1);
+    if (mode === 'random') await expect(page.getByRole('button', { name: '换一张' })).toBeEnabled();
+    await expect(page.getByRole('link', { name: '图片直链' })).toHaveAttribute('href', `/api/v1/gallery/${mode}/image?people=3`);
     expect(search).toBe('?people=3');
   }
 });

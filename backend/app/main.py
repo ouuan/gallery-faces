@@ -1252,8 +1252,12 @@ class PhotoDraw(BaseModel):
 
 
 def register_photo_draw(mode):
+    def previous_random(previous: int | None = None):
+        return previous
+
     def selection(reads: MediaReads, people: str = '', match: PeopleMatch = 'any', publishers: str = '',
-                  start: str = '', end: str = '', include_no_faces: bool = False):
+                  start: str = '', end: str = '', include_no_faces: bool = False,
+                  previous=Depends(previous_random if mode == 'random' else lambda: None)):
         ids, accounts = parse_people_publishers(people, publishers)
         bounds = date_bounds(start, end)
         source = list_queries.SourceFilter(accounts, *bounds)
@@ -1262,7 +1266,7 @@ def register_photo_draw(mode):
         def pin(identifier):
             reads.close()
             return pin_public(reads, public_row(identifier), 'image')
-        return photo_draw.resolve(key, (ids, match, source, include_no_faces), pin)
+        return photo_draw.resolve(key, (ids, match, source, include_no_faces), pin, previous=previous)
 
     @app.get(f'/api/v1/gallery/{mode}', name=f'{mode}_photo', response_model=PhotoDraw)
     def photo(picked=Depends(selection)):

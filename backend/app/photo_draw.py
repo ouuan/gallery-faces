@@ -115,12 +115,12 @@ def history_question(filters, last, pin, cropped):
     raise HTTPException(404, '当前筛选下没有可用于史官测验的照片')
 
 
-def resolve(key, filters, pin):
+def resolve(key, filters, pin, *, previous=None):
     for _ in range(5):
         with connect(snapshot=True) as db:
             day = local_day()
             saved = saved_pick(db, key) if key is not None else None
-            last = saved[1] if saved else None
+            last = saved[1] if saved else previous
             current = candidates(db, filters, group_id=last) if saved and saved[0] == day else []
         if current:
             group, representative = current[0]
