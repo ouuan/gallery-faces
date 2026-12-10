@@ -19,7 +19,7 @@ from .security import download_url
 from . import download_accounts, restore_batches
 import time
 from pathlib import Path
-from .db import DATA, connect, init, settings, unknown_face, cleanup_deleted_files, active_reference
+from .db import DATA, connect, init, settings, unknown_face, below_threshold_face, cleanup_deleted_files, active_reference
 from .vision import (
     Vision,
     MODEL_VERSION,
@@ -37,11 +37,13 @@ from .task_queue import priority
 
 def rematch(task):
     started = time.monotonic()
-    refresh_all = task["payload"].get("refresh_all", False)
-    eligible = sa.and_(~model.Face.ignored if refresh_all else unknown_face, model.Face.embedding.is_not(None))
-    if refresh_all:
-        eligible = sa.and_(eligible, sa.func.length(model.Face.embedding) > 0)
+    payload = task['payload']
     while True:
+        eligible = sa.and_(unknown_face, model.Face.embedding.is_not(None))
+        if payload.get('refresh_all'):
+            eligible = sa.and_(~model.Face.ignored, sa.func.length(model.Face.embedding) > 0)
+        elif 'below_threshold' in payload:
+            eligible = sa.or_(eligible, below_threshold_face(payload['below_threshold']))
         with connect(True) as db:
             config = settings(db)
             version = int(config["reference_version"])
@@ -88,9 +90,9 @@ def rematch(task):
                       .values(candidates=result, person_id=saved_person, revision=model.Face.revision + int(person_changed)),
                 )
         with connect(True) as db:
-            if db.execute(
-                sa.select(model.Task.cancel_requested).where(model.Task.id == task['id'])
-            ).fetchone()[0]:
+            current = db.execute(sa.select(model.Task.cancel_requested, model.Task.payload)
+                                 .where(model.Task.id == task['id']).with_for_update()).fetchone()
+            if current['cancel_requested']:
                 raise DetectionCancelled()
             latest = int(settings(db)["reference_version"])
             remaining = db.execute(
@@ -99,6 +101,9 @@ def rematch(task):
             db.execute(
                 sa.update(model.Task).values(processed_version=version, done=model.Task.total).where(model.Task.id == task['id']),
             )
+            if current['payload'] != payload:
+                payload = current['payload']
+                continue
             if latest <= version or not remaining:
                 db.execute(
                     sa.update(model.Task).values(status='done', finished_at=sa.func.statement_timestamp(), stage='已完成').where(model.Task.id == task['id']),

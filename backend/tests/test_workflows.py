@@ -673,6 +673,33 @@ def test_queue_dedup_preserves_position_and_manual_decisions(client, monkeypatch
         assert fixture_sql(conn, "SELECT status FROM tasks").fetchone()[0] == "done"
 
 
+def test_rematch_below_saved_threshold(client):
+    endpoint = '/api/v1/admin/settings/rematch-below-threshold'
+    config = client.get('/api/v1/admin/settings').json()
+    assert client.put('/api/v1/admin/settings', json={**config, 'threshold': 0.6}).status_code == 200
+    with db.connect(True) as conn:
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        targets = []
+        for score, locked, ignored, hidden in [(0.59, False, False, False), (0.6, False, False, False),
+                                               (0.4, True, False, False), (0.4, False, True, False),
+                                               (0.4, False, False, True)]:
+            target = image(conn)
+            targets.append(target)
+            fixture_sql(conn, 'UPDATE faces SET person_id=%s,candidates=%s,locked=%s,ignored=%s WHERE image_id=%s',
+                        (person, jsonb([{'person_id': person, 'score': score}]), locked, ignored, target))
+            if hidden:
+                fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (target,))
+        fixture_sql(conn, "INSERT INTO tasks(kind,image_id) VALUES('rematch',%s)", (targets[0],))
+    running = worker.claim(('rematch',))
+    assert client.post(endpoint).json() == {'images': 1}
+    assert client.post(endpoint).json() == {'images': 1}
+    worker.rematch(running)
+    with db.connect() as conn:
+        assert [tuple(row) for row in fixture_sql(conn, 'SELECT image_id,status FROM tasks')] == [(targets[0], 'done')]
+        assert [row[0] for row in fixture_sql(conn, 'SELECT person_id FROM faces ORDER BY image_id')] == [None] + [person] * 4
+    assert client.post(endpoint).json() == {'images': 0}
+
+
 def test_running_ref_update_reuses_task(client, monkeypatch):
     with db.connect(True) as conn:
         i = image(conn)

@@ -37,7 +37,7 @@ from .open_graph import render_open_graph
 from . import announcements, game_admin, game_boards, game_rooms, list_queries, photo_draw, publisher_avatars, publishers, review_packages, social
 from .review_format import fits
 from .group_index import REVIEW_FLAGS
-from .db import DATA, IMPORT, connect, init, settings, schedule_rematch, cleanup_deleted_files, startup_phase
+from .db import DATA, IMPORT, connect, init, settings, schedule_rematch, schedule_below_threshold_rematch, cleanup_deleted_files, startup_phase
 from .security import download_url, cookie_bytes
 from . import account_management, download_accounts
 from .feed_scope import ImportScope, effective_scope
@@ -2728,6 +2728,12 @@ class SettingsInput(BaseModel):
         if url.username or url.password or any(char.isspace() for char in value):
             raise ValueError("请填写不含用户名、密码或空白字符的完整 HTTP(S) URL")
         return str(url)
+
+
+@app.post("/api/v1/admin/settings/rematch-below-threshold")
+def rematch_below_threshold(_: None = Depends(admin)) -> dict[str, int]:
+    with connect(True) as db:
+        return {'images': schedule_below_threshold_rematch(db)}
 
 
 @app.put("/api/v1/admin/settings")

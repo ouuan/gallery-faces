@@ -5027,6 +5027,28 @@
         }
       }
     },
+    "/api/v1/admin/settings/rematch-below-threshold": {
+      "post": {
+        "summary": "Rematch Below Threshold",
+        "operationId": "rematch_below_threshold_api_v1_admin_settings_rematch_below_threshold_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object",
+                  "title": "Response Rematch Below Threshold Api V1 Admin Settings Rematch Below Threshold Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/duplicates/backfill": {
       "get": {
         "summary": "Duplicate Backfill Status",

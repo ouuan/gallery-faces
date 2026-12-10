@@ -247,6 +247,27 @@ def schedule_rematch(db):
                set_=dict(target_version=task.excluded.target_version)))
 
 
+def below_threshold_face(threshold):
+    best = model.Face.candidates[0]
+    return sa.and_(~model.Face.locked, ~model.Face.ignored, model.Face.person_id == best['person_id'].as_integer(),
+                   best['score'].as_float() < threshold, sa.func.length(model.Face.embedding) > 0)
+
+
+def schedule_below_threshold_rematch(db):
+    config = settings(db)
+    threshold = float(config['threshold'])
+    payload = {'below_threshold': threshold}
+    selected = (sa.select(sa.literal('rematch'), model.Face.image_id, sa.literal(int(config['reference_version'])),
+                          sa.literal(payload, type_=model.Task.payload.type), sa.literal('maintenance'))
+                .join(model.Image, model.Image.id == model.Face.image_id)
+                .where(~model.Image.hidden, below_threshold_face(threshold)).distinct())
+    task = pg_insert(model.Task).from_select(['kind', 'image_id', 'target_version', 'payload', 'tier'], selected)
+    scheduled = task.on_conflict_do_update(index_elements=[model.Task.image_id],
+                    index_where=sa.and_(model.Task.kind == 'rematch', model.Task.status.in_(['queued', 'running'])),
+                    set_=dict(payload=model.Task.payload.concat(task.excluded.payload))).returning(model.Task.id).cte()
+    return db.execute(sa.select(sa.func.count()).select_from(scheduled)).fetchone()[0]
+
+
 def schedule_detection(db, image_id, mode="auto", tier=None):
     from .task_queue import TIERS
     tier = tier or ('single' if mode == 'highres' else 'bulk')

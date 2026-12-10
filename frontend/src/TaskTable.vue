@@ -8,7 +8,7 @@ export interface TaskRecord {
   id: number; kind: string; subtype: string; tier: string; status: string; stage: string; image_id?: number;
   retry_info?: { count: number; task_ids: number[] } | null;
   download_accounts: { platform: string; id: number | null; alias: string | null }[];
-  payload: { platform?: string; source?: string; username?: string; url?: string; directory?: string; start?: string; end?: string; hashtags?: string[]; scope?: Partial<FeedScope>; mode?: string; refresh_all?: boolean };
+  payload: { platform?: string; source?: string; username?: string; url?: string; directory?: string; start?: string; end?: string; hashtags?: string[]; scope?: Partial<FeedScope>; mode?: string; refresh_all?: boolean; below_threshold?: number };
   result: { imported?: number; skipped_existing?: number; skipped_trashed?: number; restored?: number; failed?: number; space_skipped?: number; low_water?: boolean };
   done: number; total: number; speed: number; rounds?: number; cancel_requested?: number;
   created_at?: string; started_at?: string | null; round_started_at?: string | null; finished_at?: string; error?: string;
@@ -29,6 +29,7 @@ const expanded = ref<number | null>(null);
 const expandedScope = computed(() => describeScope(props.tasks.find(task => task.id === expanded.value)?.payload.scope));
 const finishLabels: Record<string, string> = { done: '完成时间', failed: '失败时间', cancelled: '取消时间' };
 function title(task: TaskRecord) {
+  if (task.kind === 'rematch' && !task.payload.refresh_all && task.payload.below_threshold != null) return '重新匹配低于阈值的图片';
   return taskSubtypeLabels[task.subtype] || taskSubtypeLabels[task.kind] || task.kind;
 }
 function target(task: TaskRecord) {

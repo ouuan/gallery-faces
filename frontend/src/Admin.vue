@@ -73,7 +73,8 @@ const route = useRoute(),
   start = ref(""),
   end = ref(""),
   settings = ref<any>(null),
-  savingSettings = ref(false);
+  savingSettings = ref(false),
+  schedulingRematch = ref(false);
 const section = computed(() => String(route.params.section || "import"));
 const taskKinds = ref<string[]>(route.query.kind ? [String(route.query.kind)] : []);
 const taskStatuses = ref<string[]>([]);
@@ -214,6 +215,18 @@ async function taskAction(id: number, action: string) {
     message.error((e as Error).message);
   } finally {
     pendingActions.value.delete(id);
+  }
+}
+async function rematchBelowThreshold() {
+  if (schedulingRematch.value || savingSettings.value) return;
+  schedulingRematch.value = true;
+  try {
+    const { images } = await send('/admin/settings/rematch-below-threshold', {});
+    message.success(images ? `已安排重新匹配 ${images} 张图片，可在任务列表查看进度` : '没有需要重新匹配的图片');
+  } catch (e) {
+    message.error((e as Error).message);
+  } finally {
+    schedulingRematch.value = false;
   }
 }
 async function saveSettings() {
@@ -455,6 +468,9 @@ onUnmounted(() => {
               :max="2"
               :step="0.01"
           /></label>
+          <n-button attr-type="button" :loading="schedulingRematch" :disabled="savingSettings || schedulingRematch"
+            @click="rematchBelowThreshold">重新匹配低于阈值的图片</n-button>
+          <p class="hint">按已保存的最低匹配度筛选已自动认定人物的图片。保留人工标注，不重新检测人脸</p>
           <h2>认脸挑战</h2>
           <label class="field-label">出题最低匹配度<n-input-number
             :value="settings.face_game_threshold === null ? null : Number(settings.face_game_threshold ?? 0.3)"
