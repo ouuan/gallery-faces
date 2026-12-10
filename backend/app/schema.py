@@ -865,7 +865,7 @@ Index('duplicate_visual_words', DuplicateWordList.words, postgresql_using='gin')
 
 
 DEFAULT_SETTINGS = {
-    'reference_version': '0', 'threshold': '0.5', 'margin': '0.1', 'phash_distance': '4',
+    'reference_version': '0', 'threshold': '0.5', 'publisher_threshold': '0.45', 'margin': '0.1', 'phash_distance': '4',
     'aspect_tolerance': '0.01', 'ssim_threshold': '0.98', 'site_title': 'Gallery Faces',
     'agent_review_rules': '', 'detection_threshold': '0.5', 'face_game_threshold': '0.3',
     **{f'og_{field}{locale}': '' for field in ('title', 'description', 'image', 'url') for locale in ('', '_ja')},

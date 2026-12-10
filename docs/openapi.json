@@ -5049,6 +5049,24 @@
         }
       }
     },
+    "/api/v1/admin/settings/apply-above-threshold": {
+      "post": {
+        "summary": "Apply Above Threshold",
+        "operationId": "apply_above_threshold_api_v1_admin_settings_apply_above_threshold_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppliedMatches"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/duplicates/backfill": {
       "get": {
         "summary": "Duplicate Backfill Status",
@@ -6805,6 +6823,32 @@
           "content"
         ],
         "title": "AnnouncementInput"
+      },
+      "AppliedMatches": {
+        "properties": {
+          "faces": {
+            "type": "integer",
+            "title": "Faces"
+          },
+          "image_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Image Ids"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More"
+          }
+        },
+        "type": "object",
+        "required": [
+          "faces",
+          "image_ids",
+          "has_more"
+        ],
+        "title": "AppliedMatches"
       },
       "AttachmentPreview": {
         "properties": {
@@ -13863,6 +13907,13 @@
             "maximum": 1.0,
             "minimum": 0.0,
             "title": "Threshold"
+          },
+          "publisher_threshold": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Publisher Threshold",
+            "default": 0.45
           },
           "margin": {
             "type": "number",

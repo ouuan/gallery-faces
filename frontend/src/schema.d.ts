@@ -1497,6 +1497,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/settings/apply-above-threshold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Apply Above Threshold */
+        post: operations["apply_above_threshold_api_v1_admin_settings_apply_above_threshold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/duplicates/backfill": {
         parameters: {
             query?: never;
@@ -2098,6 +2115,15 @@ export interface components {
             title: string;
             /** Content */
             content: string;
+        };
+        /** AppliedMatches */
+        AppliedMatches: {
+            /** Faces */
+            faces: number;
+            /** Image Ids */
+            image_ids: number[];
+            /** Has More */
+            has_more: boolean;
         };
         /** AttachmentPreview */
         AttachmentPreview: {
@@ -4558,6 +4584,11 @@ export interface components {
             face_game_threshold: number;
             /** Threshold */
             threshold: number;
+            /**
+             * Publisher Threshold
+             * @default 0.45
+             */
+            publisher_threshold: number;
             /** Margin */
             margin: number;
             /** Phash Distance */
@@ -7829,6 +7860,26 @@ export interface operations {
                     "application/json": {
                         [key: string]: number;
                     };
+                };
+            };
+        };
+    };
+    apply_above_threshold_api_v1_admin_settings_apply_above_threshold_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppliedMatches"];
                 };
             };
         };

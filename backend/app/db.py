@@ -247,20 +247,55 @@ def schedule_rematch(db):
                set_=dict(target_version=task.excluded.target_version)))
 
 
-def below_threshold_face(threshold):
+def publisher_people(image_id):
+    image, link, post, account = model.Image, model.ReviewGroupPost, model.Post, model.Account
+    coauthor = sa.func.jsonb_array_elements(post.coauthors).table_valued('value').alias('coauthor')
+    is_coauthor = (sa.select(1).select_from(coauthor).where(
+        sa.func.lower(coauthor.c.value.op('->>')('username')) == sa.func.lower(account.username))
+        .correlate(post, account).exists())
+    return (sa.select(account.person_id).select_from(image).join(link, link.group_id == image.group_id)
+            .join(post, post.id == link.post_id).join(account, sa.and_(account.platform == post.platform, sa.or_(
+                sa.func.lower(account.username) == sa.func.lower(post.author), sa.and_(post.platform == 'instagram', is_coauthor))))
+            .where(image.id == image_id).correlate(model.Face))
+
+
+def meets_minimum(threshold, publisher_threshold):
+    best = model.Face.candidates[0]
+    score = best['score'].as_float()
+    return sa.or_(score >= threshold, sa.and_(score >= publisher_threshold,
+                  best['person_id'].as_integer().in_(publisher_people(model.Face.image_id))))
+
+
+def below_threshold_face(threshold, publisher_threshold):
     best = model.Face.candidates[0]
     return sa.and_(~model.Face.locked, ~model.Face.ignored, model.Face.person_id == best['person_id'].as_integer(),
-                   best['score'].as_float() < threshold, sa.func.length(model.Face.embedding) > 0)
+                   ~meets_minimum(threshold, publisher_threshold), sa.func.length(model.Face.embedding) > 0)
+
+
+def apply_above_threshold(db):
+    config = settings(db)
+    face = model.Face
+    best = face.candidates[0]
+    eligible = sa.and_(unknown_face, sa.func.length(face.embedding) > 0,
+                       meets_minimum(float(config['threshold']), float(config['publisher_threshold'])),
+                       best['score'].as_float() - sa.func.coalesce(face.candidates[1]['score'].as_float(), -1) >= float(config['margin']),
+                       face.image_id.in_(sa.select(model.Image.id).where(~model.Image.hidden)))
+    limit = 200
+    images = [row[0] for row in db.execute(sa.select(face.image_id).where(eligible).distinct().order_by(face.image_id).limit(limit + 1))]
+    updated = db.execute(sa.update(face).where(face.image_id.in_(images[:limit]), eligible)
+                         .values(person_id=best['person_id'].as_integer(), revision=face.revision + 1).returning(face.image_id)).fetchall()
+    return dict(faces=len(updated), image_ids=sorted({row[0] for row in updated}), has_more=len(images) > limit)
 
 
 def schedule_below_threshold_rematch(db):
     config = settings(db)
     threshold = float(config['threshold'])
-    payload = {'below_threshold': threshold}
+    publisher_threshold = float(config['publisher_threshold'])
+    payload = {'below_threshold': threshold, 'publisher_threshold': publisher_threshold}
     selected = (sa.select(sa.literal('rematch'), model.Face.image_id, sa.literal(int(config['reference_version'])),
                           sa.literal(payload, type_=model.Task.payload.type), sa.literal('maintenance'))
                 .join(model.Image, model.Image.id == model.Face.image_id)
-                .where(~model.Image.hidden, below_threshold_face(threshold)).distinct())
+                .where(~model.Image.hidden, below_threshold_face(threshold, publisher_threshold)).distinct())
     task = pg_insert(model.Task).from_select(['kind', 'image_id', 'target_version', 'payload', 'tier'], selected)
     scheduled = task.on_conflict_do_update(index_elements=[model.Task.image_id],
                     index_where=sa.and_(model.Task.kind == 'rematch', model.Task.status.in_(['queued', 'running'])),

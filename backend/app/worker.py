@@ -19,7 +19,7 @@ from .security import download_url
 from . import download_accounts, restore_batches
 import time
 from pathlib import Path
-from .db import DATA, connect, init, settings, unknown_face, below_threshold_face, cleanup_deleted_files, active_reference
+from .db import DATA, connect, init, settings, unknown_face, below_threshold_face, cleanup_deleted_files, active_reference, publisher_people
 from .vision import (
     Vision,
     MODEL_VERSION,
@@ -43,10 +43,11 @@ def rematch(task):
         if payload.get('refresh_all'):
             eligible = sa.and_(~model.Face.ignored, sa.func.length(model.Face.embedding) > 0)
         elif 'below_threshold' in payload:
-            eligible = sa.or_(eligible, below_threshold_face(payload['below_threshold']))
+            eligible = sa.or_(eligible, below_threshold_face(payload['below_threshold'], payload.get('publisher_threshold', payload['below_threshold'])))
         with connect(True) as db:
             config = settings(db)
             version = int(config["reference_version"])
+            publishers = {row[0] for row in db.execute(publisher_people(task['image_id']))}
             refs = db.execute(
                 sa.select(
                     model.ReferenceImage.person_id, model.ReferenceImage.embedding, model.ReferenceImage.model_version
@@ -63,7 +64,7 @@ def rematch(task):
                 raise DetectionCancelled()
             validate_embedding(face["embedding"], face["model_version"])
             result = candidates(face["embedding"], refs)
-            person = automatic_match(result, config)
+            person = automatic_match(result, config, publishers)
             with connect(True) as db:
                 if db.execute(
                     sa.select(model.Task.cancel_requested).where(model.Task.id == task['id'])

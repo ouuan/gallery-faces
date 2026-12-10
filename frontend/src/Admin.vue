@@ -16,6 +16,7 @@ import {
   NCheckbox,
   NInput,
   NSelect,
+  NSlider,
   NTreeSelect,
   NAlert,
   NInputNumber,
@@ -24,6 +25,7 @@ import {
 import NavigationMenu from './NavigationMenu.vue';
 import AdminNavigation, { adminSections } from './AdminNavigation.vue';
 import { api, send } from "./api";
+import type { components } from './schema';
 import { useLibrary } from "./store";
 import { usePageTitle } from "./page-title";
 import FeedSourceFields from './FeedSourceFields.vue';
@@ -74,7 +76,17 @@ const route = useRoute(),
   end = ref(""),
   settings = ref<any>(null),
   savingSettings = ref(false),
-  schedulingRematch = ref(false);
+  schedulingRematch = ref(false),
+  applyingMatches = ref(false),
+  appliedMatches = ref<components['schemas']['AppliedMatches'] | null>(null);
+const matchActionBusy = computed(() => savingSettings.value || schedulingRematch.value || applyingMatches.value);
+const matchThresholds = computed({
+  get: () => [Number(settings.value.publisher_threshold), Number(settings.value.threshold)],
+  set: (values: number[]) => {
+    settings.value.publisher_threshold = Math.min(...values);
+    settings.value.threshold = Math.max(...values);
+  },
+});
 const section = computed(() => String(route.params.section || "import"));
 const taskKinds = ref<string[]>(route.query.kind ? [String(route.query.kind)] : []);
 const taskStatuses = ref<string[]>([]);
@@ -218,7 +230,7 @@ async function taskAction(id: number, action: string) {
   }
 }
 async function rematchBelowThreshold() {
-  if (schedulingRematch.value || savingSettings.value) return;
+  if (matchActionBusy.value) return;
   schedulingRematch.value = true;
   try {
     const { images } = await send('/admin/settings/rematch-below-threshold', {});
@@ -229,8 +241,19 @@ async function rematchBelowThreshold() {
     schedulingRematch.value = false;
   }
 }
+async function applyAboveThreshold() {
+  if (matchActionBusy.value) return;
+  applyingMatches.value = true;
+  try {
+    appliedMatches.value = await send('/admin/settings/apply-above-threshold', {});
+  } catch (e) {
+    message.error((e as Error).message);
+  } finally {
+    applyingMatches.value = false;
+  }
+}
 async function saveSettings() {
-  if (savingSettings.value) return;
+  if (matchActionBusy.value) return;
   savingSettings.value = true;
   const submittedTitle = settings.value.site_title;
   try {
@@ -453,14 +476,12 @@ onUnmounted(() => {
           <p class="muted">
             匹配度不表示准确率。只有同时满足阈值和领先差值时才会自动采用
           </p>
+          <div role="group" aria-label="最低匹配度" class="field-label">
+            <span>最低匹配度 · 发布者 {{ matchThresholds[0].toFixed(2) }} / 普通 {{ matchThresholds[1].toFixed(2) }}</span>
+            <n-slider v-model:value="matchThresholds" range :min="0" :max="1" :step="0.01" :disabled="savingSettings" />
+          </div>
+          <p class="hint">第一候选是任一来源帖的发布者或共同作者时，使用发布者阈值。来源包括同组重复版本</p>
           <label class="field-label"
-            >最低匹配度<n-input-number
-              :value="Number(settings.threshold)"
-              @update:value="settings.threshold = $event"
-              :min="0"
-              :max="1"
-              :step="0.01" /></label
-          ><label class="field-label"
             >领先第二人选的差值<n-input-number
               :value="Number(settings.margin)"
               @update:value="settings.margin = $event"
@@ -468,9 +489,19 @@ onUnmounted(() => {
               :max="2"
               :step="0.01"
           /></label>
-          <n-button attr-type="button" :loading="schedulingRematch" :disabled="savingSettings || schedulingRematch"
-            @click="rematchBelowThreshold">重新匹配低于阈值的图片</n-button>
-          <p class="hint">按已保存的最低匹配度筛选已自动认定人物的图片。保留人工标注，不重新检测人脸</p>
+          <div class="match-actions">
+            <n-button attr-type="button" :loading="applyingMatches" :disabled="matchActionBusy"
+              @click="applyAboveThreshold">应用达标的候选结果</n-button>
+            <n-button attr-type="button" :loading="schedulingRematch" :disabled="matchActionBusy"
+              @click="rematchBelowThreshold">重新匹配低于阈值的图片</n-button>
+          </div>
+          <p class="hint">两项操作均使用已保存的设置。应用直接采用已有候选，每次最多 200 张图片；重新匹配则用最新参考库复查低于阈值的自动认定</p>
+          <div v-if="appliedMatches" class="match-result">
+            <p role="status">本次已应用 {{ appliedMatches.faces }} 张人脸，涉及 {{ appliedMatches.image_ids.length }} 张图片<span v-if="appliedMatches.has_more">。仍有达标图片，再次点击可继续应用</span></p>
+            <div v-if="appliedMatches.image_ids.length" class="match-links" aria-label="本批图片审核链接">
+              <router-link v-for="id in appliedMatches.image_ids" :key="id" :to="{ path: '/admin/review', query: { state: 'image', image: id } }">#{{ id }}</router-link>
+            </div>
+          </div>
           <h2>认脸挑战</h2>
           <label class="field-label">出题最低匹配度<n-input-number
             :value="settings.face_game_threshold === null ? null : Number(settings.face_game_threshold ?? 0.3)"
@@ -503,7 +534,7 @@ onUnmounted(() => {
             type="primary"
             attr-type="submit"
             :loading="savingSettings"
-            :disabled="savingSettings || !settings.site_title?.trim() || settings.detection_threshold == null || settings.face_game_threshold === null || settings.ssim_threshold == null"
+            :disabled="matchActionBusy || !settings.site_title?.trim() || settings.detection_threshold == null || settings.face_game_threshold === null || settings.ssim_threshold == null"
             >保存设置</n-button
           >
         </form>
@@ -522,6 +553,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.match-actions, .match-links { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.match-links { max-height: 15rem; overflow-y: auto; }
 .import-dates { display: grid; gap: 8px; margin-block: 16px; }
 .import-dates :is(.inline-form, .field-label, .hint) { margin: 0; }
 .task-filters {

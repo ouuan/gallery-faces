@@ -338,8 +338,11 @@ def image_phash(im):
     return f"{sum(int(bit) << i for i, bit in enumerate(bits)):016x}"
 
 
-def automatic_match(ranked, config):
-    if ranked and ranked[0]['score'] >= float(config['threshold']):
+def automatic_match(ranked, config, publishers):
+    if not ranked:
+        return None
+    minimum = config['publisher_threshold' if ranked[0]['person_id'] in publishers else 'threshold']
+    if ranked[0]['score'] >= float(minimum):
         runner_up = ranked[1]['score'] if len(ranked) > 1 else -1
         if ranked[0]['score'] - runner_up >= float(config['margin']):
             return ranked[0]['person_id']

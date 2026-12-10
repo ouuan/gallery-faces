@@ -2708,6 +2708,7 @@ class SettingsInput(BaseModel):
     detection_threshold: float = Field(default=0.5, ge=0, le=1)
     face_game_threshold: float = Field(default=0.3, ge=0, le=1)
     threshold: float = Field(ge=0, le=1)
+    publisher_threshold: float = Field(default=0.45, ge=0, le=1)
     margin: float = Field(ge=0, le=2)
     phash_distance: int = Field(ge=0, le=64)
     aspect_tolerance: float = Field(ge=0, le=1)
@@ -2736,6 +2737,19 @@ def rematch_below_threshold(_: None = Depends(admin)) -> dict[str, int]:
         return {'images': schedule_below_threshold_rematch(db)}
 
 
+class AppliedMatches(BaseModel):
+    faces: int
+    image_ids: list[int]
+    has_more: bool
+
+
+@app.post('/api/v1/admin/settings/apply-above-threshold')
+def apply_above_threshold(_: None = Depends(admin)) -> AppliedMatches:
+    from .db import apply_above_threshold as apply_matches
+    with connect(True) as db:
+        return AppliedMatches(**apply_matches(db))
+
+
 @app.put("/api/v1/admin/settings")
 def settings_update(body: SettingsInput, _: None = Depends(admin)):
     values = body.model_dump(exclude_unset=True)
@@ -2744,6 +2758,10 @@ def settings_update(body: SettingsInput, _: None = Depends(admin)):
     if "site_title" in values and not values["site_title"]:
         fail("站点标题不能为空")
     with connect(True) as db:
+        if 'publisher_threshold' not in values:
+            values['publisher_threshold'] = min(float(settings(db)['publisher_threshold']), body.threshold)
+        if values['publisher_threshold'] > body.threshold:
+            fail('发布者最低匹配度不能高于普通最低匹配度', 422)
         for key, value in values.items():
             db.execute(sa.update(model.Setting).values(value=str(value)).where(model.Setting.key == key))
     return {"ok": True}

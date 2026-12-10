@@ -700,6 +700,66 @@ def test_rematch_below_saved_threshold(client):
     assert client.post(endpoint).json() == {'images': 0}
 
 
+def test_publisher_match_across_sources(client, monkeypatch):
+    endpoint = '/api/v1/admin/settings'
+    config = client.get(endpoint).json()
+    assert float(config['publisher_threshold']) == 0.45
+    assert client.put(endpoint, json={**config, 'publisher_threshold': 0.6}).status_code == 422
+    with db.connect(True) as conn:
+        publisher, other = [fixture_sql(conn, 'INSERT INTO people(name) VALUES(%s) RETURNING id', (name,)).fetchone()[0]
+                            for name in ('Publisher', 'Other')]
+        fixture_sql(conn, "INSERT INTO accounts(person_id,platform,username) VALUES(%s,'instagram','ALICE')", (publisher,))
+        first = image(conn, author='unrelated')
+        group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (first,)).fetchone()[0]
+        duplicate = image(conn, group=group, faces=False)
+        post = fixture_sql(conn, 'SELECT post_id FROM sources WHERE image_id=%s', (duplicate,)).fetchone()[0]
+        fixture_sql(conn, "UPDATE posts SET platform='instagram',author='other',coauthors=%s WHERE id=%s",
+                    (jsonb([{'username': 'alice'}]), post))
+        wrong_platform = image(conn, author='alice')
+        primary = image(conn, author='alice')
+        fixture_sql(conn, "UPDATE posts SET platform='instagram' WHERE id=(SELECT post_id FROM sources WHERE image_id=%s)", (primary,))
+        rankings = [[{'person_id': publisher, 'score': 0.45}],
+                    [{'person_id': publisher, 'score': 0.49}, {'person_id': other, 'score': 0.48}],
+                    [{'person_id': other, 'score': 0.49}, {'person_id': publisher, 'score': 0.30}]]
+        fixture_sql(conn, 'UPDATE faces SET candidates=%s', (jsonb(rankings[0]),))
+        for ranked in rankings[1:]:
+            fixture_sql(conn, 'INSERT INTO faces(image_id,box,embedding,model_version,candidates) SELECT image_id,box,embedding,model_version,%s FROM faces WHERE image_id=%s LIMIT 1',
+                        (jsonb(ranked), first))
+    assert client.post(endpoint + '/apply-above-threshold').json() == {'faces': 2, 'image_ids': [first, primary], 'has_more': False}
+    assert client.post(endpoint + '/rematch-below-threshold').json() == {'images': 0}
+    assert client.put(endpoint, json={**config, 'publisher_threshold': 0.46}).status_code == 200
+    assert client.post(endpoint + '/rematch-below-threshold').json() == {'images': 2}
+    monkeypatch.setattr(worker, 'candidates', lambda *_: [{'person_id': other, 'score': 0.75}])
+    worker.step()
+    worker.step()
+    with db.connect() as conn:
+        assert {row[0] for row in fixture_sql(conn, 'SELECT person_id FROM faces WHERE image_id IN (%s,%s)', (first, primary))} == {other}
+        assert fixture_sql(conn, 'SELECT person_id FROM faces WHERE image_id=%s', (wrong_platform,)).fetchone()[0] is None
+    assert worker.automatic_match(rankings[0], config, {publisher}) == publisher
+    assert worker.automatic_match(rankings[0], config, set()) is None
+    assert all(worker.automatic_match(result, config, {publisher}) is None for result in rankings[1:])
+
+
+def test_apply_matches_in_image_batches(client):
+    endpoint = '/api/v1/admin/settings/apply-above-threshold'
+    with db.connect(True) as conn:
+        person = fixture_sql(conn, "INSERT INTO people(name) VALUES('A') RETURNING id").fetchone()[0]
+        targets = [image(conn) for _ in range(201)]
+        fixture_sql(conn, 'INSERT INTO faces(image_id,box,embedding) SELECT image_id,box,embedding FROM faces WHERE image_id=%s', (targets[0],))
+        for column in ['locked', 'ignored']:
+            fixture_sql(conn, f'INSERT INTO faces(image_id,box,embedding,{column}) SELECT image_id,box,embedding,true FROM faces WHERE image_id=%s LIMIT 1', (targets[0],))
+        hidden = image(conn)
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (hidden,))
+        fixture_sql(conn, 'UPDATE faces SET candidates=%s', (jsonb([{'person_id': person, 'score': 0.5}]),))
+    assert client.post(endpoint).json() == {'faces': 201, 'image_ids': targets[:200], 'has_more': True}
+    assert client.post(endpoint).json() == {'faces': 1, 'image_ids': targets[200:], 'has_more': False}
+    assert client.post(endpoint).json() == {'faces': 0, 'image_ids': [], 'has_more': False}
+    with db.connect(True) as conn:
+        assert fixture_sql(conn, 'SELECT count(*) FROM tasks').fetchone()[0] == 0
+        fixture_sql(conn, 'UPDATE faces SET person_id=NULL WHERE image_id < %s', (targets[-1],))
+    assert client.post(endpoint).json() == {'faces': 201, 'image_ids': targets[:200], 'has_more': False}
+
+
 def test_running_ref_update_reuses_task(client, monkeypatch):
     with db.connect(True) as conn:
         i = image(conn)
