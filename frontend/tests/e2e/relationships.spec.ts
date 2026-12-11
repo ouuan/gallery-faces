@@ -2,9 +2,10 @@ import { expect, test } from '@playwright/test';
 import { groupColors } from '../../src/group-colors';
 
 for (const scenario of [
-  { name: 'only an automatic group in common', left: [1, 2], right: [1, 3], expected: 0 },
-  { name: 'a shared explicit color after an automatic group', left: [1, 2], right: [1, 3, 2], expected: 2 },
-  { name: 'only one person with an explicit color', left: [1, 2], right: [1], expected: 1 },
+  { name: 'only an automatic group in common', left: [1, 2], right: [1, 3], expected: 0, sharedNames: '组1' },
+  { name: 'a shared explicit color after an automatic group', left: [1, 2], right: [1, 3, 2], expected: 2, sharedNames: '组1、组2' },
+  { name: 'only one person with an explicit color', left: [1, 2], right: [1], expected: 1, sharedNames: '组1' },
+  { name: 'no shared groups', left: [2], right: [3], expected: 0, sharedNames: '' },
 ]) {
   test(`styles relationship edges with ${scenario.name}`, async ({ page }) => {
     const groups = [null, '#aa3344', '#3355aa'].map((color, index) => ({ id: index + 1, name: `组${index + 1}`, color }));
@@ -19,7 +20,7 @@ for (const scenario of [
     });
     await page.goto('/relationships');
     const line = page.locator('line.ink');
-    const groupLabel = scenario.expected ? `共同分组：组${scenario.expected}` : '';
+    const groupLabel = scenario.sharedNames ? `共同分组：${scenario.sharedNames}` : '';
     await expect(page.locator('.edge title')).toHaveText(`人物1 × 人物2 · 1 张${groupLabel ? ` · ${groupLabel}` : ''}`);
     await expect(page.locator('.edge')).toHaveAccessibleName(`人物1与人物2，同框 1 张${groupLabel ? `，${groupLabel}` : ''}`);
     await expect(line).toHaveAttribute('stroke', groupColors(groups, false).get(scenario.expected) ?? 'var(--muted)');

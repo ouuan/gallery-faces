@@ -108,7 +108,11 @@ const paintView = computed(() => combined.value && combined.value !== drawing.va
   ? viewportRelations(combined.value, ranked.value, width.value, height.value, zoom.value, offset.value, focus.value) : localView.value);
 const useCanvas = computed(() => moving.value || fading.value);
 const settledView = computed<ReturnType<typeof viewportRelations>>(previous => useCanvas.value && previous ? previous : localView.value);
-const drawnLinks = computed(() => settledView.value.links.map(link => ({ ...link, group: edgeGroups.value.get(link.edge) })));
+const drawnLinks = computed(() => settledView.value.links.map(link => {
+  const left = memberships.value.get(link.edge.first), right = memberships.value.get(link.edge.second);
+  const sharedNames = left && right ? left.groups.filter(group => right.ids.has(group.id)).map(group => group.name).join('、') : '';
+  return { ...link, group: edgeGroups.value.get(link.edge), sharedNames };
+}));
 const canvasColors = computed(() => {
   const colors = palette.value;
   const style = getComputedStyle(document.documentElement);
@@ -243,8 +247,8 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
               <canvas v-show="useCanvas" ref="motionCanvas" class="motion-edges" aria-hidden="true" />
               <svg v-if="width" width="100%" height="100%" role="group" aria-label="同框关系">
                 <g v-show="!useCanvas" :transform="useCanvas ? undefined : `translate(${offset.x} ${offset.y}) scale(${zoom})`"><g v-memo="[drawnLinks, selected, highlighted, palette, reducedMotion]">
-                <g v-for="link in drawnLinks" :key="link.edge.first + ':' + link.edge.second" class="edge" :opacity="reducedMotion ? undefined : link.boundaryOpacity" role="button" tabindex="0" :aria-label="`${name(link.edge.first)}与${name(link.edge.second)}，同框 ${link.edge.photos} 张${link.group ? `，共同分组：${link.group.name}` : ''}`" @click="selectEdge(link.edge)" @keydown.enter.prevent="selectEdge(link.edge)" @keydown.space.prevent="selectEdge(link.edge)">
-                  <title>{{ name(link.edge.first) }} × {{ name(link.edge.second) }} · {{ link.edge.photos }} 张{{ link.group ? ` · 共同分组：${link.group.name}` : '' }}</title>
+                <g v-for="link in drawnLinks" :key="link.edge.first + ':' + link.edge.second" class="edge" :opacity="reducedMotion ? undefined : link.boundaryOpacity" role="button" tabindex="0" :aria-label="`${name(link.edge.first)}与${name(link.edge.second)}，同框 ${link.edge.photos} 张${link.sharedNames ? `，共同分组：${link.sharedNames}` : ''}`" @click="selectEdge(link.edge)" @keydown.enter.prevent="selectEdge(link.edge)" @keydown.space.prevent="selectEdge(link.edge)">
+                  <title>{{ name(link.edge.first) }} × {{ name(link.edge.second) }} · {{ link.edge.photos }} 张{{ link.sharedNames ? ` · 共同分组：${link.sharedNames}` : '' }}</title>
                   <line :x1="link.from.x" :y1="link.from.y" :x2="link.to.x" :y2="link.to.y" stroke="transparent" stroke-width="16" />
                   <line class="ink" :class="{ chosen: selected?.first === link.edge.first && selected?.second === link.edge.second }" :x1="link.x1" :y1="link.y1" :x2="link.x2" :y2="link.y2" :stroke="color(link.group?.id)" :stroke-dasharray="link.group == null ? '5 4' : undefined" :opacity="highlighted === null ? edgeOpacity(link.weight, settledView.openness) : highlighted === link.from.id || highlighted === link.to.id ? .85 : .025" :stroke-width=".55 + 5.45 * link.weight ** 1.8" />
                 </g>
