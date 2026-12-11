@@ -10,13 +10,13 @@ import shutil
 import time
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import db as storage
 from .request_guard import client_key
@@ -63,7 +63,7 @@ def reserve(host, digest):
         db.execute(sa.insert(Claim).values(digest=digest, network=network, lease=now + LEASE))
 
 
-def enqueue(digest, content):
+def enqueue(digest, content, person_ids):
     try:
         with Image.open(io.BytesIO(content)) as image:
             if image.format not in ('JPEG', 'PNG', 'WEBP') or image.width * image.height > MAX_PIXELS or getattr(image, 'is_animated', False):
@@ -78,7 +78,10 @@ def enqueue(digest, content):
             deny(408, '上传已超时')
         path.mkdir(mode=0o700, parents=True)
         (path / 'input').write_bytes(content)
-        task_id = db.connection.scalar(sa.insert(Task).values(kind='recognition', tier='interactive', payload={'network': claim['network']}).returning(Task.id))
+        payload = {'network': claim['network']}
+        if person_ids:
+            payload['person_ids'] = sorted(set(person_ids))
+        task_id = db.connection.scalar(sa.insert(Task).values(kind='recognition', tier='interactive', payload=payload).returning(Task.id))
         db.execute(sa.update(Claim).where(Claim.digest == digest).values(task_id=task_id, lease=datetime.now(timezone.utc) + LEASE))
 
 
@@ -112,7 +115,8 @@ class RecognitionStatus(BaseModel):
 
 @router.post('', status_code=202, response_model=RecognitionTicket, openapi_extra={'requestBody': {'required': True, 'content': {
     mime: {'schema': {'type': 'string', 'format': 'binary'}} for mime in ('image/jpeg', 'image/png', 'image/webp')}}})
-async def submit(request: Request, response: Response):
+async def submit(request: Request, response: Response,
+                 person_id: Annotated[list[Annotated[int, Field(gt=0, le=2**63-1)]] | None, Query(max_length=4096)] = None):
     if request.headers.get('x-gallery-request') != '1':
         deny(403, '缺少请求校验')
     token = secrets.token_urlsafe(32)
@@ -125,7 +129,7 @@ async def submit(request: Request, response: Response):
                 if len(content) + len(chunk) > MAX_BYTES:
                     deny(413, '图片超过 10 MiB')
                 content.extend(chunk)
-        await run_in_threadpool(enqueue, digest, content)
+        await run_in_threadpool(enqueue, digest, content, person_id)
     except BaseException as error:
         await run_in_threadpool(abandon, digest)
         if isinstance(error, TimeoutError):
@@ -162,7 +166,7 @@ def poll(response: Response, authorization: str = Header(default='')):
         return {'status': status}
 
 
-def run(task_id):
+def run(task_id, person_ids):
     deadline = time.monotonic() + 60
     def stopped():
         if time.monotonic() >= deadline:
@@ -171,8 +175,11 @@ def run(task_id):
         return cancelled(task_id)
     with storage.connect() as db:
         digest = db.connection.scalar(sa.select(Claim.digest).where(Claim.task_id == task_id))
-        refs = db.execute(sa.select(ReferenceImage.id.label('reference_id'), ReferenceImage.person_id, ReferenceImage.embedding, ReferenceImage.model_version, Person.name)
-            .join(Person, Person.id == ReferenceImage.person_id).where(storage.active_reference, ReferenceImage.model_version == MODEL_VERSION).order_by(ReferenceImage.id)).fetchall()
+        references = sa.select(ReferenceImage.id.label('reference_id'), ReferenceImage.person_id, ReferenceImage.embedding, ReferenceImage.model_version, Person.name).join(Person).where(
+            storage.active_reference, ReferenceImage.model_version == MODEL_VERSION)
+        if person_ids is not None:
+            references = references.where(ReferenceImage.person_id.in_(person_ids))
+        refs = db.execute(references.order_by(ReferenceImage.id)).fetchall()
         threshold = float(storage.settings(db)['detection_threshold'])
     path = directory(digest)
     try:

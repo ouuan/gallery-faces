@@ -667,7 +667,7 @@ def execute(task):
             return True
         if task['kind'] == 'recognition':
             from .recognition import run
-            run(task['id'])
+            run(task['id'], task['payload'].get('person_ids'))
         elif task["kind"] == "detect":
             detect(task)
         elif task["kind"] == "restore":

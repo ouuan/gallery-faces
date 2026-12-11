@@ -7,12 +7,13 @@ from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+import numpy as np
 import sqlalchemy as sa
 from fastapi import HTTPException
 from PIL import Image
 
 from app import db, recognition, worker
-from app.schema import RecognitionClaim, Task
+from app.schema import Person, RecognitionClaim, ReferenceImage, Task
 from test_workflows import client
 
 
@@ -62,6 +63,30 @@ def test_stale_queue(client, tmp_path):
     recognition.sweep()
     assert client.get('/api/v1/face-recognition/status', headers={'Authorization':'Bearer '+token}).json()['status'] == 'cancelled'
     assert not list((tmp_path/'recognition-tmp').iterdir())
+
+
+@pytest.mark.parametrize('scope,expected', [([], [1, 2, 3, 4, 5]), ([6, 6, 2], [2, 6]), ([99], [])])
+def test_person_scope_before_ranking(client, monkeypatch, scope, expected):
+    def embedding(first, second):
+        return np.array([first, second] + [0] * 510, dtype=np.float32).tobytes()
+    with db.connect() as conn:
+        for person_id in range(1, 7):
+            conn.execute(sa.insert(Person).values(id=person_id, name=f'人物 {person_id}'))
+            conn.execute(sa.insert(ReferenceImage).values(person_id=person_id, embedding=embedding(1, person_id),
+                                                        model_version=recognition.MODEL_VERSION))
+    class Detector:
+        def detect(self, *args, **kwargs):
+            return [([2, 4, 4, 6], embedding(1, 0))]
+    monkeypatch.setattr(recognition, 'Vision', Detector)
+    path = '/api/v1/face-recognition'
+    client.cookies.clear()
+    assert client.post(path, params={'person_id': 0}, content=picture()).status_code == 422
+    response = client.post(path, params={'person_id': scope}, content=picture())
+    assert response.status_code == 202, response.text
+    worker.execute(worker.claim())
+    result = client.get(path + '/status', headers={'Authorization': 'Bearer ' + response.json()['token']}).json()
+    assert result['status'] == 'done'
+    assert [row['person_id'] for row in result['faces'][0]['candidates']] == expected
 
 
 @pytest.mark.parametrize('backlog,capacity', [(0,5), (4,3), (16,2)])

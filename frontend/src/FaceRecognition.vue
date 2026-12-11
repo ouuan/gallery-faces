@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NButton, NSpin, NUpload, NUploadDragger, type UploadFileInfo } from 'naive-ui';
 import { Check, ImagePlus, ShieldCheck } from '@lucide/vue';
 import { usePageTitle } from './page-title';
 import RecognitionMatch from './RecognitionMatch.vue';
+import PeopleMultiSelect from './PeopleMultiSelect.vue';
+import { useLibrary } from './store';
 import type { components } from './schema';
 
 usePageTitle('人脸识别');
@@ -23,6 +25,19 @@ function measurePhoto(event: Event) {
 }
 const file = ref<File>(), preview = ref(''), message = ref('');
 const resultFaces = ref<Face[]>();
+const library = useLibrary(), selectedPeople = ref<string[]>([]);
+const peopleState = ref<'loading' | 'ready' | 'error'>('loading');
+async function loadPeople() {
+  peopleState.value = 'loading';
+  try { await library.load(); peopleState.value = 'ready'; }
+  catch { peopleState.value = 'error'; }
+}
+onMounted(loadPeople);
+function selectPeople(values: string[]) {
+  selectedPeople.value = values;
+  resultFaces.value = undefined;
+  if (file.value) message.value = '';
+}
 const faces = computed(() => resultFaces.value ?? []);
 let timer: ReturnType<typeof setTimeout>, controller = new AbortController();
 function reset() {
@@ -62,7 +77,9 @@ async function submit() {
   const signal = controller.signal;
   phase.value = 0; reconnecting.value = false; message.value = '';
   try {
-    const response = await fetch('/api/v1/face-recognition', { method: 'POST', headers: { 'X-Gallery-Request': '1' }, body: file.value, signal });
+    const url = new URL('/api/v1/face-recognition', location.origin);
+    for (const value of selectedPeople.value) url.searchParams.append('person_id', value.slice('person:'.length));
+    const response = await fetch(url, { method: 'POST', headers: { 'X-Gallery-Request': '1' }, body: file.value, signal });
     const data = await response.json().catch(() => null);
     if (signal.aborted) return;
     if (!response.ok) {
@@ -96,9 +113,18 @@ onBeforeUnmount(reset);
             </n-upload-dragger>
             <n-button v-else :disabled="busy">更换照片</n-button>
           </n-upload>
-          <n-button v-if="preview" type="primary" :disabled="busy" @click="submit">开始识别</n-button>
+          <p v-if="preview" class="filename">{{ file?.name }}</p>
         </div>
-        <p v-if="preview" class="filename">{{ file?.name }}</p>
+        <div class="scope-actions">
+          <div class="scope">
+            <div class="scope-label"><span>匹配范围</span><small v-if="selectedPeople.length">已选 {{ selectedPeople.length }} 位人物</small></div>
+            <PeopleMultiSelect aria-label="匹配范围" placeholder="全部人物" :people="library.people" :groups="library.groups"
+              :disabled="busy || peopleState !== 'ready' || !library.people.length" :model-value="selectedPeople" @update:model-value="selectPeople" />
+            <p v-if="peopleState === 'error'" class="scope-note" role="status">人物列表未能加载 <n-button text @click="loadPeople">重试</n-button></p>
+            <p v-else-if="peopleState === 'ready' && !library.people.length" class="scope-note">图库尚未添加人物</p>
+          </div>
+          <n-button v-if="preview" class="submit" type="primary" :disabled="busy" @click="submit">开始识别</n-button>
+        </div>
         <p class="status" role="status">{{ message }}</p>
         <p class="privacy"><ShieldCheck :size="18" aria-hidden="true" /><span>图片和识别结果不会长期保留，但请勿上传私密图片</span></p>
       </section>
@@ -132,7 +158,15 @@ header p { margin-top: 6px; color: var(--muted); }
 .drop svg, small { color: var(--muted); } .drop strong { font-size: 18px; } small { font-size: 13px; }
 .privacy { display: flex; gap: 8px; align-items: flex-start; margin-top: 20px; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .privacy svg { flex: none; margin-top: 2px; }
-.filename, .match p { color: var(--muted); } .filename { font-size: 13px; overflow-wrap: anywhere; margin-top: 8px; }
+.filename, .match p { color: var(--muted); } .filename { font-size: 13px; overflow-wrap: anywhere; }
+.photo { min-width: 0; }
+.scope-actions { display: flex; align-items: flex-start; gap: 12px; margin-top: 20px; }
+.scope { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.scope-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; line-height: 22px; font-weight: 600; }
+.scope-label small { font-weight: 400; }
+.scope-note { color: var(--muted); font-size: 13px; }
+.submit { margin-top: 28px; }
+@media (max-width: 540px) { .scope-actions { flex-direction: column; align-items: stretch; } .submit { margin-top: 0; } }
 .status:not(:empty) { margin-top: 12px; }
 .stage { display: grid; place-items: center; overflow: hidden; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .preview { position: relative; width: fit-content; max-width: 100%; overflow: hidden; }

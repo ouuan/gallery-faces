@@ -4687,7 +4687,9 @@ export type $defs = Record<string, never>;
 export interface operations {
     submit_api_v1_face_recognition_post: {
         parameters: {
-            query?: never;
+            query?: {
+                person_id?: number[] | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4707,6 +4709,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecognitionTicket"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

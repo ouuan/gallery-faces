@@ -1,5 +1,35 @@
 import { test, expect } from '@playwright/test';
 
+test('选定分组后提交范围，清空后恢复全部人物', async ({ page }) => {
+  const group = { id: 1, name: '朋友' };
+  await page.route('**/api/v1/groups', route => route.fulfill({ json: [group] }));
+  await page.route('**/api/v1/people', route => route.fulfill({ json: [
+    { id: 3, name: '人物甲', groups: [group] }, { id: 5, name: '人物乙', groups: [group] }, { id: 7, name: '人物丙', groups: [] },
+  ] }));
+  const scopes: string[][] = [];
+  await page.route(/\/api\/v1\/face-recognition(?:\?|$)/, route => {
+    scopes.push(new URL(route.request().url()).searchParams.getAll('person_id'));
+    return route.fulfill({ status: 202, json: { token: 'test-ticket' } });
+  });
+  await page.route('**/api/v1/face-recognition/status', route => route.fulfill({ json: { status: 'done', faces: [] } }));
+  await page.goto('/face-recognition');
+  const picker = page.getByLabel('匹配范围');
+  await picker.click();
+  await page.locator('.people-cascader-menu .n-cascader-option').filter({ hasText: '朋友' }).locator('.n-checkbox').click();
+  await page.getByRole('heading', { name: '人脸识别' }).click();
+  await expect(page.getByText('已选 2 位人物')).toBeVisible();
+  await page.getByLabel('选择图片').setInputFiles({ name: 'photo.png', mimeType: 'image/png',
+    buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+kvVEAAAAASUVORK5CYII=', 'base64') });
+  const submit = page.getByRole('button', { name: '开始识别' });
+  await submit.click();
+  await expect(page.getByRole('heading', { name: '识别结果' })).toBeVisible({ timeout: 10000 });
+  await picker.hover();
+  await picker.locator('.n-base-clear').click();
+  await expect(page.getByRole('heading', { name: '识别结果' })).toBeHidden();
+  await submit.click();
+  await expect.poll(() => scopes).toEqual([['3', '5'], []]);
+});
+
 for (const width of [390, 1280]) {
   test(`识别上传后轮询并按人脸编号展示 (${width})`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });

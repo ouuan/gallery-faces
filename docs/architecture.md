@@ -149,4 +149,6 @@ Admin endpoints: GET/POST /admin/monitors, PATCH /admin/monitors/{id}, POST /adm
 
 The Chinese site posts a raw JPEG, PNG, or WebP body to `POST /api/v1/face-recognition` with `X-Gallery-Request: 1`. A `202` ticket authorizes `GET /api/v1/face-recognition/status` via the `Authorization: Bearer` header. Do not log tickets, bodies or source addresses in reverse proxy logs for either route, and bypass proxy caching. To reject excess traffic before buffering its upload, disable proxy request buffering for the POST route.
 
+The optional repeated `person_id` query parameter limits matching to those people’s eligible reference images before ranking. Omitting it matches against the whole library. A selected scope with no eligible references returns detected faces with empty candidate lists.
+
 The browser polls every three seconds. Waiting claims expire after 30 seconds without a poll; the worker checks its separate 60-second compute deadline while detecting and matching faces. Finished results expire after five minutes. Only task metadata and a daily keyed network identifier remain. Inputs and results live under `recognition-tmp/` outside the media backup allowlist.
