@@ -15,7 +15,7 @@ test("mobile filter dismissals commit only changed drafts", async ({ page }) => 
   await page.goto("/?match=all&sort=oldest");
   await expect.poll(() => requests.length).toBe(1);
   const drawer = page.getByRole("dialog", { name: "筛选照片", exact: true });
-  const open = () => page.getByRole("button", { name: "筛选", exact: true }).click();
+  const open = () => page.getByRole("button", { name: /^(筛选|已筛选)$/ }).click();
   const params = () => Object.fromEntries(new URL(page.url()).searchParams);
   const apiParams = () => Object.fromEntries(new URLSearchParams(requests.at(-1)));
   const original = { match: "all", sort: "oldest" };
@@ -30,6 +30,7 @@ test("mobile filter dismissals commit only changed drafts", async ({ page }) => 
   await page.mouse.click(375, 400);
   await expect(drawer).toBeHidden();
   const applied = { ...original, start: "2026-01-02T00:00:00Z", include_no_faces: "true" };
+  await expect(page.getByRole("button", { name: "已筛选", exact: true })).toBeVisible();
   await expect.poll(params).toEqual(applied);
   await expect.poll(apiParams).toEqual(applied);
   expect(requests).toHaveLength(2);

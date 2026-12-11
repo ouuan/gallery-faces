@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Images, SlidersHorizontal } from '@lucide/vue';
-import { NButton, NDrawer, NDrawerContent, useMessage } from 'naive-ui';
+import { Images } from '@lucide/vue';
+import { NButton, useMessage } from 'naive-ui';
 import { api, ApiError } from './api';
-import { clearFilters, filterOnlyQuery, fromQuery, hasFilters } from './filters';
-import { rangeError } from './date-range';
-import Filters from './Filters.vue';
+import { filterOnlyQuery, fromQuery, type Filter } from './filters';
+import FilterDrawer from './FilterDrawer.vue';
 import DrawLinkSize from './DrawLinkSize.vue';
 import DetailDialogs from './DetailDialogs.vue';
 import { detailEntryState } from './detail-navigation';
@@ -26,15 +25,11 @@ const title = computed(() => customTitle.value || (props.mode === 'daily' ? '每
 usePageTitle(title);
 const filter = computed(() => fromQuery(route.query));
 const query = computed(() => filterOnlyQuery(filter.value));
-const drawer = ref(false), draft = ref(filter.value);
-function openFilters() {
-  draft.value = filter.value;
-  drawer.value = true;
+function loadFilterOptions() {
   void library.load().catch(cause => message.error(cause.message));
 }
-function applyFilters() {
-  drawer.value = false;
-  void router.push({ path: route.path, query: { ...filterOnlyQuery(draft.value), title: route.query.title } });
+function applyFilters(value: Filter) {
+  void router.push({ path: route.path, query: { ...filterOnlyQuery(value), title: route.query.title } });
 }
 const suffix = computed(() => {
   const params = new URLSearchParams(query.value).toString();
@@ -76,7 +71,7 @@ watch([() => props.mode, suffix], () => load(), { immediate: true });
           :aria-current="mode === tab ? 'page' : undefined">{{ tab === 'random' ? '随机图片' : '每日一图' }}</router-link>
       </nav>
       <div v-if="!customTitle || mode === 'random'" class="draw-actions">
-        <n-button v-if="!customTitle" @click="openFilters"><template #icon><SlidersHorizontal /></template>{{ hasFilters(filter) ? '已筛选' : '筛选' }}</n-button>
+        <FilterDrawer v-if="!customTitle" :model-value="filter" @open="loadFilterOptions" @apply="applyFilters" />
         <n-button v-if="mode === 'random'" type="primary" :disabled="!photo" @click="load(photo?.group_id)">换一张</n-button>
       </div>
     </header>
@@ -101,11 +96,6 @@ watch([() => props.mode, suffix], () => load(), { immediate: true });
     </footer>
   </main>
   <DetailDialogs v-if="route.query.photo || route.query.post" />
-  <n-drawer v-if="!customTitle" v-model:show="drawer" placement="left" width="min(340px, 100vw)" aria-label="筛选照片">
-    <n-drawer-content><Filters v-model="draft" contained @clear="draft = clearFilters(draft)" />
-      <template #footer><n-button type="primary" block :disabled="!!rangeError(draft.start, draft.end)" @click="applyFilters">应用筛选</n-button></template>
-    </n-drawer-content>
-  </n-drawer>
 </template>
 
 <style scoped>

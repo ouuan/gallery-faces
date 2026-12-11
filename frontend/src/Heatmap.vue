@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { NAlert, NButton, NDrawer, NDrawerContent, NRadioButton, NRadioGroup, useMessage } from 'naive-ui';
-import { CalendarDays, SlidersHorizontal } from '@lucide/vue';
+import { NAlert, NButton, NRadioButton, NRadioGroup, useMessage } from 'naive-ui';
+import { CalendarDays } from '@lucide/vue';
 import { api } from './api';
 import { rangeError } from './date-range';
 import { clearFilters, filterOnlyQuery, fromQuery, hasFilters, type Filter } from './filters';
@@ -11,6 +11,7 @@ import { usePageTitle } from './page-title';
 import { useLibrary } from './store';
 import { useLatestRequest } from './use-latest-request';
 import Filters from './Filters.vue';
+import FilterDrawer from './FilterDrawer.vue';
 import HeatmapYear from './HeatmapYear.vue';
 import LoadingOverlay from './LoadingOverlay.vue';
 
@@ -18,7 +19,6 @@ usePageTitle('热力图');
 const route = useRoute(), router = useRouter(), library = useLibrary(), message = useMessage();
 const filter = computed(() => fromQuery(route.query));
 const query = computed(() => new URLSearchParams(filterOnlyQuery(filter.value)).toString());
-const drawer = ref(false), draft = ref(filter.value);
 const metric = ref<Metric>('new_photos');
 const days = shallowRef<HeatmapDay[]>([]), loading = ref(true), error = ref('');
 const range = computed(() => heatmapRange(filter.value.start, filter.value.end, days.value));
@@ -28,8 +28,6 @@ const requests = useLatestRequest();
 const visibleYears = ref(12);
 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 function apply(value: Filter) { return router.push({ path: '/heatmap', query: filterOnlyQuery(value) }); }
-function openFilters() { draft.value = filter.value; drawer.value = true; }
-function closeFilters() { if (drawer.value) { drawer.value = false; void apply(draft.value); } }
 async function load() {
   const signal = requests.start();
   days.value = [];
@@ -54,7 +52,7 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
   <main class="gallery-shell">
     <aside class="desktop-filters"><Filters :model-value="filter" @update:model-value="apply" @clear="apply(clearFilters(filter))" /></aside>
     <div class="gallery-content heatmap">
-      <header class="heat-heading"><h1>热力图</h1><n-button class="mobile-filter" @click="openFilters"><template #icon><SlidersHorizontal /></template>筛选</n-button></header>
+      <header class="heat-heading"><h1>热力图</h1><FilterDrawer button-class="mobile-filter" :model-value="filter" @apply="apply" /></header>
       <div class="heat-tools">
         <n-radio-group v-model:value="metric" aria-label="统计指标" role="radiogroup"><n-radio-button value="new_photos">新照片</n-radio-button><n-radio-button value="posts">帖子</n-radio-button></n-radio-group>
         <div v-if="!loading && !error && range" class="heat-legend" role="group" :aria-label="metric === 'posts' ? '帖子数图例' : '新照片数图例'">
@@ -72,9 +70,6 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
       </div>
     </div>
   </main>
-  <n-drawer :show="drawer" placement="left" width="min(340px, 100vw)" aria-label="筛选照片" @update:show="!$event && closeFilters()">
-    <n-drawer-content><Filters v-model="draft" contained @clear="draft = clearFilters(draft)" /><template #footer><n-button type="primary" block @click="closeFilters">应用筛选</n-button></template></n-drawer-content>
-  </n-drawer>
 </template>
 
 <style scoped>

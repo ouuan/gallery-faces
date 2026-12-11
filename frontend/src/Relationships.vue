@@ -2,8 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, watchPostEffect } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { NAlert, NButton, NDrawer, NDrawerContent, NSelect, useMessage } from 'naive-ui';
-import { ArrowLeft, House, Minus, Network, Plus, SlidersHorizontal } from '@lucide/vue';
-import Filters from './Filters.vue';
+import { ArrowLeft, House, Minus, Network, Plus } from '@lucide/vue';
+import FilterDrawer from './FilterDrawer.vue';
 import PersonSelect from './PersonSelect.vue';
 import { peopleOptions } from './people-cascader';
 import { groupColors } from './group-colors';
@@ -24,7 +24,7 @@ usePageTitle('人物关系图');
 const router = useRouter(), route = useRoute(), library = useLibrary(), message = useMessage();
 const filter = computed(() => fromQuery(route.query));
 const query = computed(() => new URLSearchParams(filterOnlyQuery(filter.value)).toString());
-const drawer = ref(false), draft = ref(filter.value), loading = ref(true), error = ref('');
+const loading = ref(true), error = ref('');
 const data = shallowRef<Graph>({ nodes: [], edges: [] });
 const focus = ref<number | null>(null), selected = shallowRef<Edge | null>(null);
 const viewport = ref<HTMLElement>(), detail = ref<HTMLElement>(), width = ref(0);
@@ -172,7 +172,6 @@ function updatePersonQuery(id: number | null) {
   else query.person = next;
   void router.push({ query });
 }
-function closeDrawer() { if (drawer.value) { drawer.value = false; apply(draft.value); } }
 function selectPerson(id: number | null) {
   if (layoutFocus.value !== focus.value) { prepared.value = []; complete.value = undefined; }
   layoutFocus.value = id;
@@ -231,7 +230,7 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
   <main class="gallery-content relationships">
       <header class="heading"><div class="heading-title"><h1>人物关系图</h1><p class="muted" v-if="!loading && !error">{{ number(data.nodes.length) }} 位人物 · {{ number(data.edges.length) }} 对同框关系</p></div>
         <div class="heading-actions"><n-button v-if="data.nodes.length" aria-label="恢复初始总览" title="恢复初始总览" @click="selectPerson(null)"><template #icon><House /></template></n-button>
-          <n-button @click="draft = filter; drawer = true"><template #icon><SlidersHorizontal /></template>{{ hasFilters(filter) ? '已筛选' : '筛选' }}</n-button></div>
+          <FilterDrawer :model-value="filter" @apply="apply" /></div>
         <div v-if="data.nodes.length" class="person-picker"><PersonSelect v-if="useGroups" :model-value="focus" :grouped-options="groupedOptions" accessible-label="搜索人物" placeholder="搜索人物" @update:model-value="pickPerson" />
           <n-select v-else filterable clearable virtual-scroll placeholder="搜索人物" aria-label="搜索人物" :value="focus" :options="options" @update:value="pickPerson" /></div>
       </header>
@@ -295,7 +294,6 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
       <div v-if="sheetEdge" class="sheet-body"><RelationshipDetail :edge="sheetEdge" :people="people" :filter="filter" @focus="selectPerson" /></div>
     </n-drawer-content>
   </n-drawer>
-  <n-drawer :show="drawer" placement="left" width="min(340px, 100vw)" aria-label="筛选照片" @update:show="!$event && closeDrawer()"><n-drawer-content><Filters v-model="draft" contained @clear="draft = clearFilters(draft)" /><template #footer><n-button type="primary" block @click="closeDrawer">应用筛选</n-button></template></n-drawer-content></n-drawer>
 </template>
 
 <style scoped>

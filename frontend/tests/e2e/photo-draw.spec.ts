@@ -177,12 +177,16 @@ test('draw filters apply, carry over to random, and clear', async ({ page }) => 
   await page.goto('/daily');
   await page.getByRole('button', { name: '筛选', exact: true }).click();
   await page.getByRole('checkbox', { name: '包含无人脸图片' }).check();
-  await page.getByRole('button', { name: '应用筛选' }).click();
+  await expect(page).toHaveURL('/daily');
+  await page.mouse.click(375, 420);
+  await expect(page).toHaveURL('/daily?include_no_faces=true');
   await page.getByRole('navigation', { name: '图片模式' }).getByRole('link', { name: '随机图片' }).click();
   await expect(page.getByRole('link', { name: '图片直链' })).toHaveAttribute('href', '/api/v1/gallery/random/image?include_no_faces=true');
   await page.getByRole('button', { name: '已筛选' }).click();
   await page.getByRole('button', { name: '清空', exact: true }).click();
-  await page.getByRole('button', { name: '应用筛选' }).click();
+  await expect(page).toHaveURL('/random?include_no_faces=true');
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL('/random');
   await expect(page.getByRole('link', { name: '图片直链' })).toHaveAttribute('href', '/api/v1/gallery/random/image');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('随机图片');
 });

@@ -74,7 +74,7 @@ test('mobile drawer applies filters and a day can be selected without page overf
   await fixture(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/heatmap?${bounds}`);
-  await page.getByRole('button', { name: '筛选', exact: true }).click();
+  await page.getByRole('button', { name: '已筛选', exact: true }).click();
   const drawer = page.getByRole('dialog', { name: '筛选照片' });
   await drawer.getByRole('checkbox', { name: '包含无人脸图片' }).check();
   await drawer.getByRole('button', { name: '应用筛选' }).click();

@@ -1,6 +1,6 @@
 export const ja = import.meta.env.MODE === 'ja';
 const messages: Record<string, string> = {
-  '筛选照片':'投稿を絞り込む', '清空':'クリア', '照片中的人物':'写真に写っている人物',
+  '筛选照片':'投稿を絞り込む', '筛选':'絞り込み', '已筛选':'絞り込み中', '应用筛选':'絞り込みを適用', '清空':'クリア', '照片中的人物':'写真に写っている人物',
   '尚未添加人物':'人物が登録されていません', '选择分组或搜索人物':'人物を選択・検索',
   '人物匹配方式':'人物の絞り込み条件', '任一入镜':'誰か一人以上', '全部同框':'全員一緒',
   '是否包含其他人物':'他の人物を含めるか', '仅限所选':'選んだ人だけ', '可含他人':'他の人も可',
@@ -20,4 +20,6 @@ const messages: Record<string, string> = {
   '共同作者':'共同投稿者',
   '主题':'テーマ', '跟随系统':'システム', '浅色':'ライト', '深色':'ダーク',
 };
-export const t = (text: string, fallback = text) => ja ? messages[text] || fallback : text;
+export type Locale = 'zh' | 'ja';
+export const translate = (text: string, locale: Locale, fallback = text) => locale === 'ja' ? messages[text] || fallback : text;
+export const t = (text: string, fallback = text) => translate(text, ja ? 'ja' : 'zh', fallback);

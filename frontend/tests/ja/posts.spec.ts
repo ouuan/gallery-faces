@@ -29,7 +29,10 @@ for (const width of [320, 1280]) {
       expect(embed!.x).toBe(timeline!.x);
       expect(embed!.width).toBe(timeline!.width);
     }
-    if (width <= 900) await page.getByRole('button',{name:'絞り込み',exact:true}).click();
+    if (width <= 900) {
+      await expect(page.getByRole('button',{name:'絞り込み中',exact:true})).toBeVisible();
+      await page.getByRole('button',{name:'絞り込み中',exact:true}).click();
+    }
     const filters = page.locator('.filters:visible');
     const modes = filters.getByRole('radiogroup', {name:'人物の絞り込み条件'});
     const others = filters.getByRole('radiogroup', {name:'他の人物を含めるか'});

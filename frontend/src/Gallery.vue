@@ -6,11 +6,8 @@ import {
   NAlert,
   NButton,
   NSelect,
-  NDrawer,
-  NDrawerContent,
 } from "naive-ui";
 import {
-  SlidersHorizontal,
   Images,
   Download,
   Check,
@@ -19,8 +16,9 @@ import { useLibrary } from "./store";
 import { usePageTitle } from "./page-title";
 import { api, type Photo } from "./api";
 import SocialTime from './SocialTime.vue';
-import { feedHref, hasFilters, clearFilters, emptyFilter, fromQuery, toQuery, type Filter } from "./filters";
+import { feedHref, hasFilters, clearFilters, fromQuery, toQuery, type Filter } from "./filters";
 import Filters from "./Filters.vue";
+import FilterDrawer from "./FilterDrawer.vue";
 import DetailDialogs from "./DetailDialogs.vue";
 import { detailEntryState } from './detail-navigation';
 import { useMasonry } from "./use-masonry";
@@ -30,7 +28,6 @@ const store = useLibrary(),
 const postOpen = computed(() => route.name === 'gallery-post');
 usePageTitle(() => postOpen.value ? '帖子详情' : '照片库');
 const filter = computed(() => fromQuery(route.query)),
-  draft = ref(emptyFilter()),
   drawer = ref(false),
   layout = ref(localStorage.getItem("layout") || "masonry");
 const photos = ref<Photo[]>([]),
@@ -155,17 +152,8 @@ async function load(more = false) {
     if (version === requestVersion) loading.value = false;
   }
 }
-function openFilters() {
-  draft.value = JSON.parse(JSON.stringify(filter.value));
-  drawer.value = true;
-}
 function apply(f: Filter, keepScope = true) {
   router.push({ query: { ...toQuery(f), ...(keepScope ? relationScope.value : {}) } });
-}
-function applyAndCloseFilters() {
-  if (!drawer.value) return;
-  apply(draft.value);
-  drawer.value = false;
 }
 function open(photo: Photo) {
   router.push({
@@ -230,9 +218,7 @@ onUnmounted(() => {
               <Download :size="18" aria-hidden="true" />
               <span class="gallery-download-label">下载</span>
             </n-button>
-            <n-button class="mobile-filter" @click="openFilters"
-              ><template #icon><SlidersHorizontal /></template>筛选</n-button
-            >
+            <FilterDrawer button-class="mobile-filter" :model-value="filter" @open="drawer = true" @close="drawer = false" @apply="apply" />
           </div>
           <div class="gallery-view-controls">
             <n-select
@@ -332,24 +318,6 @@ onUnmounted(() => {
       </div>
     </div>
   </main>
-  <n-drawer
-    :show="drawer"
-    placement="left"
-    width="min(340px, 100vw)"
-    aria-label="筛选照片"
-    @update:show="!$event && applyAndCloseFilters()"
-    ><n-drawer-content
-      ><Filters v-model="draft" contained @clear="draft = clearFilters(draft)" /><template
-        #footer
-        ><n-button
-          type="primary"
-          block
-          @click="applyAndCloseFilters"
-          >应用筛选</n-button
-        ></template
-      ></n-drawer-content
-    ></n-drawer
-  >
   <DetailDialogs :photos="photos" :query="galleryQuery" @present="photoDialogPresent = $event" />
   <router-view />
 </template>
