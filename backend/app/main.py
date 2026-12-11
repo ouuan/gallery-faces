@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field, HttpUrl, TypeAdapter, field_validator, mo
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from . import face_draw, schema as model
+from . import draw_crop, face_draw, schema as model
 from .open_graph import render_open_graph
 from . import announcements, game_admin, game_boards, game_rooms, list_queries, photo_draw, publisher_avatars, publishers, review_packages, social
 from .review_format import fits
@@ -1251,6 +1251,9 @@ class PhotoDraw(BaseModel):
     image_url: str
 
 
+DrawDimension = Annotated[int | None, Query(ge=1, le=10000, description='Target size in pixels; never upscale')]
+
+
 def register_photo_draw(mode):
     def previous_random(previous: int | None = None):
         return previous
@@ -1266,11 +1269,14 @@ def register_photo_draw(mode):
         def pin(identifier):
             reads.close()
             return pin_public(reads, public_row(identifier), 'image')
-        return photo_draw.resolve(key, (ids, match, source, include_no_faces), pin, previous=previous)
+        def pick():
+            return photo_draw.resolve(key, (ids, match, source, include_no_faces), pin, previous=previous)
+        return pick, ids
 
     @app.get(f'/api/v1/gallery/{mode}', name=f'{mode}_photo', response_model=PhotoDraw)
-    def photo(picked=Depends(selection)):
-        day, group, (variant, _, row) = picked
+    def photo(options=Depends(selection)):
+        pick, _ = options
+        day, group, (variant, _, row) = pick()
         return PhotoDraw(date=day, group_id=group, image_url=variant_url(row, variant))
 
     @app.get(f'/api/v1/gallery/{mode}/image', name=f'{mode}_image', response_class=FileResponse, responses={
@@ -1278,8 +1284,15 @@ def register_photo_draw(mode):
         404: {'description': 'No matching public photo is available'},
         503: {'description': 'Media temporarily unavailable; retry later'},
     })
-    def image(picked=Depends(selection)):
-        _, _, (variant, path, row) = picked
+    def image(width: DrawDimension = None, height: DrawDimension = None, options=Depends(selection)):
+        pick, selected = options
+        _, _, (variant, path, row) = pick()
+        if width is not None or height is not None:
+            result = draw_crop.render(path, width, height, (row['width'], row['height']), selected,
+                                      lambda: photo_draw.crop_faces(row['id']))
+            if result is not None:
+                content, content_type = result
+                return Response(content, media_type=content_type)
         return FileResponse(path, media_type=media_type(row, variant))
 
 

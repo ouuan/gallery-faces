@@ -6041,6 +6041,10 @@ export interface operations {
     daily_image_api_v1_gallery_daily_image_get: {
         parameters: {
             query?: {
+                /** @description Target size in pixels; never upscale */
+                width?: number | null;
+                /** @description Target size in pixels; never upscale */
+                height?: number | null;
                 people?: string;
                 match?: "any" | "all" | "exact" | "subset";
                 publishers?: string;
@@ -6128,6 +6132,10 @@ export interface operations {
     random_image_api_v1_gallery_random_image_get: {
         parameters: {
             query?: {
+                /** @description Target size in pixels; never upscale */
+                width?: number | null;
+                /** @description Target size in pixels; never upscale */
+                height?: number | null;
                 people?: string;
                 match?: "any" | "all" | "exact" | "subset";
                 publishers?: string;

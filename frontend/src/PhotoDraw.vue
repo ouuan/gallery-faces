@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Images, Link, SlidersHorizontal } from '@lucide/vue';
+import { Images, SlidersHorizontal } from '@lucide/vue';
 import { NButton, NDrawer, NDrawerContent, useMessage } from 'naive-ui';
 import { api, ApiError } from './api';
 import { clearFilters, filterOnlyQuery, fromQuery, hasFilters } from './filters';
 import { rangeError } from './date-range';
 import Filters from './Filters.vue';
+import DrawLinkSize from './DrawLinkSize.vue';
 import DetailDialogs from './DetailDialogs.vue';
 import { detailEntryState } from './detail-navigation';
 import { useLibrary } from './store';
@@ -39,6 +40,7 @@ const suffix = computed(() => {
   const params = new URLSearchParams(query.value).toString();
   return params ? `?${params}` : '';
 });
+const directLink = computed(() => `/api/v1/gallery/${props.mode}/image${suffix.value}`);
 const latest = useLatestRequest();
 const photo = ref<components['schemas']['PhotoDraw'] | null>(null);
 const imageLoaded = ref(false);
@@ -94,7 +96,7 @@ watch([() => props.mode, suffix], () => load(), { immediate: true });
         </router-link>
         <router-link v-else-if="error" :to="{ path: '/', query }">返回图库</router-link>
         <a v-else role="link" aria-disabled="true"><Images :size="17" aria-hidden="true" />查看图片详情</a>
-        <a :href="`/api/v1/gallery/${mode}/image${suffix}`"><Link :size="17" aria-hidden="true" />图片直链</a>
+        <DrawLinkSize :href="directLink" />
       </nav>
     </footer>
   </main>
@@ -121,7 +123,7 @@ nav a { gap: 6px; min-height: 44px; }
 .draw-picture { position: relative; display: grid; place-items: center; height: clamp(240px, calc(100svh - var(--site-header-height) - 220px), 1000px); margin-block: 16px 8px; }
 .draw-picture img { display: block; max-width: 100%; max-height: 100%; min-height: 0; border-radius: 4px; }
 .draw-meta { flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.draw-meta nav { gap: 16px; margin-inline-start: auto; }
+.draw-meta nav { flex-wrap: wrap; justify-content: flex-end; gap: 0 16px; max-width: 100%; margin-inline-start: auto; }
 .draw-meta a { color: inherit; }
 .draw-meta a[aria-disabled=true] { cursor: default; text-decoration: none; }
 .draw-message { text-align: center; color: var(--muted); }

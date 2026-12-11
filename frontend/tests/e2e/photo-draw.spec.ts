@@ -1,5 +1,82 @@
 import { expect, test } from '@playwright/test';
 
+for (const [mode, viewport] of [['random', 390], ['daily', 1280]] as const) {
+  test(`${mode} configures a sized direct link without changing the displayed photo`, async ({ page, context }) => {
+    await page.setViewportSize({ width: viewport, height: 844 });
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const draws: string[] = [];
+    let mediaRequests = 0;
+    await page.route('**/api/v1/**', route => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith(`/${mode}`)) {
+        draws.push(url.search);
+        return route.fulfill({ json: { date: '2026-12-01', group_id: 7, image_url: '/api/v1/media/7' } });
+      }
+      if (url.pathname.endsWith('/media/7')) {
+        mediaRequests++;
+        return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20" />' });
+      }
+      return route.fulfill({ json: {} });
+    });
+    const imageLink = `/api/v1/gallery/${mode}/image?people=3`;
+    const original = `/${mode}?people=3&width=20&height=20`;
+    await page.goto(original);
+    await expect(page.locator('.draw-picture')).toHaveAttribute('aria-busy', 'false');
+    const directLink = page.getByRole('link', { name: '图片直链', exact: true });
+    await expect(directLink).toHaveAttribute('href', imageLink);
+    await directLink.focus();
+    await directLink.press('Enter');
+    const dialog = page.getByRole('dialog', { name: '直链目标尺寸' });
+    const link = dialog.getByRole('link', { name: '打开图片直链' });
+    const base = new URL(imageLink, page.url()).href;
+    await expect(link).toHaveAttribute('href', base);
+    const hint = dialog.locator('.size-hint');
+    await expect(hint).toHaveText('未填写尺寸：返回原图，不裁剪、不缩放');
+    const width = dialog.getByRole('textbox', { name: '宽度（px）' });
+    const height = dialog.getByRole('textbox', { name: '高度（px）' });
+    await width.fill('10001');
+    await width.press('Tab');
+    await expect(link).toHaveAttribute('href', `${base}&width=10000`);
+    await expect(hint).toHaveText('宽度目标 10000 px：保留全图，按需缩小，不会放大');
+    await height.fill('99.7');
+    await dialog.getByRole('button', { name: '复制链接' }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`${base}&width=10000&height=100`);
+    await expect(hint).toHaveText('目标尺寸 10000 × 100 px：先按此比例裁剪，再按需缩小，不会放大');
+    await width.fill('');
+    await width.press('Enter');
+    await expect(link).toHaveAttribute('href', `${base}&height=100`);
+    await expect(hint).toHaveText('高度目标 100 px：保留全图，按需缩小，不会放大');
+    await context.route('**/gallery/*/image?*', route => route.fulfill({ body: 'image' }));
+    const opened = page.waitForEvent('popup');
+    await link.click();
+    const popup = await opened;
+    await expect(popup).toHaveURL(`${base}&height=100`);
+    await popup.close();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(directLink).toBeFocused();
+    await expect(page).toHaveURL(original);
+    await expect(page.getByRole('link', { name: '图片直链', exact: true })).toHaveAttribute('href', imageLink);
+    expect(draws).toEqual(['?people=3']);
+    expect(mediaRequests).toBe(1);
+  });
+}
+
+test('a long direct link keeps the size controls visible and supports manual copying', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+  await page.route('**/api/v1/**', route => route.fulfill({ json: {} }));
+  const filters = new URLSearchParams({ publishers: Array.from({ length: 100 }, (_, index) => `x:account_${index}`).join(',') });
+  await page.goto(`/daily?${filters}`);
+  await page.getByRole('link', { name: '图片直链', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '直链目标尺寸' });
+  await dialog.getByRole('button', { name: '复制链接' }).click();
+  await expect(page.getByText('复制失败，请检查浏览器剪贴板权限')).toBeVisible();
+  await expect(dialog.getByRole('textbox', { name: '图片直链' })).toHaveCount(0);
+  for (const name of ['宽度（px）', '高度（px）']) await expect(dialog.getByRole('textbox', { name })).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByRole('link', { name: '打开图片直链' })).toBeInViewport({ ratio: 1 });
+});
+
 for (const [mode, label, width] of [['daily', '每日一图', 390], ['random', '随机图片', 1280]] as const) {
   test(`${mode} links preserve the selected filters at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });

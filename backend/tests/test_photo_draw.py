@@ -2,8 +2,10 @@ from postgres_fixture import fixture_sql
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
+from io import BytesIO
 
 from fastapi import HTTPException
+from PIL import Image
 
 from app import db, main, photo_draw
 from test_workflows import client, image
@@ -19,6 +21,58 @@ def photo(conn, **kwargs):
     fixture_sql(conn, 'UPDATE images SET filename=%s WHERE id=%s', (name, identifier))
     (db.DATA / 'images' / name).write_bytes(name.encode())
     return identifier
+
+
+def test_sized_draws_crop_selected_visible_faces_and_keep_daily_identity(client):
+    with db.connect(True) as conn:
+        identifier = photo(conn)
+        filename = f'{identifier}.png'
+        fixture_sql(conn, 'UPDATE images SET width=100, height=40, filename=%s', (filename,))
+        fixture_sql(conn, "INSERT INTO people(name) VALUES ('Alice'), ('Bob')")
+        fixture_sql(conn, 'UPDATE faces SET person_id=1, box=ARRAY[75,10,10,10]')
+        fixture_sql(conn, 'INSERT INTO faces(image_id,person_id,box,ignored) VALUES (%s,2,ARRAY[5,10,20,20],false), (%s,1,ARRAY[5,5,30,30],true)', (identifier, identifier))
+    source = Image.new('RGBA', (100, 40), (200, 0, 0, 255))
+    source.paste((0, 100, 200, 128), (50, 0, 100, 40))
+    path = db.DATA / 'images' / filename
+    source.save(path)
+    for endpoint in (DAILY, RANDOM):
+        link = endpoint + '/image'
+        for person, expected in [('1', (0, 100, 200, 128)), ('2', (200, 0, 0, 255))]:
+            response = client.get(link, params=dict(people=person, width=10000, height=10000))
+            assert response.headers['cache-control'] == 'no-store'
+            assert response.headers['content-type'] == 'image/png'
+            with Image.open(BytesIO(response.content)) as cropped:
+                assert cropped.size == (40, 40) and cropped.getpixel((20, 20)) == expected
+        for query, size in [({'width': 50}, (50, 20)), ({'height': 1}, (3, 1)), ({'width': 12, 'height': 8}, (12, 8))]:
+            response = client.get(link, params={'people': '1', **query})
+            assert Image.open(BytesIO(response.content)).size == size
+        assert client.get(link, params=dict(people='1', width=10000)).content == path.read_bytes()
+        assert client.get(endpoint, params=dict(people='1', width=1, height=1)).json()['group_id'] == identifier
+    with db.connect() as conn:
+        assert fixture_sql(conn, 'SELECT count(*) FROM daily_picks').fetchone()[0] == 2
+
+
+def test_invalid_image_dimensions_rejected_before_drawing(client):
+    for endpoint in (DAILY, RANDOM):
+        for key in ('width', 'height'):
+            for value in ('0', '10001', '1.5', 'invalid'):
+                assert client.get(endpoint + '/image', params={key: value}).status_code == 422
+
+
+def test_sized_draw_uses_available_thumbnail_and_scales_face_coordinates(client):
+    with db.connect(True) as conn:
+        identifier = photo(conn)
+        fixture_sql(conn, 'UPDATE images SET width=1000, height=400, original_lost=true')
+        fixture_sql(conn, 'UPDATE faces SET box=ARRAY[820,120,50,50]')
+    name = f'{identifier}.jpg'
+    (db.DATA / 'images' / name).unlink()
+    thumbnail = Image.new('RGB', (100, 40), 'red')
+    thumbnail.paste('blue', (55, 0, 100, 40))
+    thumbnail.save(db.DATA / 'thumbs' / name)
+    response = client.get(DAILY + '/image?width=100&height=100')
+    assert response.status_code == 200
+    with Image.open(BytesIO(response.content)) as cropped:
+        assert cropped.size == (40, 40) and cropped.getpixel((20, 20))[2] > 240
 
 
 def test_rotation_persistence_and_bytes(client, monkeypatch):

@@ -2120,6 +2120,46 @@
         "operationId": "daily_image_api_v1_gallery_daily_image_get",
         "parameters": [
           {
+            "name": "width",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 10000,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Target size in pixels; never upscale",
+              "title": "Width"
+            },
+            "description": "Target size in pixels; never upscale"
+          },
+          {
+            "name": "height",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 10000,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Target size in pixels; never upscale",
+              "title": "Height"
+            },
+            "description": "Target size in pixels; never upscale"
+          },
+          {
             "name": "people",
             "in": "query",
             "required": false,
@@ -2334,6 +2374,46 @@
         "summary": "Random Image",
         "operationId": "random_image_api_v1_gallery_random_image_get",
         "parameters": [
+          {
+            "name": "width",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 10000,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Target size in pixels; never upscale",
+              "title": "Width"
+            },
+            "description": "Target size in pixels; never upscale"
+          },
+          {
+            "name": "height",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 10000,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Target size in pixels; never upscale",
+              "title": "Height"
+            },
+            "description": "Target size in pixels; never upscale"
+          },
           {
             "name": "people",
             "in": "query",

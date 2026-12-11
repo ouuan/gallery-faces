@@ -17,6 +17,12 @@ def local_day():
     return date.today()
 
 
+def crop_faces(image_id):
+    with connect() as db:
+        query = sa.select(model.Face.box, model.Face.person_id).where(model.Face.image_id == image_id, ~model.Face.ignored)
+        return [tuple(row) for row in db.execute(query)]
+
+
 def saved_pick(db, key):
     row = db.execute(sa.select(model.DailyPick.day, model.DailyPick.group_id).where(model.DailyPick.filter_key == key)).fetchone()
     return tuple(row) if row else None
