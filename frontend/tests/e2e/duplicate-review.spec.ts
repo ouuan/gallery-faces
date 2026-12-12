@@ -86,6 +86,12 @@ test('compares post IDs and previews both images in place', async ({ page }) => 
   const merge = page.getByRole('button', { name: '合并为一组' });
   const panel = page.locator('.duplicate-image').first();
   const initialHeight = (await panel.boundingBox())!.height;
+  await expect(compare).toHaveAttribute('aria-keyshortcuts', 'c');
+  await page.keyboard.down('c');
+  await expect(left).toBeVisible(); await expect(right).toBeHidden();
+  await page.keyboard.up('c');
+  await expect(left).toBeHidden(); await expect(right).toBeVisible();
+  await expect(left).toBeVisible(); await expect(right).toBeVisible();
   await compare.hover();
   await page.mouse.down();
   await expect(left).toBeVisible(); await expect(right).toBeHidden();

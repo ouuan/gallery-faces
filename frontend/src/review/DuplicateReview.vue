@@ -89,6 +89,7 @@ const postRelation = computed(() => {
   return '不同帖子';
 });
 const pair = useTemplateRef('pair');
+const compareButton = useTemplateRef('compareButton');
 const preview = ref<'left' | 'right' | null>(null);
 watch([row, blocked, detailOpen, menuOpen], () => { preview.value = null; });
 const people = (image: CandidateImage) => image.people.map(p => p.name).join("、") || "未知人物";
@@ -172,6 +173,7 @@ function moveGroup(index: number) {
   }
 }
 useReviewShortcuts({
+  c: { run: () => compareButton.value?.holdShortcut(), enabled: () => row.value?.images.length === 2 },
   arrowleft: { run: () => moveGroup(current.value - 1), enabled: () => canGoBack.value },
   arrowright: { run: () => moveGroup(current.value + 1), enabled: () => canGoForward.value },
   m: { run: () => decide("merge") },
@@ -259,7 +261,9 @@ async function decide(action: Action) {
           <template v-else-if="row.score != null"> · 历史分数 {{ row.score.toFixed(3) }}</template>
         </span>
       </div>
-      <CompareButton v-model="preview" @restore="pair?.animateReturn()" :disabled="blocked || row.images.length !== 2" />
+      <CompareButton ref="compareButton" v-model="preview" @restore="pair?.animateReturn()" :disabled="blocked || row.images.length !== 2" aria-keyshortcuts="c">
+        <kbd class="shortcut-key" aria-hidden="true">C</kbd>
+      </CompareButton>
     </div>
     <ComparisonPair ref="pair" :alignment="row.alignment" v-slot="{ image, index }" :images="images" :urls="imageUrls" :failed="failedImages" :preview="preview" label="重复图片候选" @failed-image="failedImages.add($event)">
       <div class="duplicate-metadata">
