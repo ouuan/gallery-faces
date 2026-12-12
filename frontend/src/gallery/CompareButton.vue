@@ -4,6 +4,7 @@ import { NButton } from 'naive-ui';
 import { Layers2 } from '@lucide/vue';
 
 defineProps<{ disabled?: boolean }>();
+const emit = defineEmits<{ restore: [] }>();
 const preview = defineModel<'left' | 'right' | null>({ required: true });
 let timer: ReturnType<typeof setTimeout> | undefined;
 function reset() {
@@ -21,7 +22,10 @@ function hold(event: PointerEvent | KeyboardEvent) {
 function release() {
   if (preview.value !== 'left') return;
   preview.value = 'right';
-  timer = setTimeout(reset, 1000);
+  timer = setTimeout(() => {
+    reset();
+    emit('restore');
+  }, 1000);
 }
 watch(preview, side => { if (!side) clearTimeout(timer); });
 onMounted(() => window.addEventListener('blur', reset));

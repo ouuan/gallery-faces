@@ -14,9 +14,9 @@ test('keeps all corners in a common frame in both comparison orders', () => {
 });
 
 test('distinguishes horizontal and vertical reflection from subsequent rotation', () => {
-  expect(comparisonGeometry([left, right], [-1, 0, 0, 1, 80, 0])).toMatchObject({ mirror: '水平镜像', degrees: 0 });
-  expect(comparisonGeometry([left, right], [1, 0, 0, -1, 0, 60])).toMatchObject({ mirror: '垂直镜像', degrees: 0 });
+  expect(comparisonGeometry([left, right], [-1, 0, 0, 1, 80, 0])).toMatchObject({ mirror: 'horizontal', degrees: 0 });
+  expect(comparisonGeometry([left, right], [1, 0, 0, -1, 0, 60])).toMatchObject({ mirror: 'vertical', degrees: 0 });
   const rad = Math.PI / 6;
   const matrix: Matrix = [-Math.cos(rad), -Math.sin(rad), -Math.sin(rad), Math.cos(rad), 50, 50];
-  expect(comparisonGeometry([left, right], matrix)).toMatchObject({ mirror: '水平镜像', degrees: 30 });
+  expect(comparisonGeometry([left, right], matrix)).toMatchObject({ mirror: 'horizontal', degrees: 30 });
 });

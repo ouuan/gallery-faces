@@ -52,6 +52,31 @@ test('compares distinct files from the source heading or a specific resolution w
   expect(after[0]).toBeCloseTo(before[0], 5);
   expect(after[1]).toBeCloseTo(before[1], 5);
   await expect(visible).toHaveAttribute('viewBox', '0 0 800 600');
+  const previewBounds = (await visible.locator('image').boundingBox())!;
+  await page.waitForFunction(() => {
+    const images = Array.from(document.querySelectorAll('.duplicate-image img'));
+    const animations = images.flatMap(image => image.getAnimations());
+    if (animations.length !== 2) return false;
+    for (const animation of animations) {
+      animation.pause();
+      animation.currentTime = 0;
+    }
+    return true;
+  });
+  const images = compare.locator('.duplicate-image img');
+  const [leftLayer, rightLayer] = await images.evaluateAll(nodes => nodes.map(node => Number(getComputedStyle(node).zIndex)));
+  expect(rightLayer).toBeGreaterThan(leftLayer);
+  const startSize = await images.nth(1).evaluate(node => {
+    const img = node as HTMLImageElement;
+    const style = getComputedStyle(img);
+    const fit = Math.min(parseFloat(style.width) / img.naturalWidth, parseFloat(style.height) / img.naturalHeight, 1);
+    const transform = new DOMMatrix(getComputedStyle(img).transform);
+    // The right preview is rotated 90°, so the transformed axes swap.
+    return [Math.abs(transform.c) * img.naturalHeight * fit, Math.abs(transform.b) * img.naturalWidth * fit];
+  });
+  expect(startSize[0]).toBeCloseTo(previewBounds.width, 0);
+  expect(startSize[1]).toBeCloseTo(previewBounds.height, 0);
+  await images.evaluateAll(nodes => nodes.forEach(node => node.getAnimations().forEach(animation => animation.play())));
   await page.keyboard.press('Escape'); await expect(entry).toBeFocused();
 
   count = 4; reads.length = 0; await page.reload();

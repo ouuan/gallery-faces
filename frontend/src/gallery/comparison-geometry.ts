@@ -27,5 +27,5 @@ export function comparisonGeometry(images: ImageSize[], matrix?: Matrix | null) 
   const angle = Math.atan2(horizontal ? -b : b, horizontal ? -a : a) * 180 / Math.PI;
   const degrees = Math.abs(angle) > .1 ? Math.round(angle * 10) / 10 : 0;
   return { viewBox, transform: `matrix(${rightToLeft.join(' ')})`, degrees,
-    mirror: mirrored ? (horizontal ? '水平镜像' : '垂直镜像') : '' };
+    mirror: mirrored ? (horizontal ? 'horizontal' : 'vertical') : null };
 }

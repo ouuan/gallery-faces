@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import LoadingOverlay from "../shared/LoadingOverlay.vue";
 import { useReviewShortcuts } from "./review-shortcuts";
-import { computed, ref, watch, onUnmounted } from "vue";
+import { computed, ref, useTemplateRef, watch, onUnmounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NButton, NCascader, NDropdown, NSelect, NAlert, useMessage } from "naive-ui";
 import { Copy, ChevronDown } from "@lucide/vue";
@@ -88,6 +88,7 @@ const postRelation = computed(() => {
   if (!left?.sources.length || !right?.sources.length || leftIds.has(undefined) || right.sources.some(source => source.id == null)) return '帖子未知';
   return '不同帖子';
 });
+const pair = useTemplateRef('pair');
 const preview = ref<'left' | 'right' | null>(null);
 watch([row, blocked, detailOpen, menuOpen], () => { preview.value = null; });
 const people = (image: CandidateImage) => image.people.map(p => p.name).join("、") || "未知人物";
@@ -258,9 +259,9 @@ async function decide(action: Action) {
           <template v-else-if="row.score != null"> · 历史分数 {{ row.score.toFixed(3) }}</template>
         </span>
       </div>
-      <CompareButton v-model="preview" :disabled="blocked || row.images.length !== 2" />
+      <CompareButton v-model="preview" @restore="pair?.animateReturn()" :disabled="blocked || row.images.length !== 2" />
     </div>
-    <ComparisonPair :alignment="row.alignment" v-slot="{ image, index }" :images="images" :urls="imageUrls" :failed="failedImages" :preview="preview" label="重复图片候选" @failed-image="failedImages.add($event)">
+    <ComparisonPair ref="pair" :alignment="row.alignment" v-slot="{ image, index }" :images="images" :urls="imageUrls" :failed="failedImages" :preview="preview" label="重复图片候选" @failed-image="failedImages.add($event)">
       <div class="duplicate-metadata">
         <p class="photo-facts"><b>{{ index === 0 ? '左图' : '右图' }}</b>
           <span v-if="scopedImage !== null && (image.group_id === scopeGroup || String(image.id) === scopedImage)" class="scope-label">{{ String(image.id) === scopedImage ? '当前图片' : '同组版本' }}</span>

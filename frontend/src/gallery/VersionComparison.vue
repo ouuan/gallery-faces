@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, useTemplateRef, watch } from 'vue';
 import { NButton, NModal } from 'naive-ui';
 import { ChevronLeft, ChevronRight, X } from '@lucide/vue';
 import type { DetailSource, Photo, PhotoMember } from '../api/api';
@@ -14,6 +14,7 @@ const props = defineProps<{ images: PhotoMember[]; alignments?: Photo['alignment
 const indices = defineModel<[number, number]>({ required: true });
 const { closeAll } = useDetailNavigation();
 const emit = defineEmits<{ close: []; failedImage: [id: number] }>();
+const pair = useTemplateRef('pair');
 const preview = ref<'left' | 'right' | null>(null), postKey = ref<string | null>(null);
 const byImage = computed(() => {
   const grouped = new Map<number, DetailSource[]>();
@@ -42,10 +43,10 @@ watch([indices, postKey], () => { preview.value = null; });
       <header class="version-tools">
         <DetailBack @click="emit('close')" />
         <h2 id="version-heading">来源图片对比</h2>
-        <CompareButton v-model="preview" />
+        <CompareButton v-model="preview" @restore="pair?.animateReturn()" />
         <n-button quaternary circle aria-label="关闭全部弹窗" title="关闭全部弹窗" @click="closeAll"><X :size="20" /></n-button>
       </header>
-      <ComparisonPair :alignment="alignment" :images="images" :urls="urls" :failed="failed" :preview="preview" label="来源图片" @failed-image="emit('failedImage', $event)">
+      <ComparisonPair ref="pair" :alignment="alignment" :images="images" :urls="urls" :failed="failed" :preview="preview" label="来源图片" @failed-image="emit('failedImage', $event)">
         <template #preview-label="{ index }"> · {{ indices[index] + 1 }}/{{ count }}</template>
         <template #default="{ image, index }">
           <div class="version-caption">
