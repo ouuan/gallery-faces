@@ -94,16 +94,18 @@ def test_filter_before_group_ranking_and_paging(client):
     with db.connect(True) as conn:
         a, b, c = [image(conn) for _ in range(3)]
         a2 = image(conn, group=fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (a,)).fetchone()[0])
-        for left, right, score, tags in [(a, b, .99, ['whole']), (b, a2, .95, ['crop','edge']), (a, c, .97, ['crop','edge'])]:
-            fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',%s)", (left, right, score))
+        for left, right, score, tags in [(a, b, .94, ['whole']), (b, a2, .95, ['crop','edge']), (a, c, .97, ['crop','edge'])]:
+            fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (left, right))
             fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,outcome,tags,ssim)
                                 VALUES(%s,%s,2,'pending',%s,%s)""", (left, right, tags, score))
-    for tags in (['crop'], ['edge'], ['edge','crop']):
+    for tags in ([], ['crop'], ['edge'], ['edge','crop']):
         page = client.get('/api/v1/admin/duplicates', params=dict(image_id=a, decision='pending', detection=tags,
                                                                   page=2, page_size=1)).json()
         assert page['total'] == 2
         item, = page['items']
         assert (item['a'], item['b'], item['tags']) == (b, a2, ['crop','edge'])
+    whole, = client.get('/api/v1/admin/duplicates', params=dict(decision='pending', detection='whole')).json()
+    assert (whole['a'], whole['b']) == (a, b)
 
 
 def test_excluded_pages_keep_group_representative_and_position(client):
@@ -113,19 +115,21 @@ def test_excluded_pages_keep_group_representative_and_position(client):
         a2 = image(conn, group=group)
         fixture_sql(conn, "UPDATE images SET phash='0'")
         fixture_sql(conn, "UPDATE images SET phash='3ff' WHERE id=%s", (d,))  # 10 bits
-        for left, right, tag in [(a,b,'burst'), (a,c,'burst'), (a,d,'distinct'), (b,a2,'distinct')]:
-            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,outcome)
-                        VALUES(%s,%s,2,%s,'excluded')""", (left,right,[tag]))
+        for left, right, tag, score in [(a,b,'burst',.1), (a,c,'burst',None), (a,d,'distinct',.7), (b,a2,'distinct',.9)]:
+            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,outcome,ssim)
+                        VALUES(%s,%s,2,%s,'excluded',%s)""", (left,right,[tag],score))
 
     def fetch(page, pair=(), tags=()):
         return client.get('/api/v1/admin/duplicates', params=dict(
             decision='excluded', page=page, page_size=2, pair=pair, detection=tags)).json()
 
-    for result in (fetch(1, [a,d]), fetch(100, [b,a2])):
+    for result in (fetch(1, [a,c]), fetch(100, [a,b])):
         assert (result['total'], result['page']) == (3, 2)
-        assert [(r['a'], r['b']) for r in result['items']] == [(a,d)]
-    filtered = fetch(1, tags=['distinct'])
-    assert [(r['a'], r['b']) for r in filtered['items']] == [(a,d), (b,a2)]
+        assert [(r['a'], r['b']) for r in result['items']] == [(a,c)]
+    for result in (fetch(2, [b,a2]), fetch(1, tags=['distinct'])):
+        assert [(r['a'], r['b']) for r in result['items']] == [(b,a2), (a,d)]
+    filtered = fetch(1, tags=['burst'])
+    assert [(r['a'], r['b']) for r in filtered['items']] == [(a,b), (a,c)]
     empty = fetch(100, tags=['crop'])
     assert (empty['items'], empty['page'], empty['total']) == ([], 1, 0)
 

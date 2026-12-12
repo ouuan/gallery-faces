@@ -17,14 +17,23 @@ def joined(decisions):
     return decisions.join(left, left.c.id == decisions.c.a).join(right, right.c.id == decisions.c.b), left.c, right.c
 
 
+def scored_decisions(groups):
+    decisions = scoped(groups)
+    check = DuplicateCheck.__table__
+    pair = sa.and_(check.c.a == decisions.c.a, check.c.b == decisions.c.b)
+    score = sa.func.coalesce(check.c.ssim, decisions.c.score).label('review_score')
+    return sa.select(decisions, check.c.tags, score).select_from(decisions.outerjoin(check, pair)).subquery()
+
+
 def evidence_condition(rows, tags):
     if not tags:
         return sa.true()
-    check = DuplicateCheck
-    pair = (check.a == rows.c.a, check.b == rows.c.b)
-    evidence = sa.select(check.a).where(*pair)
-    matches = evidence.where(check.tags.overlap(tags)).exists()
-    return sa.or_(matches, ~evidence.exists()) if 'no_record' in tags else matches
+    matches = rows.c.tags.overlap(tags)
+    return sa.or_(matches, rows.c.tags.is_(None)) if 'no_record' in tags else matches
+
+
+def review_order(fields):
+    return (fields.review_score.desc().nulls_last(), fields.a, fields.b)
 
 
 def pending(decisions, tags=()):
@@ -33,7 +42,7 @@ def pending(decisions, tags=()):
     second = sa.func.greatest(left.group_id, right.group_id)
     pair = (first.label('first_id'), second.label('second_id'))
     rejected = sa.select(*pair).select_from(members).where(decisions.c.decision == 'separate').distinct().subquery()
-    rank = sa.func.row_number().over(partition_by=(first, second), order_by=(decisions.c.score.desc().nulls_last(), decisions.c.a, decisions.c.b))
+    rank = sa.func.row_number().over(partition_by=(first, second), order_by=review_order(decisions.c))
     ranked = (sa.select(decisions, *pair, rank.label('rank')).select_from(members.outerjoin(rejected, sa.and_(
         rejected.c.first_id == first, rejected.c.second_id == second))).where(decisions.c.decision == 'pending',
         rejected.c.first_id.is_(None), ~left.hidden, ~right.hidden, left.group_id != right.group_id,
@@ -43,42 +52,38 @@ def pending(decisions, tags=()):
 
 def matching(group, decision, tags=()):
     groups = [group] if group is not None else []
-    decisions = scoped(groups)
+    decisions = scored_decisions(groups)
     queries = []
     if decision in (None, 'pending'):
         pairs = pending(decisions, tags).c
-        queries.append(sa.select(pairs.a, pairs.b, pairs.decision, pairs.score))
+        queries.append(sa.select(pairs.a, pairs.b, pairs.decision, pairs.score, pairs.review_score))
     if decision not in ('pending', 'excluded'):
         members, left, right = joined(decisions)
         history = decisions.c.decision.in_(['auto', 'merge', 'separate']) if decision is None else decisions.c.decision == decision
-        queries.append(sa.select(decisions).select_from(members).where(~left.hidden, ~right.hidden, history,
-                                                                      evidence_condition(decisions, tags)))
+        c = decisions.c
+        queries.append(sa.select(c.a, c.b, c.decision, c.score, c.review_score).select_from(members).where(
+            ~left.hidden, ~right.hidden, history, evidence_condition(decisions, tags)))
     if decision in (None, 'excluded'):
         evidence = sa.select(DuplicateCheck.a, DuplicateCheck.b, DuplicateCheck.outcome,
-                             DuplicateCheck.tags).subquery()
+                             DuplicateCheck.tags, DuplicateCheck.ssim.label('review_score')).subquery()
         checks = scoped(groups, evidence)
         members, left, right = joined(checks)
         c = checks.c
         decided = sa.select(DuplicateDecision.a).where(DuplicateDecision.a == c.a, DuplicateDecision.b == c.b).exists()
         groups = (sa.func.least(left.group_id, right.group_id), sa.func.greatest(left.group_id, right.group_id))
-        representatives = sa.select(c.a, c.b).select_from(members).where(
+        representatives = sa.select(c.a, c.b, c.review_score).select_from(members).where(
             ~left.hidden, ~right.hidden, c.outcome.in_(['excluded', 'withdrawn']), ~decided,
-            c.tags.overlap(tags) if tags else sa.true()).ext(distinct_on(*groups)).order_by(*groups, c.a, c.b).subquery()
+            c.tags.overlap(tags) if tags else sa.true()).ext(distinct_on(*groups)).order_by(*groups, *review_order(c)).subquery()
         queries.append(sa.select(representatives.c.a, representatives.c.b, sa.literal('excluded').label('decision'),
-                                 sa.cast(sa.null(), sa.Double).label('score')))
+                                 sa.cast(sa.null(), sa.Double).label('score'), representatives.c.review_score))
     return (sa.union_all(*queries) if len(queries) > 1 else queries[0]).subquery()
 
 
-def review_order(fields):
-    pending = fields.decision == 'pending'
-    return (pending.desc(), sa.case((pending, fields.score)).desc().nulls_last(), fields.a, fields.b)
-
-
-def review_page(db, matching, page, size, pair, excluded):
+def review_page(db, matching, page, size, pair):
     # Count, locate and page from the same grouped representatives.
     query = sa.select(matching)
     locate = len(pair) == 2
-    if locate and not excluded:
+    if locate:
         position = sa.func.row_number().over(order_by=review_order(matching.c))
         query = query.add_columns(position.label('position'))
     pairs = query.cte('review_pairs')
@@ -89,17 +94,11 @@ def review_page(db, matching, page, size, pair, excluded):
     if locate:
         key = sa.tuple_(c.a, c.b)
         target = sa.tuple_(*pair)
-        if excluded:
-            before = count.filter(key < target)
-            chosen = sa.case((sa.func.bool_or(key == target), before // size + 1), else_=chosen)
-        else:
-            position = sa.func.max(c.position).filter(key == target)
-            chosen = sa.func.coalesce((position - 1) // size + 1, chosen)
+        position = sa.func.max(c.position).filter(key == target)
+        chosen = sa.func.coalesce((position - 1) // size + 1, chosen)
     meta = sa.select(count.label('total'), chosen.label('page')).select_from(pairs).cte('page_info')
     offset = sa.select((meta.c.page - 1) * size).scalar_subquery()
     def order(fields):
-        if excluded:
-            return (fields.a, fields.b)
         if locate:
             return (fields.position,)
         return review_order(fields)

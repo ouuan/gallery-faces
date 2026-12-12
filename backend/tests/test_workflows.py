@@ -1685,7 +1685,8 @@ def test_duplicate_review_follows_current_groups(client, monkeypatch, separate_f
         assert client.get(url + '?decision=pending&page=2&page_size=1').json()['total'] == 1
         decide(left, other, 'separate')
     assert pending() == []
-    assert [row['decision'] for row in client.get(url).json()] == ['separate', 'auto' if automatic else 'merge']
+    expected = ['auto', 'separate'] if automatic else ['separate', 'merge']
+    assert [row['decision'] for row in client.get(url).json()] == expected
     decide(left, copy, 'separate')
     assert pending() == [(other, copy)]
 
@@ -1721,12 +1722,12 @@ def test_duplicate_review_can_scope_to_an_image_group_and_review_counts_are_grou
     def count():
         return client.get('/api/v1/admin/images', params={'state': 'all', 'image_id': first}).json()[0]['pending_duplicate_count']
 
-    assert [(row['a'], row['b']) for row in scoped()['items']] == [(member, other), (first, member)]
+    assert [(row['a'], row['b']) for row in scoped()['items']] == [(first, member), (member, other)]
     assert scoped(decision='pending')['total'] == count() == 1
     global_pending = client.get(url, params={'decision': 'pending'}).json()
     assert [(row['a'], row['b']) for row in global_pending] == [(other, unrelated), (member, other)]
     located = scoped(page_size=1, pair=[first, member])
-    assert (located['page'], located['total'], located['items'][0]['decision']) == (2, 2, 'auto')
+    assert (located['page'], located['total'], located['items'][0]['decision']) == (1, 2, 'auto')
     for action, expected in [('merge', [(other, unrelated)]), ('separate', [])]:
         assert client.post(url, json={'a': member, 'b': other, 'action': action}).is_success
         pending = scoped(decision='pending')
@@ -1739,9 +1740,12 @@ def test_duplicate_review_can_scope_to_an_image_group_and_review_counts_are_grou
 
 def test_duplicate_review_score_order_and_status_filters(client):
     with db.connect(True) as conn:
-        ids = [image(conn) for _ in range(8)]
+        ids = [image(conn) for _ in range(9)]
         for i, (decision, score) in enumerate([('pending', None), ('pending', -.1), ('pending', .5), ('pending', .5), ('auto', .4), ('merge', .3), ('separate', None)]):
             fixture_sql(conn, 'INSERT INTO duplicate_decisions VALUES(%s,%s,%s,%s)', (ids[0], ids[i+1], decision, score))
+        for i, outcome, ssim in [(5, 'auto', .9), (6, 'updated', None), (8, 'excluded', .5)]:
+            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,outcome,tags,ssim)
+                        VALUES(%s,%s,2,%s,ARRAY['whole'],%s)""", (ids[0], ids[i], outcome, ssim))
     url = '/api/v1/admin/duplicates'
     for scope in ({}, {'image_id': ids[0]}):
         params = {**scope, 'decision': 'pending'}
@@ -1749,7 +1753,10 @@ def test_duplicate_review_score_order_and_status_filters(client):
         assert [row['b'] for row in pending] == [ids[3], ids[4], ids[2], ids[1]]
         located = client.get(url, params={**params, 'page': 1, 'page_size': 2, 'pair': [ids[0], ids[2]]}).json()
         assert located['page'] == 2 and located['items'] == pending[2:]
-    assert len(client.get(url).json()) == 7
+        mixed = client.get(url, params=scope).json()
+        assert [row['b'] for row in mixed] == [ids[i] for i in (5, 3, 4, 8, 6, 2, 1, 7)]
+        located = client.get(url, params={**scope, 'page': 1, 'page_size': 2, 'pair': [ids[0], ids[8]]}).json()
+        assert located['page'] == 2 and located['items'] == mixed[2:4]
     for decision in ('auto', 'merge', 'separate'):
         assert [row['decision'] for row in client.get(url, params={'decision': decision}).json()] == [decision]
     assert client.get(url, params={'decision': 'invalid'}).status_code == 422

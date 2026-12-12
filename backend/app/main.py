@@ -1911,7 +1911,7 @@ def review_images(db, rows, *, grouped=False, game_ineligible=False):
     owners = list(by_owner)
     scope = (owner.in_(owners), ~model.Image.hidden) if grouped else (owner.in_(owners),)
     if grouped:
-        pending = duplicate_review.pending(duplicate_review.scoped(owners))
+        pending = duplicate_review.pending(duplicate_review.scored_decisions(owners))
         for item in items.values():
             item.update(member_ids=[], member_count=0, incomplete_image_ids=[], pending_duplicate_count=0)
         for first, second in db.execute(sa.select(pending.c.first_id, pending.c.second_id)):
@@ -2841,7 +2841,7 @@ def duplicates(
         group = require_active(db, image_id)['group_id'] if image_id is not None else None
         matching = duplicate_review.matching(group, decision, detection)
         if page is not None:
-            total, page, result = duplicate_review.review_page(db, matching, page, page_size, pair, decision == 'excluded')
+            total, page, result = duplicate_review.review_page(db, matching, page, page_size, pair)
         else:
             items = sa.select(matching).order_by(*duplicate_review.review_order(matching.c)).limit(500)
             result = [dict(row) for row in db.execute(items)]
