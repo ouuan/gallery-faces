@@ -196,17 +196,14 @@ header p { @apply mt-1.5 text-muted; }
 aside { min-width: 0; } aside h2 { font-size: 20px; }
 .results { display: grid; grid-template-columns: max-content minmax(0, max-content) max-content minmax(0, 1fr); container-type: inline-size; }
 .results > h2, .results > p { grid-column: 1 / -1; }
-.match { padding-block: 16px; border-bottom: 1px solid var(--line); } li { @apply flex items-baseline justify-between gap-3; }
+.match { padding-block: 16px; border-bottom: 1px solid var(--line); }
 h3 { font-size: 16px; }
-ol { padding: 0; margin: 0; counter-reset: rank; } li { counter-increment: rank; padding-block: 5px; }
-li::before { content: counter(rank); font-variant-numeric: tabular-nums; color: var(--muted); } li span { flex: 1; overflow-wrap: anywhere; } li small { font-variant-numeric: tabular-nums; }
 @screen md { .paired .workspace { grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr); gap: 32px; } }
 .waiting { padding: 20px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-.steps { @apply flex gap-0; }
-.steps li { position: relative; flex: 1; display: grid; justify-items: center; gap: 6px; padding: 0; font-size: 13px; color: var(--muted); }
-.steps li::before { content: none; }
-.steps li:not(:last-child)::after { content: ''; position: absolute; top: 11px; left: calc(50% + 16px); width: calc(100% - 32px); border-top: 1px solid var(--line); }
-.steps .marker { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 50%; font-variant-numeric: tabular-nums; }
+.steps { --marker-size: 24px; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin: 0; padding: 0; }
+.steps li { position: relative; display: grid; justify-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.steps li:not(:last-child)::after { content: ''; position: absolute; top: calc(var(--marker-size) / 2); left: calc(50% + var(--marker-size) / 2); width: calc(100% - var(--marker-size)); border-top: 1px solid var(--line); }
+.steps .marker { display: grid; place-items: center; box-sizing: border-box; width: var(--marker-size); height: var(--marker-size); border: 1px solid var(--line); border-radius: 50%; font-variant-numeric: tabular-nums; }
 .steps .reached { color: var(--accent); } .reached .marker { background: var(--selection); border-color: currentColor; }
 .steps [aria-current=step] { font-weight: 650; } .steps [aria-current=step] .marker { background: var(--accent); color: var(--panel); border-color: transparent; }
 .waiting-copy { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); } .waiting-copy p { @apply mt-1 text-muted; }
