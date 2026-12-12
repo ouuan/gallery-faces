@@ -32,7 +32,8 @@ def test_import_finds_transformed_versions(client, tmp_path, variant, decision, 
     first = store(tmp_path, 1, photo)
     second = store(tmp_path, 2, other)
     result, = client.get('/api/v1/admin/duplicates').json()
-    assert (result['a'], result['b'], result['decision'], result['match_type']) == (first, second, decision, kind)
+    assert (result['a'], result['b'], result['decision']) == (first, second, decision)
+    assert kind in result['tags']
     assert result['score'] > .94 and len(result['overlap_rects']) == 2
     if variant == 'crop':
         with db.connect() as connection:
@@ -48,7 +49,7 @@ def test_unexplained_local_change_retains_legacy_review(client, tmp_path):
     second = store(tmp_path, 2, changed)
     store(tmp_path, 3, changed[60:420, 70:430])
     with db.connect(True) as connection:
-        assert fixture_sql(connection, 'SELECT kind FROM duplicate_checks WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'uncertain'
+        assert fixture_sql(connection, 'SELECT tags FROM duplicate_checks WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == ['uncertain']
         assert fixture_sql(connection, 'SELECT decision FROM duplicate_decisions WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'pending'
         fixture_sql(connection, 'DELETE FROM duplicate_checks WHERE a=%s AND b=%s', (first, second))
         fixture_sql(connection, 'UPDATE duplicate_decisions SET score=.99 WHERE a=%s AND b=%s', (first, second))
@@ -60,7 +61,7 @@ def test_unexplained_local_change_retains_legacy_review(client, tmp_path):
         assert fixture_sql(connection, 'SELECT outcome FROM duplicate_checks WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'updated'
     rows = client.get('/api/v1/admin/duplicates?decision=pending&detection=uncertain').json()
     row = next(row for row in rows if (row['a'], row['b']) == (first, second))
-    assert row['score'] == row['ssim'] and row['match_type'] is None
+    assert row['score'] == row['ssim'] and 'uncertain' in row['tags']
 
 
 @pytest.mark.parametrize('action', ['merge', 'separate'])
@@ -95,8 +96,8 @@ def test_filter_before_group_ranking_and_paging(client):
         a2 = image(conn, group=fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (a,)).fetchone()[0])
         for left, right, score, tags in [(a, b, .99, ['whole']), (b, a2, .95, ['crop','edge']), (a, c, .97, ['crop','edge'])]:
             fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',%s)", (left, right, score))
-            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,outcome,tags,ssim)
-                                VALUES(%s,%s,2,%s,'pending',%s,%s)""", (left, right, tags[0], tags, score))
+            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,outcome,tags,ssim)
+                                VALUES(%s,%s,2,'pending',%s,%s)""", (left, right, tags, score))
     for tags in (['crop'], ['edge'], ['edge','crop']):
         page = client.get('/api/v1/admin/duplicates', params=dict(image_id=a, decision='pending', detection=tags,
                                                                   page=2, page_size=1)).json()
@@ -113,8 +114,8 @@ def test_excluded_pages_keep_group_representative_and_position(client):
         fixture_sql(conn, "UPDATE images SET phash='0'")
         fixture_sql(conn, "UPDATE images SET phash='3ff' WHERE id=%s", (d,))  # 10 bits
         for left, right, tag in [(a,b,'burst'), (a,c,'burst'), (a,d,'distinct'), (b,a2,'distinct')]:
-            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
-                        VALUES(%s,%s,2,%s,%s,'excluded')""", (left,right,tag,[tag]))
+            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,outcome)
+                        VALUES(%s,%s,2,%s,'excluded')""", (left,right,[tag]))
 
     def fetch(page, pair=(), tags=()):
         return client.get('/api/v1/admin/duplicates', params=dict(
@@ -137,10 +138,10 @@ def test_negative_evidence_retention(client, monkeypatch, phash, stored, pending
         fixture_sql(conn, 'UPDATE images SET phash=%s WHERE id=%s', (phash,b))
         if pending:
             fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (a,b))
-            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
-                        VALUES(%s,%s,1,'whole',ARRAY['whole'],'pending')""", (a,b))
+            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,outcome)
+                        VALUES(%s,%s,1,ARRAY['whole'],'pending')""", (a,b))
         fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)', (a,b,duplicate_vision.VERSION))
-    monkeypatch.setattr(importer, 'pair_match', lambda *args: duplicate_vision.Match('distinct'))
+    monkeypatch.setattr(importer, 'pair_match', lambda *args: duplicate_vision.Match(['distinct']))
     assert duplicate_backfill.recheck_step()
     with db.connect() as conn:
         assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions').fetchone()
@@ -155,42 +156,40 @@ def test_unaligned_scored_result_enters_review(client, monkeypatch, pending):
     with db.connect(True) as conn:
         a, b = image(conn), image(conn)
         fixture_sql(conn, "UPDATE images SET phash=CASE WHEN id=%s THEN '0' ELSE 'fff' END", (a,))
-        fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
-                    VALUES(%s,%s,1,'no_geometry',ARRAY['no_geometry'],'excluded')""", (a,b))
+        fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,outcome)
+                    VALUES(%s,%s,1,ARRAY['no_geometry'],'excluded')""", (a,b))
         if pending:
             fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (a,b))
         config = db.settings(conn)
     monkeypatch.setattr(duplicate_index, 'features', lambda *args, **kwargs: SimpleNamespace(trimmed_hash=None))
-    monkeypatch.setattr(duplicate_vision, 'geometry', lambda *args: None)
     monkeypatch.setattr(duplicate_index, 'pixels', lambda *args: np.zeros((32, 32, 3), np.uint8))
-    monkeypatch.setattr(duplicate_vision, 'verify', lambda *args: duplicate_vision.Match('no_geometry', .41))
+    monkeypatch.setattr(duplicate_vision, 'verify', lambda *args: duplicate_vision.Match(['no_geometry'], .41))
     importer.consider_pair(a, b, config)
     with db.connect() as conn:
         decision, = fixture_sql(conn, 'SELECT decision FROM duplicate_decisions WHERE a=%s AND b=%s', (min(a,b),max(a,b))).fetchone()
         assert decision == 'pending'
-        kind, ssim, outcome = fixture_sql(conn, 'SELECT kind,ssim,outcome FROM duplicate_checks WHERE a=%s AND b=%s',
+        tags, ssim, outcome = fixture_sql(conn, 'SELECT tags,ssim,outcome FROM duplicate_checks WHERE a=%s AND b=%s',
                                           (min(a,b),max(a,b))).fetchone()
-        assert (kind, ssim, outcome) == ('no_geometry', .41, 'updated' if pending else 'pending')
+        assert (tags, ssim, outcome) == (['no_geometry'], .41, 'updated' if pending else 'pending')
 
 
 def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
-    seed = import_module('app.migrations.versions.0004_duplicate_rechecks').SEED_RECHECKS
+    seed = import_module('app.migrations.versions.0010_transform_rechecks').seed_rechecks
     with db.connect(True) as conn:
         a, *others = [image(conn) for _ in range(10)]
-        states = [('pending', 0, None), (None, 1, 'different'), (None, 1, 'no_geometry'),
-                  (None, 1, 'uncertain'), ('merge', 1, 'different'), ('separate', 1, 'different'),
-                  ('auto', 1, 'whole'), ('pending', 2, 'uncertain'), ('pending', 1, 'different')]
-        for b, (decision, version, kind) in zip(others, states):
+        states = [('pending', 0, None), (None, 5, 'distinct'), (None, 1, 'no_geometry'),
+                  (None, 1, 'uncertain'), ('merge', 1, 'distinct'), ('separate', 1, 'distinct'),
+                  ('auto', 1, 'whole'), ('pending', duplicate_vision.VERSION, 'uncertain'), ('pending', 1, 'distinct')]
+        for b, (decision, version, tag) in zip(others, states):
             if decision:
                 fixture_sql(conn, 'INSERT INTO duplicate_decisions VALUES(%s,%s,%s,.9)', (a,b,decision))
             if version:
-                fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
-                    VALUES(%s,%s,%s,%s,%s,'excluded')""", (a,b,version,kind,[kind if kind != 'different' else 'legacy_difference']))
+                fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,outcome)
+                    VALUES(%s,%s,%s,%s,'excluded')""", (a,b,version,[tag]))
         fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (others[-1],))
-        fixture_sql(conn, seed)
-        fixture_sql(conn, seed)
+        seed(conn.connection)
+        seed(conn.connection)
         assert [row[0] for row in fixture_sql(conn, 'SELECT b FROM duplicate_rechecks ORDER BY b')] == others[:4]
-        fixture_sql(conn, 'UPDATE duplicate_rechecks SET version=%s', (duplicate_vision.VERSION,))
     unavailable = True
     def verify(first, second, *args, **kwargs):
         if second == others[1] and unavailable:
@@ -227,14 +226,14 @@ def test_unaligned_photos_with_a_flat_background():
     for photo in (left, right):
         photo[:, :170] = 220
     first, second = map(duplicate_vision.extract, (left, right))
-    assert duplicate_vision.verify(left, right, first, second).kind == 'distinct'
-    assert duplicate_vision.verify(right, left, second, first).kind == 'distinct'
+    assert duplicate_vision.verify(left, right, first, second).tags == ['distinct']
+    assert duplicate_vision.verify(right, left, second, first).tags == ['distinct']
 
     sparse = duplicate_vision.Features(first.rect, first.trimmed_hash, first.points[:63], first.descriptors[:63])
-    assert duplicate_vision.verify(left, right, sparse, second).kind == 'no_geometry'
+    assert duplicate_vision.verify(left, right, sparse, second).tags == ['no_geometry']
     # Three shared features are insufficient for alignment but protect the pair from exclusion.
     second.descriptors[:3] = first.descriptors[:3]
-    assert duplicate_vision.verify(left, right, first, second).kind == 'no_geometry'
+    assert duplicate_vision.verify(left, right, first, second).tags == ['no_geometry']
 
 
 def test_caption_filter_crop_and_shared_sticker_with_motion():
@@ -248,7 +247,7 @@ def test_caption_filter_crop_and_shared_sticker_with_motion():
     for frame in (photo, moved):
         cv2.rectangle(frame, (10, 15), (95, 70), (240, 155, 80), -1)
     motion = duplicate_vision.verify(photo, moved, duplicate_vision.extract(photo), duplicate_vision.extract(moved))
-    assert motion.kind == 'burst' and motion.score is not None
+    assert 'burst' in motion.tags and motion.score is not None
 
 
 @pytest.mark.parametrize('variant', ['saturation_crop', 'mild_cast', 'jpeg'])
@@ -307,7 +306,7 @@ def test_manual_judgment_during_verification_wins(client, tmp_path, monkeypatch)
         config = db.settings(connection)
     def edit(*args):
         assert client.post('/api/v1/admin/duplicates', json={'a': first, 'b': second, 'action': 'separate'}).is_success
-        return duplicate_vision.Match('uncertain', .41)
+        return duplicate_vision.Match(['uncertain'], .41)
     monkeypatch.setattr(importer, 'pair_match', edit)
     importer.consider_pair(first, second, config, local=True)
     result, = client.get('/api/v1/admin/duplicates').json()
@@ -329,8 +328,8 @@ def test_automatic_merge_checks_members_added_during_verification(client, monkey
             with db.connect(True) as conn:
                 added.append(image(conn, group=group))
         if added and added[0] in pair:
-            return duplicate_vision.Match('distinct')
-        return duplicate_vision.Match('padding', 1)
+            return duplicate_vision.Match(['distinct'])
+        return duplicate_vision.Match(['padding'], 1)
     monkeypatch.setattr(importer, 'pair_match', compare)
     importer.consider_pair(a, b, config)
     assert (added[0], b) in compared
@@ -356,7 +355,91 @@ def test_word_frequency_cutoff_includes_hidden_documents(client):
                                (identifier, str(identifier), 'test.jpg', group, identifier > 2))
             duplicate_index.save_words(connection, identifier, [0, 10, 16] if identifier <= 2 else [0])
         row = fixture_sql(connection, 'SELECT * FROM images WHERE id=1').fetchone()
-        descriptor = duplicate_vision.extract(np.zeros((30, 30, 3), np.uint8))
+        descriptor = SimpleNamespace(trimmed_hash=None, words=lambda *, mirrored: [] if mirrored else [0, 10, 16])
         assert duplicate_index.candidates(connection, row, descriptor) == []
         fixture_sql(connection, 'DELETE FROM images WHERE id=257')
         assert duplicate_index.candidates(connection, row, descriptor) == [2]
+
+
+@pytest.mark.parametrize('variant,tags', [
+    ('tilt', ['crop', 'rotation']), ('expand', ['rotation']),
+    ('quarter', ['rotation']), ('half', ['rotation']), ('three_quarters', ['rotation']),
+    ('horizontal', ['flip']), ('vertical', ['flip']), ('crop_border', ['crop', 'padding']),
+    ('composite', ['crop', 'padding', 'rotation', 'flip']),
+])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_import_transform_combinations(client, tmp_path, variant, tags, reverse):
+    photo = data.astronaut()[:, 40:440]
+    if variant == 'tilt':
+        matrix = cv2.getRotationMatrix2D((200, 256), .6, 1)
+        transformed = cv2.warpAffine(photo, matrix, (400, 512))
+    elif variant == 'expand':
+        transformed = np.array(Image.fromarray(photo).rotate(18, expand=True, resample=Image.Resampling.BICUBIC))
+    elif variant in ('horizontal', 'vertical'):
+        transformed = np.flip(photo, axis=int(variant == 'horizontal'))
+    elif variant in ('quarter', 'half', 'three_quarters'):
+        transformed = np.rot90(photo, ('quarter', 'half', 'three_quarters').index(variant) + 1)
+    else:
+        transformed = photo[30:-55, 50:-30]
+        if variant == 'composite':
+            transformed = np.rot90(transformed[:, ::-1])
+        transformed = np.pad(transformed, ((15, 20), (40, 30), (0, 0)), constant_values=220)
+        encoded = cv2.imencode('.jpg', transformed, [cv2.IMWRITE_JPEG_QUALITY, 90])[1]
+        transformed = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+    for n, frame in enumerate((transformed, photo) if reverse else (photo, transformed)):
+        store(tmp_path, n + 1, frame)
+    item, = client.get('/api/v1/admin/duplicates', params={'detection': tags}).json()
+    assert (item['tags'], item['decision']) == (tags, 'pending')
+    assert item['ssim'] > .9
+
+
+def test_uncertain_match_keeps_transforms_used_for_comparison():
+    photo = data.astronaut()
+    changed = photo.copy()
+    changed[99:106, 195:207] = photo[109:116, 195:207]
+    first = duplicate_vision.extract(photo)
+    cropped = changed[30:-40]
+    for other, transforms in (
+        (changed, []),
+        (np.rot90(changed), ['rotation']),
+        (changed[:, ::-1], ['flip']),
+        (np.pad(cropped, ((15, 20), (20, 30), (0, 0)), constant_values=220), ['crop', 'padding']),
+        (np.rot90(cropped[:, ::-1]), ['crop', 'rotation', 'flip']),
+    ):
+        match = duplicate_vision.verify(photo, other, first, duplicate_vision.extract(other))
+        assert match.tags == ['uncertain', *transforms]
+
+
+def test_transformed_burst_and_historical_recheck(client, tmp_path):
+    photo = data.astronaut()
+    moved = photo.copy()
+    moved[175:245, 175:265] = photo[180:250, 185:275]
+    other = np.rot90(moved[:, ::-1])
+    match = duplicate_vision.verify(photo, other, duplicate_vision.extract(photo), duplicate_vision.extract(other))
+    assert {'burst', 'rotation', 'flip'} <= set(match.tags)
+
+    a = store(tmp_path, 1, photo)
+    b = store(tmp_path, 2, np.rot90(photo))
+    with db.connect(True) as conn:
+        fixture_sql(conn, 'DELETE FROM duplicate_decisions')
+        fixture_sql(conn, "UPDATE duplicate_checks SET version=5, tags=ARRAY['burst'], outcome='excluded'")
+        import_module('app.migrations.versions.0010_transform_rechecks').seed_rechecks(conn.connection)
+    assert duplicate_backfill.recheck_step()
+    item, = client.get('/api/v1/admin/duplicates?decision=pending&detection=rotation').json()
+    assert (item['a'], item['b'], item['tags']) == (a, b, ['rotation'])
+
+
+def test_mirror_words_find_singleton_postings(client):
+    # Each query word occurs in only the reflected target. Shared ordinary
+    # words and pHash hits are deliberately absent from this index fixture.
+    source = data.astronaut()[:, 40:440]
+    direct, mirror = map(duplicate_vision.extract, (source, source[:, ::-1]))
+    unique = set(mirror.words()) - set(direct.words())
+    assert len(unique.intersection(direct.words(mirrored=True))) >= 3
+    with db.connect(True) as conn:
+        a, b = image(conn), image(conn)
+        fixture_sql(conn, 'UPDATE images SET phash=NULL')
+        duplicate_index.save_words(conn, a, direct.words())
+        duplicate_index.save_words(conn, b, unique)
+        row = fixture_sql(conn, 'SELECT * FROM images WHERE id=%s', (a,)).fetchone()
+        assert duplicate_index.candidates(conn, row, direct) == [b]

@@ -44,8 +44,9 @@ const statusOptions = [
   { value: "merge", label: "人工合并" }, { value: "separate", label: "不是重复／已拆分" },
 ];
 const detectionOptions = [
-  { label: '匹配范围', value: 'scope', children: [
-    { value: 'whole', label: '整图匹配' }, { value: 'crop', label: '裁剪匹配' }, { value: 'padding', label: '纯色补边' }] },
+  { label: '图像变换', value: 'scope', children: [
+    { value: 'whole', label: '无变换' }, { value: 'crop', label: '裁剪' }, { value: 'padding', label: '纯色补边' },
+    { value: 'rotation', label: '旋转' }, { value: 'flip', label: '翻转' }] },
   { label: '编辑特征', value: 'edits', children: [
     { value: 'edge', label: '边缘差异' }, { value: 'overlay', label: '疑似文字或图案覆盖' }, { value: 'filter', label: '疑似滤镜' }] },
   { label: '不同图证据', value: 'differences', children: [
@@ -65,6 +66,14 @@ const pageSize = 50, page = ref(1), total = ref(0);
 const position = computed(() => (page.value - 1) * pageSize + current.value);
 const detailOpen = computed(() => Boolean(route.query.post || route.query.photo));
 const row = computed(() => rows.value[current.value]);
+const wholeScore = computed(() => {
+  const pair = row.value;
+  if (!pair) return false;
+  if (pair.tags.includes('whole')) return true;
+  return pair.overlap_rects?.every(([x, y, right, bottom], index) =>
+    x === 0 && y === 0 && right === pair.images[index]?.width && bottom === pair.images[index]?.height
+  ) && !pair.tags.includes('crop') && !pair.tags.includes('padding');
+});
 const images = computed(() => row.value?.images.map(image => ({ ...image, thumbnail_url: `/api/v1/admin/media/${image.id}?thumbnail=true` })) ?? []);
 const blocked = computed(() => !!saving.value || loading.value || !!error.value);
 const { urls: imageUrls, failed: failedImages } = useReviewImages(() => row.value?.images.map(image => image.id) ?? []);
@@ -228,7 +237,7 @@ async function decide(action: Action) {
       </h3><strong>{{ postRelation }}</strong>
         <span class="muted">{{ statusOptions.find(option => option.value === row.decision)?.label }}
           · {{ (row.tags ?? ['no_record']).map(tag => tagLabels.get(tag)).join('、') }}
-          <template v-if="row.ssim != null"> · {{ row.match_type === 'whole' ? '整图' : '重叠区域' }} SSIM {{ row.ssim.toFixed(3) }}</template>
+          <template v-if="row.ssim != null"> · {{ wholeScore ? '整图' : '重叠区域' }} SSIM {{ row.ssim.toFixed(3) }}</template>
           <template v-else-if="row.score != null"> · 历史分数 {{ row.score.toFixed(3) }}</template>
         </span>
       </div>

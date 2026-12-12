@@ -69,14 +69,16 @@ test('compares post IDs and previews both images in place', async ({ page }) => 
     if (!path.endsWith('/duplicates')) return route.fulfill({ json: /\/(session|site)$/.test(path) ? {} : [] });
     return route.fulfill({ json: [[12, 11], [13], []].map((posts, index) => {
       const a = index * 2 + 1;
-      return { a, b: a + 1, decision: 'pending', score: .9, ssim: .9, tags: [index ? 'whole' : 'crop'], match_type: index ? 'whole' : 'crop', images: [[10, 11], posts].map((ids, side) => ({
-        id: a + side, width: 80, height: 60, group_id: a + side, people: [],
+      return { a, b: a + 1, decision: 'pending', score: .9, ssim: .9, tags: index ? ['rotation'] : ['crop', 'rotation', 'flip'],
+        overlap_rects: index ? [[0, 0, 80, 60], [0, 0, 60, 80]] : [[5, 0, 75, 60], [0, 0, 60, 70]], images: [[10, 11], posts].map((ids, side) => ({
+        id: a + side, width: side ? 60 : 80, height: side ? 80 : 60, group_id: a + side, people: [],
         sources: ids.map(id => ({ id, platform: 'x', author: 'same-author' })),
       })) };
     }) });
   });
   await page.goto('/admin/duplicates');
   await expect(page.getByText('同一帖子', { exact: true })).toBeVisible();
+  await expect(page.locator('.duplicate-summary')).toContainText('裁剪、旋转、翻转');
   await expect(page.locator('.duplicate-summary')).toContainText('重叠区域 SSIM 0.900');
   const compare = page.getByRole('button', { name: /按住对比/ });
   const left = page.getByAltText('重复图片候选 #1', { exact: true }), right = page.getByAltText('重复图片候选 #2');

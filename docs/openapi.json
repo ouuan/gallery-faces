@@ -5236,6 +5236,8 @@
                   "whole",
                   "crop",
                   "padding",
+                  "rotation",
+                  "flip",
                   "edge",
                   "overlay",
                   "filter",
@@ -8570,6 +8572,8 @@
                 "whole",
                 "crop",
                 "padding",
+                "rotation",
+                "flip",
                 "edge",
                 "overlay",
                 "filter",
@@ -8605,22 +8609,6 @@
               }
             ],
             "title": "Score"
-          },
-          "match_type": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "whole",
-                  "padding",
-                  "crop"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Match Type"
           },
           "overlap_rects": {
             "anyOf": [
@@ -8693,7 +8681,6 @@
           "tags",
           "ssim",
           "score",
-          "match_type",
           "overlap_rects",
           "images"
         ],

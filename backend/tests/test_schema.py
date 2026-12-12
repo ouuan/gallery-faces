@@ -88,6 +88,12 @@ def test_filter_upgrade_rechecks_old_evidence():
         assert sql('SELECT b,version,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY b').all() == [
             (2, 5, False), (3, 5, False), (7, 5, True)]
 
+        sql("DELETE FROM duplicate_rechecks WHERE b=2")
+        sql("UPDATE duplicate_checks SET kind='burst' WHERE b IN (2,4,5,6,8)")
+        command.upgrade(cfg, '0010')
+        assert sql('SELECT b,version,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY b').all() == [
+            (2, 6, False), (3, 6, False), (7, 6, True)]
+
 
 def test_sqlite_import_preserves_json_values():
     with closing(sqlite3.connect(':memory:')) as source, postgres_schema(), engine().begin() as destination:
@@ -107,15 +113,20 @@ def test_sqlite_import_preserves_json_values():
             INSERT INTO duplicate_groups VALUES (1);
             CREATE TABLE images(id,sha256,filename,width,height,group_id);
             INSERT INTO images VALUES (1,'a','file',1,1,1);
+            INSERT INTO images VALUES (2,'b','file',1,1,1), (3,'c','file',1,1,1);
+            CREATE TABLE duplicate_checks(a,b,version,kind,outcome);
+            INSERT INTO duplicate_checks VALUES (1,2,1,'whole','pending'), (1,3,1,'different','excluded');
             CREATE TABLE duplicate_word_lists(image_id,packed);
         """)
         source.execute('INSERT INTO duplicate_word_lists VALUES (1,?)', (zlib.compress(bytes([1,2,0,0,0,0,0,0])),))
-        populated = {'duplicate_groups', 'images', 'duplicate_word_lists', 'private_config', 'download_accounts', 'publisher_rules', 'game_boards'}
+        populated = {'duplicate_groups', 'images', 'duplicate_checks', 'duplicate_word_lists', 'private_config', 'download_accounts', 'publisher_rules', 'game_boards'}
         for table in Base.metadata.sorted_tables:
             if table.name not in GROUP_INDEXES | populated:
                 source.execute(f'CREATE TABLE "{table.name}" ("{table.columns[0].name}")')
         import_sqlite(source, destination)
         assert destination.exec_driver_sql('SELECT words FROM duplicate_word_lists').scalar_one() == [1,3]
+        assert destination.exec_driver_sql('SELECT b,tags FROM duplicate_checks').all() == [(2, ['whole'])]
+        assert destination.exec_driver_sql('SELECT b,version FROM duplicate_rechecks ORDER BY b').all() == [(2, 6), (3, 6)]
         assert destination.scalar(select(PublisherRule.blocked)) == ['posts']
         assert destination.scalar(select(GameBoard.settings)) == {'rounds': 5}
         assert destination.scalar(select(DownloadAccount.test_result.is_(None)))

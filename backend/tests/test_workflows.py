@@ -1676,7 +1676,7 @@ def test_duplicate_review_follows_current_groups(client, monkeypatch, separate_f
         assert pending() == [(other, copy)]
     if automatic:
         (db.DATA / 'images' / 'fixture.jpg').touch()
-        monkeypatch.setattr(importer, 'pair_match', lambda *_: importer.duplicate_vision.Match('whole', 1))
+        monkeypatch.setattr(importer, 'pair_match', lambda *_: importer.duplicate_vision.Match(['whole'], 1))
         importer.consider_pair(left, copy, config)
     else:
         decide(left, copy, 'merge')
@@ -1769,7 +1769,7 @@ def test_duplicate_threshold_classification(client, monkeypatch, score, phash, w
         a, b = image(conn), image(conn)
         fixture_sql(conn, "UPDATE images SET phash='0' WHERE id=%s", (a,))
         fixture_sql(conn, 'UPDATE images SET phash=%s,width=%s WHERE id=%s', (phash, width, b))
-    monkeypatch.setattr(importer, 'pair_match', lambda *_: importer.duplicate_vision.Match('whole', score))
+    monkeypatch.setattr(importer, 'pair_match', lambda *_: importer.duplicate_vision.Match(['whole'], score))
     importer.deduplicate(b)
     with db.connect() as conn:
         assert fixture_sql(conn, 'SELECT decision FROM duplicate_decisions').fetchone()[0] == decision

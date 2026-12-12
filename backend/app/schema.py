@@ -196,7 +196,6 @@ class DuplicateCheck(Base):
     a: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
     b: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
     version: Mapped[int] = mapped_column(BigInteger)
-    kind: Mapped[str] = mapped_column(Text)
     rects: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
     outcome: Mapped[str] = mapped_column(Text)
     tags: Mapped[list[str]] = mapped_column(ARRAY(Text))

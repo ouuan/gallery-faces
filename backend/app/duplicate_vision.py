@@ -6,7 +6,7 @@ from PIL import Image
 
 
 FEATURE_VERSION = 1
-VERSION = 5
+VERSION = 6
 PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
@@ -21,22 +21,23 @@ class Features:
     points: np.ndarray
     descriptors: np.ndarray
 
-    def words(self):
-        bits = self.descriptors.astype(np.float32) @ PROJECTIONS > 0
+    def mirrored_descriptors(self):
+        # In the SIFT keypoint frame a reflection reverses rows and gradient angles.
+        cells = self.descriptors.reshape(-1, 4, 4, 8)
+        return cells[:, ::-1].take([0, 7, 6, 5, 4, 3, 2, 1], axis=3).reshape(-1, 128)
+
+    def words(self, *, mirrored=False):
+        descriptors = self.mirrored_descriptors() if mirrored else self.descriptors
+        bits = descriptors.astype(np.float32) @ PROJECTIONS > 0
         packed = bits.reshape(-1, 3, 20).astype(np.int32) @ (1 << np.arange(20, dtype=np.int32))
         return np.unique(packed + np.arange(3) * (1 << 20)).tolist()
 
 
 @dataclass
 class Match:
-    kind: str
+    tags: list[str]
     score: float | None = None
     rects: tuple | None = None
-    edits: tuple[str, ...] = ()
-
-    @property
-    def tags(self):
-        return [self.kind, *self.edits]
 
 
 def bounds(pixels):
@@ -96,7 +97,7 @@ def descriptor_matches(first, second):
     return [best for best, other in pairs if best.distance < .76 * other.distance]
 
 
-def geometry(first, second, shapes):
+def registration(first, second, shapes):
     if min(len(first.points), len(second.points)) < 8:
         return None
     good = descriptor_matches(first, second)
@@ -106,12 +107,16 @@ def geometry(first, second, shapes):
     target = second.points[[match.trainIdx for match in good]]
     tolerance = 2 * max(1, max(shapes[1]) / FEATURE_SIDE)
     matrix, mask = cv2.estimateAffinePartial2D(source, target, ransacReprojThreshold=tolerance)
-    if matrix is None or matrix[0, 0] <= 0 or abs(matrix[1, 0]) > .012 * matrix[0, 0]:
+    if matrix is None:
         return None
     indices = mask.ravel().astype(bool)
     source, target = source[indices], target[indices]
     if len(source) < 8:
         return None
+    return matrix, source, target
+
+
+def axis_geometry(source, target, shapes):
     centered = source - source.mean(axis=0)
     scale = float((centered * (target - target.mean(axis=0))).sum() / max(1, (centered ** 2).sum()))
     if scale <= 0:
@@ -127,6 +132,8 @@ def geometry(first, second, shapes):
         return None
     rect_a = np.rint(np.r_[start, end]).astype(int)
     rect_b = np.clip(np.rint(np.r_[scale * start + offset, scale * end + offset]), 0, np.tile(size_b, 2)).astype(int)
+    if np.any(rect_b[2:] <= rect_b[:2]):
+        return None
     return tuple(rect_a.tolist()), tuple(rect_b.tolist())
 
 
@@ -142,12 +149,12 @@ def ssim_map(left, right):
             ((squares + 6.5025) * (np.maximum(0, mean(left ** 2 + right ** 2) - squares) + 58.5225)))
 
 
-def compare(left, right, rects, kind):
+def compare(left, right, rects, transforms):
     left, right = crop(left, rects[0]), crop(right, rects[1])
     height, width = np.minimum(left.shape[:2], right.shape[:2]).tolist()
     left, right = [cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA) for image in (left, right)]
     if np.array_equal(left, right):
-        return Match(kind, 1., rects)
+        return Match(transforms, 1., rects)
     total = 0.
     local_difference = False
     for top in range(0, height, 384):
@@ -167,14 +174,14 @@ def compare(left, right, rects, kind):
             total += fine[top-area[1]:bottom-area[1], start-area[0]:end-area[0]].sum(dtype=np.float64)
     score = float(np.clip(total / (width * height), -1, 1))
     if score < .82 or local_difference:
-        return Match('uncertain', score, rects)
+        return Match(['uncertain'], score, rects)
     # A mild color cast can pass the structural check at full resolution.
     size = comparison_size(left, right)
     toned = False
     if min(size) >= 32:
         previews = [cv2.resize(im, size, interpolation=cv2.INTER_AREA) for im in (left, right)]
         _, toned = correct_tone(*previews)
-    return Match(kind, score, rects, ('filter',) if toned else ())
+    return Match(transforms + ['filter'] if toned else transforms, score, rects)
 
 
 def only_border(pixels, rect):
@@ -216,10 +223,14 @@ def tone_lut(source_rgb, target_rgb):
     return np.stack(curves, axis=1).round().astype('uint8')[None, :, :]
 
 
-def correct_tone(left, right):
+def correct_tone(left, right, valid=None):
     # Average small neighborhoods so resizing and JPEG noise do not dominate
     # the fit. Validate on interleaved samples outside the fitting set.
     a, b = [cv2.blur(im, (5, 5))[::4, ::4].reshape(-1, 3) for im in (left, right)]
+    if valid is not None:
+        a, b = (samples[valid[::4, ::4].ravel()] for samples in (a, b))
+    if len(a) < 8:
+        return left, False
     src, dst = a[::2], b[::2]
     probe, target = a[1::2], b[1::2]
     def error(values):
@@ -291,24 +302,22 @@ def distributed_mismatch(gray_a, gray_b, similarity):
 
 def unregistered_match(first, second, score):
     if min(len(first.points), len(second.points)) < 64:
-        return Match('no_geometry', score)
+        return Match(['no_geometry'], score)
     forward = {(m.queryIdx, m.trainIdx) for m in descriptor_matches(first, second)}
     reverse = {(m.trainIdx, m.queryIdx) for m in descriptor_matches(second, first)}
-    kind = 'distinct' if len(forward & reverse) <= 2 else 'no_geometry'
-    return Match(kind, score)
+    return Match(['distinct'] if len(forward & reverse) <= 2 else ['no_geometry'], score)
 
 
-def edited_match(left, right, rects, kind):
+def edited_match(left, right, rects, transforms, valid=None):
     crops = [crop(image, rect) for image, rect in zip((left, right), rects)]
     crops.sort(key=lambda im: im.size, reverse=True)
     size = comparison_size(*crops)
     a, b = [cv2.resize(im, size, interpolation=cv2.INTER_AREA) for im in crops]
-    corrected, toned = correct_tone(a, b)
+    corrected, toned = correct_tone(a, b, valid)
     gray_a, gray_b = [cv2.cvtColor(im, cv2.COLOR_RGB2GRAY) for im in (corrected, b)]
     similarity = ssim_map(gray_a, gray_b)
-    score = float(np.clip(similarity.mean(), -1, 1))
-    if distributed_mismatch(gray_a, gray_b, similarity):
-        return Match('distinct', score)
+    if valid is None and distributed_mismatch(gray_a, gray_b, similarity):
+        return Match(['distinct', *transforms], float(np.clip(similarity.mean(), -1, 1)))
 
     delta = cv2.absdiff(corrected, b).max(axis=2)
     changed = ((similarity < .82) & (delta > 12)) | (delta > 46)
@@ -321,6 +330,8 @@ def edited_match(left, right, rects, kind):
     band = max(1, round(min(size) * .012))
     edge[band:-band, band:-band] = False
     edits = ['filter'] if toned else []
+    if valid is not None:
+        changed &= valid
     if np.count_nonzero(changed & coarse_change & edge) >= max(12, edge.sum() * .035):
         edits.append('edge')
     interior = changed & ~edge
@@ -356,33 +367,220 @@ def edited_match(left, right, rects, kind):
     components = cv2.connectedComponentsWithStats(unexplained.astype('uint8'))[2][1:]
     unresolved = np.any(components[:, cv2.CC_STAT_AREA] >= 12)
     remaining = ~edge & ~overlay
+    if valid is not None:
+        remaining &= valid
     measured = (similarity + coarse_similarity) / 2 if toned else similarity
     score = float(measured[remaining].mean()) if remaining.any() else 0.
     if interior.sum() >= 12 and moving_subject(gray_a, gray_b, interior):
-        return Match('burst', score, rects, tuple(edits))
-    if not unresolved and edits and score >= .91 and remaining.mean() >= .65 and gray_b[remaining].std() > 12:
-        return Match(kind, score, rects, tuple(edits))
-    return Match('uncertain', score, rects, tuple(edits))
+        return Match(['burst', *transforms, *edits], score, rects)
+    if valid is not None and score >= .82 and not unresolved:
+        return Match([*(transforms or ['whole']), *edits], score, rects)
+    fraction = remaining.sum() / valid.sum() if valid is not None else remaining.mean()
+    if not unresolved and edits and score >= .91 and fraction >= .65 and gray_b[remaining].std() > 12:
+        return Match([*(transforms or ['whole']), *edits], score, rects)
+    return Match(['uncertain', *transforms, *edits], score, rects)
 
 
-def verify(left, right, first, second, aligned=None):
+def intersect_content(aligned, rects):
+    # A border can cover content inside the other frame (a crop followed
+    # by padding). Intersect content rectangles in aligned coordinates.
+    ranges = np.asarray(aligned)
+    starts, spans = ranges[:, :2], ranges[:, 2:] - ranges[:, :2]
+    relative = (np.asarray(rects) - np.tile(starts, 2)) / np.tile(spans, 2)
+    start = np.clip(relative[:, :2].max(axis=0), 0, 1)
+    end = np.clip(relative[:, 2:].min(axis=0), 0, 1)
+    extent = spans.min(axis=0)
+    unequal = np.abs(relative[0] - relative[1]) * np.tile(extent, 2) > 1
+    if unequal.any() and np.all((end - start) * extent >= 16):
+        clipped = np.rint(np.tile(starts, 2) + np.tile(spans, 2) * np.r_[start, end]).astype(int)
+        return tuple(tuple(map(int, rect)) for rect in clipped)
+    return aligned
+
+
+def axis_match(left, right, first, second, aligned):
     whole = (bounds(left), bounds(right))
     rects = (first.rect, second.rect)
-    aligned = aligned or geometry(first, second, (left.shape[:2], right.shape[:2]))
     if aligned is None:
-        whole_result = compare(left, right, whole, 'whole')
-        if whole_result.kind != 'uncertain':
+        whole_result = compare(left, right, whole, ['whole'])
+        if 'uncertain' not in whole_result.tags:
             return whole_result
         if rects != whole:
-            padded = compare(left, right, rects, 'padding')
-            if padded.kind != 'uncertain':
+            padded = compare(left, right, rects, ['padding'])
+            if 'uncertain' not in padded.tags:
                 return padded
         return unregistered_match(first, second, whole_result.score)
 
-    kind = 'whole'
+    if rects != whole:
+        aligned = intersect_content(aligned, rects)
+    transforms = []
     if aligned != whole:
-        kind = 'padding' if only_border(left, aligned[0]) and only_border(right, aligned[1]) else 'crop'
-    strict = compare(left, right, aligned, kind)
-    if strict.kind != 'uncertain':
-        return strict
-    return edited_match(left, right, aligned, kind)
+        borders = [only_border(im, rect) for im, rect in zip((left, right), aligned)]
+        if not all(borders):
+            transforms.append('crop')
+        if any(border and rect != full for border, rect, full in zip(borders, aligned, whole)):
+            transforms.append('padding')
+    strict = compare(left, right, aligned, transforms or ['whole'])
+    if 'uncertain' in strict.tags:
+        valid = None
+        if 'crop' in transforms and 'padding' in transforms:
+            # JPEG ringing can leave a narrow fringe just inside the detected border.
+            width, height = comparison_size(crop(left, aligned[0]), crop(right, aligned[1]))
+            if min(width, height) >= 32:
+                valid = np.zeros((height, width), bool)
+                valid[8:-8, 8:-8] = True
+        return edited_match(left, right, aligned, transforms, valid)
+    return strict
+
+
+def corners(rect):
+    x, y, end_x, end_y = rect
+    return np.float32([[x, y], [end_x, y], [end_x, end_y], [x, end_y]])
+
+
+def clipped_content(image, rect, overlap):
+    # Expanded rotation canvases can have large uniform triangles outside
+    # the intersection. Only count missing original detail as a crop.
+    region = crop(image, rect)
+    factor = min(1., FEATURE_SIDE / max(region.shape[:2]))
+    size = tuple(max(1, round(length * factor)) for length in region.shape[1::-1])
+    preview = cv2.resize(region, size, interpolation=cv2.INTER_AREA)
+    outside = np.ones(preview.shape[:2], np.uint8)
+    vertices = (overlap.reshape(-1, 2) - rect[:2]) * factor
+    cv2.fillConvexPoly(outside, np.rint(vertices).astype(np.int32), 0)
+    exterior = cv2.erode(outside, np.ones((5, 5), np.uint8)).astype(bool)
+    pixels = preview[exterior]
+    return bool(len(pixels) and np.ptp(pixels, axis=0).max() > 32)
+
+
+def aligned_previews(left, right, rects, matrix, scale, polygon):
+    # Downsample before warping so high-resolution detail is averaged on both sides.
+    target = crop(right, rects[1])
+    height, width = target.shape[:2]
+    if min(width, height) < 16:
+        return None
+    factor = min(1., 1 / scale, FEATURE_SIDE / max(width, height))
+    size = np.rint(np.array([width, height]) * factor).astype(int)
+    if size.min() < 16:
+        return None
+    b = cv2.resize(target, tuple(size), interpolation=cv2.INTER_AREA)
+    source = crop(left, rects[0])
+    src_size = np.array(source.shape[1::-1])
+    if src_size.min() == 0:
+        return None
+    reduced = np.maximum(1, np.rint(src_size * min(1., scale * factor))).astype(int)
+    source = cv2.resize(source, tuple(reduced), interpolation=cv2.INTER_AREA)
+
+    # Convert from original pixel edges to preview pixel centers.
+    target_ratio = size / [width, height]
+    linear = matrix[:, :2] * (src_size / reduced) * target_ratio[:, None]
+    offset = (matrix[:, :2] @ rects[0][:2] + matrix[:, 2] - rects[1][:2]) * target_ratio
+    sample = np.column_stack((linear, offset + .5 * linear.sum(axis=1) - .5))
+    a = cv2.warpAffine(source, sample, tuple(size))
+    mask = np.zeros(a.shape[:2], np.uint8)
+    vertices = (polygon.reshape(-1, 2) - rects[1][:2]) * target_ratio
+    cv2.fillConvexPoly(mask, np.rint(vertices).astype(np.int32), 1)
+    valid = cv2.erode(mask, np.ones((9, 9), np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0).astype(bool)
+    if valid.sum() < 64:
+        return None
+    return a, b, valid
+
+
+def oriented_match(left, right, first, second, matrix, source, flip, rotation):
+    # Work in pixel-edge coordinates for overlap and OpenCV pixel-center
+    # coordinates for resampling.
+    linear = matrix[:, :2]
+    scale = np.linalg.norm(linear[:, 0])
+    if not np.isfinite(scale) or scale <= 0:
+        return None
+    # OpenCV SIFT doubles the detection image before building the pyramid.
+    # Its keypoints on that grid have a quarter-pixel origin offset.
+    shifts = [max(1., max(im.shape[:2]) / FEATURE_SIDE) * .25 for im in (left, right)]
+    matrix[:, 2] += shifts[1] - linear @ np.full(2, shifts[0])
+    source_quad = cv2.transform(corners(first.rect)[None], matrix)[0]
+    target_quad = corners(second.rect)
+    area, polygon = cv2.intersectConvexConvex(source_quad, target_quad)
+    areas = [cv2.contourArea(quad) for quad in (source_quad, target_quad)]
+    if area < max(256, .45 * min(areas)) or cv2.contourArea(cv2.convexHull(source)) * scale**2 < .08 * area:
+        return None
+    inverse = cv2.invertAffineTransform(matrix)
+    def overlap_rect(poly, rect):
+        points = poly.reshape(-1, 2)
+        lo = np.maximum(rect[:2], np.rint(points.min(axis=0)))
+        hi = np.minimum(rect[2:], np.rint(points.max(axis=0)))
+        return tuple(map(int, (*lo, *hi)))
+    source_overlap = cv2.transform(polygon, inverse)
+    rects = (overlap_rect(source_overlap, first.rect), overlap_rect(polygon, second.rect))
+    previews = aligned_previews(left, right, rects, matrix, scale, polygon)
+    if previews is None:
+        return None
+    a, b, valid = previews
+    tags = []
+    # Use corner displacement to capture clipping even for small rotations.
+    both_clipped = all(area < full_area * .999 for full_area in areas)
+    for quad, other, tolerance, image, rect, poly in (
+        (source_quad, target_quad, scale, left, first.rect, source_overlap),
+        (target_quad, source_quad, 1., right, second.rect, polygon),
+    ):
+        if any(cv2.pointPolygonTest(other, tuple(map(float, pt)), True) < -max(1., tolerance)
+               for pt in quad) and (both_clipped or clipped_content(image, rect, poly)):
+            tags.append('crop')
+            break
+    if first.rect != bounds(left) or second.rect != bounds(right):
+        # An existing frame shared by both images maps to the same outer bounds.
+        outer = cv2.transform(corners(bounds(left))[None], matrix)[0]
+        outer_b = corners(bounds(right))
+        def tight_canvas(quad, canvas):
+            low, high = quad.min(axis=0), quad.max(axis=0)
+            return np.allclose(np.r_[low, high], canvas, atol=1.5, rtol=0)
+        # Tight, expanded rotation canvases can have uniform corner wedges.
+        axis_parallel = min(abs(linear[0])) < .002 * scale
+        shared_frame = (axis_parallel and tight_canvas(outer, bounds(right))
+                        and tight_canvas(source_quad, second.rect))
+        expanded = not axis_parallel and (
+            tight_canvas(outer, bounds(right)) or
+            tight_canvas(cv2.transform(outer_b[None], inverse)[0], bounds(left)))
+        if not shared_frame and not expanded:
+            tags.append('padding')
+    if rotation:
+        tags.append('rotation')
+    if flip:
+        tags.append('flip')
+    if not tags:
+        return None
+    # Only the true intersection contributes to structural and motion evidence.
+    result = edited_match(a, b, (bounds(a), bounds(b)), tags, valid=valid)
+    result.rects = rects
+    return result
+
+
+def verify(left, right, first, second):
+    shapes = (left.shape[:2], right.shape[:2])
+    results = []
+    for flip in (False, True):
+        features = first
+        if flip:
+            points = first.points.copy()
+            points[:, 0] = left.shape[1] - points[:, 0]
+            features = Features(first.rect, None, points, first.mirrored_descriptors())
+        fit = registration(features, second, shapes)
+        if fit is None:
+            continue
+        matrix, source, target = fit
+        angle = abs(np.degrees(np.arctan2(matrix[1, 0], matrix[0, 0])))
+        rotation = (min(angle, 180 - angle) if flip else angle) > .1
+        if not rotation and not flip:
+            aligned = axis_geometry(source, target, shapes)
+            if aligned:
+                results.append(axis_match(left, right, first, second, aligned))
+                continue
+            if first.rect == bounds(left) and second.rect == bounds(right):
+                continue
+        if flip:
+            matrix[:, 2] += matrix[:, 0] * left.shape[1]
+            matrix[:, 0] *= -1
+        match = oriented_match(left, right, first, second, matrix, source, flip, rotation)
+        if match:
+            results.append(match)
+    if results:
+        return max(results, key=lambda r: r.score)
+    return axis_match(left, right, first, second, None)

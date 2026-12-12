@@ -337,11 +337,11 @@ def consider_pair(first, second, config, *, local=False, cached=None):
         return [(row['id'], row['group_id'], row['hidden'], row['image_sha256']) for row in rows]
 
     def automatic(match, left, right):
-        if match.edits or match.score is None or match.score < float(config['ssim_threshold']):
+        if match.score is None or match.score < float(config['ssim_threshold']):
             return False
-        if match.kind == 'padding':
+        if match.tags == ['padding']:
             return True
-        if match.kind != 'whole' or not left['phash'] or not right['phash']:
+        if match.tags != ['whole'] or not left['phash'] or not right['phash']:
             return False
         distance = (int(left['phash'], 16) ^ int(right['phash'], 16)).bit_count()
         ratio = abs(left['width'] * right['height'] / (left['height'] * right['width']) - 1)
@@ -409,7 +409,7 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                 ).fetchone()
                 if auto:
                     db.execute(sa.update(image).where(image.group_id == groups[1]).values(group_id=groups[0]))
-            if match.kind in ('distinct', 'burst'):
+            if 'distinct' in match.tags or 'burst' in match.tags:
                 if state[0] == 'pending':
                     db.execute(sa.delete(model.DuplicateDecision).where(model.DuplicateDecision.a == pair[0], model.DuplicateDecision.b == pair[1]))
                     outcome = 'withdrawn'
@@ -435,14 +435,13 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                         a=pair[0],
                         b=pair[1],
                         version=duplicate_vision.VERSION,
-                        kind=match.kind,
                         tags=match.tags,
                         ssim=match.score,
                         rects=match.rects or None,
                         outcome=outcome,
                     ),
                     key=['a', 'b'],
-                    replace=['version', 'kind', 'tags', 'ssim', 'rects', 'outcome'],
+                    replace=['version', 'tags', 'ssim', 'rects', 'outcome'],
                 )
             )
             return

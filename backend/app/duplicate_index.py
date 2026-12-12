@@ -164,15 +164,18 @@ def hash_candidates(db, hashes):
 
 def candidates(db, row, descriptor):
     found = hash_candidates(db, (row['phash'], descriptor.trimmed_hash))
-    local = db.execute(sa.text('''WITH postings AS MATERIALIZED (
+    query = sa.text('''WITH postings AS MATERIALIZED (
         SELECT ARRAY(SELECT image_id FROM duplicate_word_lists WHERE words @> ARRAY[word] LIMIT 257) AS ids
-        FROM duplicate_word_lists saved CROSS JOIN unnest(saved.words) word WHERE saved.image_id=:image_id), votes AS (
+        FROM unnest(CAST(:words AS integer[])) word), votes AS (
         SELECT image_id,sum(1.0/cardinality(ids)) AS score
         FROM postings CROSS JOIN unnest(ids) hit(image_id)
-        WHERE cardinality(ids) BETWEEN 2 AND 256 AND image_id<>:image_id
+        WHERE cardinality(ids) BETWEEN 1 AND 256 AND image_id<>:image_id
         GROUP BY image_id HAVING count(*)>=3)
         SELECT image_id FROM votes JOIN images active ON active.id=votes.image_id
-        WHERE active.hidden=false ORDER BY score DESC,image_id LIMIT 50'''), {'image_id': row['id']})
-    found.update(item[0] for item in local)
+        WHERE active.hidden=false ORDER BY score DESC,image_id LIMIT 50''')
+    for mirrored in (False, True):
+        words = descriptor.words(mirrored=mirrored)
+        if words:
+            found.update(item[0] for item in db.execute(query, {'image_id': row['id'], 'words': words}))
     found.discard(row['id'])
     return sorted(found)

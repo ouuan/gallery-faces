@@ -75,6 +75,8 @@ def import_sqlite(source, destination):
             continue
         sqlite_columns = {row[1] for row in source.execute(f'PRAGMA table_info({quote(name)})')}
         columns = [column.name for column in table.columns if column.name in sqlite_columns]
+        if name == 'duplicate_checks' and 'kind' in sqlite_columns:
+            columns.append('kind')
         if name == 'duplicate_word_lists' and 'packed' in sqlite_columns:
             columns.append('packed')
         if set(columns) != sqlite_columns:
@@ -89,7 +91,8 @@ def import_sqlite(source, destination):
             records = [dict(zip(columns, row, strict=True)) for row in batch]
             if name == 'duplicate_checks':
                 for record in records:
-                    record['tags'] = ['legacy_difference' if record['kind'] == 'different' else record['kind']]
+                    kind = record.pop('kind')
+                    record['tags'] = ['legacy_difference' if kind == 'different' else kind]
             if name == 'settings':
                 records = [record for record in records if record['key'] != 'review_ssim_threshold']
             if name == 'review_suggestions':
@@ -143,17 +146,21 @@ def import_sqlite(source, destination):
     for table in metadata.sorted_tables:
         destination.exec_driver_sql(f'ALTER TABLE {quote(table.name)} ENABLE TRIGGER USER')
     destination.execute(DirtyGroup.__table__.insert().from_select(['group_id'], select(DuplicateGroup.id)))
-    revision = import_module('.migrations.versions.0004_duplicate_rechecks', __package__)
     sparse = import_module('.migrations.versions.0005_sparse_duplicate_checks', __package__)
-    # Use the original seed before compacting the v1 evidence, omitting the
-    # unregistered negatives that v2 would discard.
+    # Queue eligible v1 exclusions before compaction discards their evidence.
+    # The scored-verifier seed below covers pending pairs and retained checks.
     destination.exec_driver_sql(f"""INSERT INTO duplicate_rechecks (a,b,version)
-        {revision.RECHECK_CANDIDATES}
-        EXCEPT SELECT a,b,2 FROM ({sparse.SKIPPABLE_PAIRS}) s""")
+        SELECT c.a,c.b,5 FROM duplicate_checks c
+        JOIN images l ON l.id=c.a JOIN images r ON r.id=c.b
+        LEFT JOIN duplicate_decisions d USING (a,b)
+        WHERE c.version=1 AND NOT l.hidden AND NOT r.hidden AND d.decision IS NULL
+          AND c.outcome IN ('excluded','withdrawn')
+          AND c.tags && ARRAY['legacy_difference','no_geometry','uncertain']
+          AND NOT ('no_geometry'=ANY(c.tags) AND c.outcome='excluded'
+                   AND coalesce({sparse.HASH_DISTANCE} > 10,false))""")
     sparse.compact_checks(destination)
-    import_module('.migrations.versions.0007_filter_rechecks', __package__).seed_rechecks(destination)
-    import_module('.migrations.versions.0008_unregistered_rechecks', __package__).seed_rechecks(destination)
     import_module('.migrations.versions.0009_score_uncertain_pairs', __package__).seed_rechecks(destination)
+    import_module('.migrations.versions.0010_transform_rechecks', __package__).seed_rechecks(destination)
     copied['duplicate_checks'] = destination.scalar(select(func.count()).select_from(metadata.tables['duplicate_checks']))
     with Session(bind=destination) as session:
         refresh(Database(session))

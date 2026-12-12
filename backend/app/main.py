@@ -2780,7 +2780,7 @@ def settings_update(body: SettingsInput, _: None = Depends(admin)):
     return {"ok": True}
 
 
-DetectionTag = Literal['whole', 'crop', 'padding', 'edge', 'overlay', 'filter', 'distinct', 'burst',
+DetectionTag = Literal['whole', 'crop', 'padding', 'rotation', 'flip', 'edge', 'overlay', 'filter', 'distinct', 'burst',
                        'no_geometry', 'uncertain', 'legacy_difference', 'no_record']
 DuplicateStatus = Literal['pending', 'auto', 'merge', 'separate', 'excluded']
 
@@ -2792,7 +2792,6 @@ class DuplicateCandidate(BaseModel):
     tags: list[DetectionTag]
     ssim: float | None
     score: float | None
-    match_type: Literal['whole', 'padding', 'crop'] | None
     overlap_rects: tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None = Field(
         description='Left, top, right, bottom (exclusive) in oriented image pixels, ordered by a then b.')
     images: list[dict]
@@ -2863,7 +2862,6 @@ def duplicates(
             for pair in result:
                 record = evidence.get((pair['a'], pair['b']))
                 pair['tags'] = record['tags'] if record else ['no_record']
-                pair['match_type'] = next((tag for tag in pair['tags'] if tag in ('whole', 'crop', 'padding')), None)
                 pair['ssim'] = record['ssim'] if record else None
                 pair['overlap_rects'] = record['rects'] if record else None
         ids = sorted({pair[key] for pair in result for key in ('a', 'b')})
