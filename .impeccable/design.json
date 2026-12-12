@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-23T17:15:48.669Z",
+  "generatedAt": "2026-12-12T07:55:46Z",
   "title": "Design System: Gallery Faces",
   "extensions": {
     "colorMeta": {
@@ -214,36 +214,6 @@
           "oklch(0.9500 0.0110 261.08)"
         ]
       },
-      "error-text": {
-        "role": "neutral",
-        "displayName": "错误文字",
-        "canonical": "#bd3b3b",
-        "tonalRamp": [
-          "oklch(0.1500 0.0756 24.60)",
-          "oklch(0.2643 0.1230 24.60)",
-          "oklch(0.3786 0.1547 24.60)",
-          "oklch(0.4929 0.1666 24.60)",
-          "oklch(0.6071 0.1573 24.60)",
-          "oklch(0.7214 0.1279 24.60)",
-          "oklch(0.8357 0.0822 24.60)",
-          "oklch(0.9500 0.0261 24.60)"
-        ]
-      },
-      "error-text-dark": {
-        "role": "neutral",
-        "displayName": "错误文字（深色）",
-        "canonical": "#ff9292",
-        "tonalRamp": [
-          "oklch(0.1500 0.0598 20.53)",
-          "oklch(0.2643 0.0972 20.53)",
-          "oklch(0.3786 0.1223 20.53)",
-          "oklch(0.4929 0.1317 20.53)",
-          "oklch(0.6071 0.1243 20.53)",
-          "oklch(0.7214 0.1011 20.53)",
-          "oklch(0.8357 0.0650 20.53)",
-          "oklch(0.9500 0.0206 20.53)"
-        ]
-      },
       "placeholder": {
         "role": "neutral",
         "displayName": "输入占位文字",
@@ -363,6 +333,186 @@
           "oklch(0.8357 0.0000 0.00)",
           "oklch(0.9500 0.0000 0.00)"
         ]
+      },
+      "error": {
+        "role": "secondary",
+        "displayName": "错误红",
+        "canonical": "#bd3b3b",
+        "tonalRamp": [
+          "oklch(0.1500 0.0756 24.60)",
+          "oklch(0.2643 0.1230 24.60)",
+          "oklch(0.3786 0.1547 24.60)",
+          "oklch(0.4929 0.1666 24.60)",
+          "oklch(0.6071 0.1573 24.60)",
+          "oklch(0.7214 0.1279 24.60)",
+          "oklch(0.8357 0.0822 24.60)",
+          "oklch(0.9500 0.0261 24.60)"
+        ]
+      },
+      "error-dark": {
+        "role": "secondary",
+        "displayName": "错误红（深色）",
+        "canonical": "#ff9292",
+        "tonalRamp": [
+          "oklch(0.1500 0.0598 20.53)",
+          "oklch(0.2643 0.0972 20.53)",
+          "oklch(0.3786 0.1223 20.53)",
+          "oklch(0.4929 0.1317 20.53)",
+          "oklch(0.6071 0.1243 20.53)",
+          "oklch(0.7214 0.1011 20.53)",
+          "oklch(0.8357 0.0650 20.53)",
+          "oklch(0.9500 0.0206 20.53)"
+        ]
+      },
+      "match-mid": {
+        "role": "secondary",
+        "displayName": "匹配赭黄",
+        "canonical": "#856500",
+        "tonalRamp": [
+          "oklch(0.1500 0.0487 86.77)",
+          "oklch(0.2643 0.0792 86.77)",
+          "oklch(0.3786 0.0996 86.77)",
+          "oklch(0.4929 0.1073 86.77)",
+          "oklch(0.6071 0.1013 86.77)",
+          "oklch(0.7214 0.0824 86.77)",
+          "oklch(0.8357 0.0530 86.77)",
+          "oklch(0.9500 0.0168 86.77)"
+        ]
+      },
+      "match-mid-dark": {
+        "role": "secondary",
+        "displayName": "匹配赭黄（深色）",
+        "canonical": "#e4c656",
+        "tonalRamp": [
+          "oklch(0.1500 0.0610 94.27)",
+          "oklch(0.2643 0.0992 94.27)",
+          "oklch(0.3786 0.1247 94.27)",
+          "oklch(0.4929 0.1343 94.27)",
+          "oklch(0.6071 0.1268 94.27)",
+          "oklch(0.7214 0.1031 94.27)",
+          "oklch(0.8357 0.0663 94.27)",
+          "oklch(0.9500 0.0210 94.27)"
+        ]
+      },
+      "success": {
+        "role": "secondary",
+        "displayName": "确认绿",
+        "canonical": "#216b42",
+        "tonalRamp": [
+          "oklch(0.1500 0.0447 155.11)",
+          "oklch(0.2643 0.0727 155.11)",
+          "oklch(0.3786 0.0914 155.11)",
+          "oklch(0.4929 0.0984 155.11)",
+          "oklch(0.6071 0.0929 155.11)",
+          "oklch(0.7214 0.0756 155.11)",
+          "oklch(0.8357 0.0486 155.11)",
+          "oklch(0.9500 0.0154 155.11)"
+        ]
+      },
+      "success-dark": {
+        "role": "secondary",
+        "displayName": "确认绿（深色）",
+        "canonical": "#91d5a8",
+        "tonalRamp": [
+          "oklch(0.1500 0.0426 154.82)",
+          "oklch(0.2643 0.0692 154.82)",
+          "oklch(0.3786 0.0870 154.82)",
+          "oklch(0.4929 0.0937 154.82)",
+          "oklch(0.6071 0.0885 154.82)",
+          "oklch(0.7214 0.0720 154.82)",
+          "oklch(0.8357 0.0463 154.82)",
+          "oklch(0.9500 0.0147 154.82)"
+        ]
+      },
+      "success-bg": {
+        "role": "secondary",
+        "displayName": "确认底色",
+        "canonical": "#e5f3e9",
+        "tonalRamp": [
+          "oklch(0.1500 0.0090 154.90)",
+          "oklch(0.2643 0.0147 154.90)",
+          "oklch(0.3786 0.0184 154.90)",
+          "oklch(0.4929 0.0199 154.90)",
+          "oklch(0.6071 0.0188 154.90)",
+          "oklch(0.7214 0.0153 154.90)",
+          "oklch(0.8357 0.0098 154.90)",
+          "oklch(0.9500 0.0031 154.90)"
+        ]
+      },
+      "success-bg-dark": {
+        "role": "secondary",
+        "displayName": "确认底色（深色）",
+        "canonical": "#20392b",
+        "tonalRamp": [
+          "oklch(0.1500 0.0182 158.54)",
+          "oklch(0.2643 0.0297 158.54)",
+          "oklch(0.3786 0.0373 158.54)",
+          "oklch(0.4929 0.0402 158.54)",
+          "oklch(0.6071 0.0379 158.54)",
+          "oklch(0.7214 0.0308 158.54)",
+          "oklch(0.8357 0.0198 158.54)",
+          "oklch(0.9500 0.0063 158.54)"
+        ]
+      },
+      "history-accent": {
+        "role": "secondary",
+        "displayName": "史官测验棕",
+        "canonical": "#8b4c18",
+        "tonalRamp": [
+          "oklch(0.1500 0.0480 55.33)",
+          "oklch(0.2643 0.0781 55.33)",
+          "oklch(0.3786 0.0982 55.33)",
+          "oklch(0.4929 0.1058 55.33)",
+          "oklch(0.6071 0.0999 55.33)",
+          "oklch(0.7214 0.0812 55.33)",
+          "oklch(0.8357 0.0522 55.33)",
+          "oklch(0.9500 0.0166 55.33)"
+        ]
+      },
+      "history-accent-dark": {
+        "role": "secondary",
+        "displayName": "史官测验棕（深色）",
+        "canonical": "#f2b575",
+        "tonalRamp": [
+          "oklch(0.1500 0.0488 66.69)",
+          "oklch(0.2643 0.0794 66.69)",
+          "oklch(0.3786 0.0999 66.69)",
+          "oklch(0.4929 0.1076 66.69)",
+          "oklch(0.6071 0.1016 66.69)",
+          "oklch(0.7214 0.0826 66.69)",
+          "oklch(0.8357 0.0531 66.69)",
+          "oklch(0.9500 0.0168 66.69)"
+        ]
+      },
+      "history-selection": {
+        "role": "secondary",
+        "displayName": "史官测验选中底色",
+        "canonical": "#fff1de",
+        "tonalRamp": [
+          "oklch(0.1500 0.0133 75.69)",
+          "oklch(0.2643 0.0216 75.69)",
+          "oklch(0.3786 0.0272 75.69)",
+          "oklch(0.4929 0.0293 75.69)",
+          "oklch(0.6071 0.0276 75.69)",
+          "oklch(0.7214 0.0225 75.69)",
+          "oklch(0.8357 0.0144 75.69)",
+          "oklch(0.9500 0.0046 75.69)"
+        ]
+      },
+      "history-selection-dark": {
+        "role": "secondary",
+        "displayName": "史官测验选中底色（深色）",
+        "canonical": "#382b21",
+        "tonalRamp": [
+          "oklch(0.1500 0.0118 59.14)",
+          "oklch(0.2643 0.0191 59.14)",
+          "oklch(0.3786 0.0240 59.14)",
+          "oklch(0.4929 0.0259 59.14)",
+          "oklch(0.6071 0.0244 59.14)",
+          "oklch(0.7214 0.0199 59.14)",
+          "oklch(0.8357 0.0128 59.14)",
+          "oklch(0.9500 0.0041 59.14)"
+        ]
       }
     },
     "typographyMeta": {
@@ -402,21 +552,21 @@
         "displayName": "photo-caption",
         "purpose": "对应 DESIGN.md Typography 中的角色；以实际渲染为准。"
       },
-      "photo-caption-mobile": {
-        "displayName": "photo-caption-mobile",
-        "purpose": "对应 DESIGN.md Typography 中的角色；以实际渲染为准。"
-      },
       "photo-title": {
         "displayName": "photo-title",
-        "purpose": "对应 DESIGN.md Typography 中的角色；以实际渲染为准。"
-      },
-      "photo-title-mobile": {
-        "displayName": "photo-title-mobile",
         "purpose": "对应 DESIGN.md Typography 中的角色；以实际渲染为准。"
       },
       "button": {
         "displayName": "button",
         "purpose": "对应 DESIGN.md Typography 中的角色；以实际渲染为准。"
+      },
+      "photo-caption-compact": {
+        "displayName": "窄照片容器元信息",
+        "purpose": "照片容器宽度小于 640px。"
+      },
+      "photo-title-compact": {
+        "displayName": "窄照片容器人物名",
+        "purpose": "照片容器宽度小于 640px。"
       }
     },
     "shadows": [
@@ -445,32 +595,32 @@
     ],
     "breakpoints": [
       {
-        "name": "mobile-max",
+        "name": "sm",
         "value": "640px"
       },
       {
-        "name": "detail-mobile-max",
+        "name": "md",
         "value": "768px"
       },
       {
-        "name": "compact-max",
-        "value": "900px"
+        "name": "lg",
+        "value": "1000px"
       },
       {
-        "name": "review-columns-min",
-        "value": "1200px"
-      },
-      {
-        "name": "wide-min",
-        "value": "1440px"
-      },
-      {
-        "name": "short-viewport-max-height",
+        "name": "compact-max-height",
         "value": "600px"
       },
       {
-        "name": "short-viewport-caption-min-width",
-        "value": "700px"
+        "name": "gallery-compact-below",
+        "value": "640px"
+      },
+      {
+        "name": "gallery-wide-min",
+        "value": "71rem"
+      },
+      {
+        "name": "review-columns-min",
+        "value": "58.5rem"
       }
     ]
   },
@@ -520,8 +670,8 @@
       "kind": "nav",
       "refersTo": "nav-item",
       "description": "常规与当前页状态；链接仅用于文档预览。",
-      "html": "<nav aria-label=\"管理导航预览\"><a class=\"ds-nav\" href=\"#import\" aria-current=\"page\">导入任务</a><a class=\"ds-nav\" href=\"#people\">人物与分组</a></nav>",
-      "css": ":host{--ds-bg:#f6f7f9;--ds-panel:#fff;--ds-text:#20242b;--ds-muted:#5c6470;--ds-line:#dce1e7;--ds-accent:#245ec7;--ds-selection:#e5edfc;--ds-hover:#1e50ab;--ds-pressed:#19438f;--ds-on-primary:#fff;--ds-control-text:rgb(51,54,57);--ds-control-line:rgb(224,224,230);--ds-placeholder:#68717d;--ds-disabled:.5;--ds-input-bg:#fff;--ds-tag-bg:rgb(250,250,252);--ds-focus:0 0 0 2px rgba(36,94,199,.2);font:14px/1.6 v-sans, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\";color:var(--text,var(--ds-text));} :host([data-theme=\"dark\"]){--ds-bg:#17191d;--ds-panel:#22262c;--ds-text:#edf0f4;--ds-muted:#b4bdc9;--ds-line:#424a56;--ds-accent:#85adff;--ds-selection:#263b60;--ds-hover:#a3c1ff;--ds-pressed:#6994e8;--ds-on-primary:#000;--ds-control-text:rgba(255,255,255,.82);--ds-control-line:rgba(255,255,255,.24);--ds-placeholder:#a0a9b5;--ds-disabled:.38;--ds-input-bg:rgba(255,255,255,.1);--ds-tag-bg:transparent;--ds-focus:0 0 8px 0 rgba(133,173,255,.3);} .ds-nav{box-sizing:border-box;display:flex;align-items:center;min-height:44px;padding:12px;margin:4px 0;border-radius:6px;text-decoration:none;color:var(--muted,var(--ds-muted))}.ds-nav[aria-current]{background:var(--selection,var(--ds-selection));color:var(--accent,var(--ds-accent));font-weight:600}.ds-nav:hover{background:var(--bg,var(--ds-bg))}.ds-nav:focus-visible{outline:2px solid var(--accent,var(--ds-accent));outline-offset:3px;} @media(prefers-reduced-motion:reduce){[class^=\"ds-\"]{transition:none!important;animation:none!important;scroll-behavior:auto!important;}}"
+      "html": "<nav aria-label=\"管理导航预览\"><a class=\"ds-nav\" href=\"#import\" aria-current=\"page\"><svg width=\"19\" height=\"19\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5\"/></svg>导入任务</a><a class=\"ds-nav\" href=\"#people\"><svg width=\"19\" height=\"19\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><circle cx=\"9\" cy=\"8\" r=\"3\"/><path d=\"M2 20v-2a7 7 0 0 1 14 0v2m0-15a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5\"/></svg>人物与分组</a></nav>",
+      "css": ":host{--ds-bg:#f6f7f9;--ds-panel:#fff;--ds-text:#20242b;--ds-muted:#5c6470;--ds-line:#dce1e7;--ds-accent:#245ec7;--ds-selection:#e5edfc;--ds-hover:#1e50ab;--ds-pressed:#19438f;--ds-on-primary:#fff;--ds-control-text:rgb(51,54,57);--ds-control-line:rgb(224,224,230);--ds-placeholder:#68717d;--ds-disabled:.5;--ds-input-bg:#fff;--ds-tag-bg:rgb(250,250,252);--ds-focus:0 0 0 2px rgba(36,94,199,.2);font:14px/1.6 v-sans, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\";color:var(--text,var(--ds-text));} :host([data-theme=\"dark\"]){--ds-bg:#17191d;--ds-panel:#22262c;--ds-text:#edf0f4;--ds-muted:#b4bdc9;--ds-line:#424a56;--ds-accent:#85adff;--ds-selection:#263b60;--ds-hover:#a3c1ff;--ds-pressed:#6994e8;--ds-on-primary:#000;--ds-control-text:rgba(255,255,255,.82);--ds-control-line:rgba(255,255,255,.24);--ds-placeholder:#a0a9b5;--ds-disabled:.38;--ds-input-bg:rgba(255,255,255,.1);--ds-tag-bg:transparent;--ds-focus:0 0 8px 0 rgba(133,173,255,.3);} .ds-nav{box-sizing:border-box;display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 12px;margin:4px 0;border-radius:6px;text-decoration:none;color:var(--muted,var(--ds-muted))}.ds-nav[aria-current]{background:var(--selection,var(--ds-selection));color:var(--accent,var(--ds-accent));font-weight:600}.ds-nav:hover{background:var(--bg,var(--ds-bg))}.ds-nav:focus-visible{outline:2px solid var(--accent,var(--ds-accent));outline-offset:3px;} @media(prefers-reduced-motion:reduce){[class^=\"ds-\"]{transition:none!important;animation:none!important;scroll-behavior:auto!important;}}"
     },
     {
       "name": "表单容器",
@@ -529,7 +679,7 @@
       "refersTo": "form-container",
       "description": "导入表单的表面、边框和响应式内边距。",
       "html": "<section class=\"ds-form\" aria-label=\"表单容器预览\"><p class=\"ds-form-label\">链接，每行一个</p><p class=\"ds-form-hint\">表单容器样式示例</p></section>",
-      "css": ":host{--ds-bg:#f6f7f9;--ds-panel:#fff;--ds-text:#20242b;--ds-muted:#5c6470;--ds-line:#dce1e7;--ds-accent:#245ec7;--ds-selection:#e5edfc;--ds-hover:#1e50ab;--ds-pressed:#19438f;--ds-on-primary:#fff;--ds-control-text:rgb(51,54,57);--ds-control-line:rgb(224,224,230);--ds-placeholder:#68717d;--ds-disabled:.5;--ds-input-bg:#fff;--ds-tag-bg:rgb(250,250,252);--ds-focus:0 0 0 2px rgba(36,94,199,.2);font:14px/1.6 v-sans, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\";color:var(--text,var(--ds-text));} :host([data-theme=\"dark\"]){--ds-bg:#17191d;--ds-panel:#22262c;--ds-text:#edf0f4;--ds-muted:#b4bdc9;--ds-line:#424a56;--ds-accent:#85adff;--ds-selection:#263b60;--ds-hover:#a3c1ff;--ds-pressed:#6994e8;--ds-on-primary:#000;--ds-control-text:rgba(255,255,255,.82);--ds-control-line:rgba(255,255,255,.24);--ds-placeholder:#a0a9b5;--ds-disabled:.38;--ds-input-bg:rgba(255,255,255,.1);--ds-tag-bg:transparent;--ds-focus:0 0 8px 0 rgba(133,173,255,.3);} .ds-form{background:var(--panel,var(--ds-panel));color:var(--text,var(--ds-text));border:1px solid var(--line,var(--ds-line));border-radius:8px;padding:8px 24px 24px;max-width:700px}.ds-form-label{font-weight:550;margin:16px 0}.ds-form-hint{font-size:13px;color:var(--muted,var(--ds-muted));margin:8px 0 0}@media(max-width:640px){.ds-form{padding:4px 16px 20px}} @media(prefers-reduced-motion:reduce){[class^=\"ds-\"]{transition:none!important;animation:none!important;scroll-behavior:auto!important;}}"
+      "css": ":host{--ds-bg:#f6f7f9;--ds-panel:#fff;--ds-text:#20242b;--ds-muted:#5c6470;--ds-line:#dce1e7;--ds-accent:#245ec7;--ds-selection:#e5edfc;--ds-hover:#1e50ab;--ds-pressed:#19438f;--ds-on-primary:#fff;--ds-control-text:rgb(51,54,57);--ds-control-line:rgb(224,224,230);--ds-placeholder:#68717d;--ds-disabled:.5;--ds-input-bg:#fff;--ds-tag-bg:rgb(250,250,252);--ds-focus:0 0 0 2px rgba(36,94,199,.2);font:14px/1.6 v-sans, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\";color:var(--text,var(--ds-text));} :host([data-theme=\"dark\"]){--ds-bg:#17191d;--ds-panel:#22262c;--ds-text:#edf0f4;--ds-muted:#b4bdc9;--ds-line:#424a56;--ds-accent:#85adff;--ds-selection:#263b60;--ds-hover:#a3c1ff;--ds-pressed:#6994e8;--ds-on-primary:#000;--ds-control-text:rgba(255,255,255,.82);--ds-control-line:rgba(255,255,255,.24);--ds-placeholder:#a0a9b5;--ds-disabled:.38;--ds-input-bg:rgba(255,255,255,.1);--ds-tag-bg:transparent;--ds-focus:0 0 8px 0 rgba(133,173,255,.3);} .ds-form{background:var(--panel,var(--ds-panel));color:var(--text,var(--ds-text));border:1px solid var(--line,var(--ds-line));border-radius:8px;padding:8px 24px 24px;max-width:700px}.ds-form-label{font-weight:550;margin:16px 0}.ds-form-hint{font-size:13px;color:var(--muted,var(--ds-muted));margin:8px 0 0}@media(width < 640px){.ds-form{padding:4px 16px 20px}} @media(prefers-reduced-motion:reduce){[class^=\"ds-\"]{transition:none!important;animation:none!important;scroll-behavior:auto!important;}}"
     },
     {
       "name": "照片卡片",
@@ -537,7 +687,7 @@
       "refersTo": "photo-card",
       "description": "几何占位仅用于布局预览，不代表照片库内容。",
       "html": "<button type=\"button\" class=\"ds-photo\" aria-label=\"布局示例，非真实照片\"><svg class=\"ds-photo-image\" viewBox=\"0 0 400 220\" role=\"img\" aria-label=\"照片布局示例\"><rect width=\"400\" height=\"220\" fill=\"currentColor\"/><text x=\"200\" y=\"110\" text-anchor=\"middle\" dominant-baseline=\"middle\" class=\"ds-placeholder-text\">布局示例</text></svg><span class=\"ds-photo-meta\"><strong class=\"ds-photo-title\">人物名称示例</strong><span>来源与日期示例</span></span></button>",
-      "css": ":host{--ds-bg:#f6f7f9;--ds-panel:#fff;--ds-text:#20242b;--ds-muted:#5c6470;--ds-line:#dce1e7;--ds-accent:#245ec7;--ds-selection:#e5edfc;--ds-hover:#1e50ab;--ds-pressed:#19438f;--ds-on-primary:#fff;--ds-control-text:rgb(51,54,57);--ds-control-line:rgb(224,224,230);--ds-placeholder:#68717d;--ds-disabled:.5;--ds-input-bg:#fff;--ds-tag-bg:rgb(250,250,252);--ds-focus:0 0 0 2px rgba(36,94,199,.2);font:14px/1.6 v-sans, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\";color:var(--text,var(--ds-text));} :host([data-theme=\"dark\"]){--ds-bg:#17191d;--ds-panel:#22262c;--ds-text:#edf0f4;--ds-muted:#b4bdc9;--ds-line:#424a56;--ds-accent:#85adff;--ds-selection:#263b60;--ds-hover:#a3c1ff;--ds-pressed:#6994e8;--ds-on-primary:#000;--ds-control-text:rgba(255,255,255,.82);--ds-control-line:rgba(255,255,255,.24);--ds-placeholder:#a0a9b5;--ds-disabled:.38;--ds-input-bg:rgba(255,255,255,.1);--ds-tag-bg:transparent;--ds-focus:0 0 8px 0 rgba(133,173,255,.3);} .ds-photo{font:inherit;display:block;padding:0;border:0;background:none;text-align:left;width:100%;color:var(--text,var(--ds-text));cursor:pointer}.ds-photo-image{display:block;width:100%;height:220px;border-radius:4px;color:var(--panel,var(--ds-panel));background:var(--panel,var(--ds-panel))}.ds-placeholder-text{fill:var(--muted,var(--ds-muted));font-size:14px}.ds-photo:hover .ds-photo-image{filter:brightness(.94)}.ds-photo:focus-visible{outline:2px solid var(--accent,var(--ds-accent));outline-offset:3px;}.ds-photo-meta{display:flex;flex-direction:column;gap:3px;padding:9px 0 14px;font-size:12px;color:var(--muted,var(--ds-muted))}.ds-photo-title{font-size:14px;font-weight:550;color:var(--text,var(--ds-text))}@media(max-width:640px){.ds-photo-image{height:170px}.ds-photo-meta{font-size:11px}.ds-photo-title{font-size:13px}}@media(min-width:1440px){.ds-photo-image{height:250px}} @media(prefers-reduced-motion:reduce){[class^=\"ds-\"]{transition:none!important;animation:none!important;scroll-behavior:auto!important;}}"
+      "css": ":host{display:block;container-type:inline-size} :host{--ds-bg:#f6f7f9;--ds-panel:#fff;--ds-text:#20242b;--ds-muted:#5c6470;--ds-line:#dce1e7;--ds-accent:#245ec7;--ds-selection:#e5edfc;--ds-hover:#1e50ab;--ds-pressed:#19438f;--ds-on-primary:#fff;--ds-control-text:rgb(51,54,57);--ds-control-line:rgb(224,224,230);--ds-placeholder:#68717d;--ds-disabled:.5;--ds-input-bg:#fff;--ds-tag-bg:rgb(250,250,252);--ds-focus:0 0 0 2px rgba(36,94,199,.2);font:14px/1.6 v-sans, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\";color:var(--text,var(--ds-text));} :host([data-theme=\"dark\"]){--ds-bg:#17191d;--ds-panel:#22262c;--ds-text:#edf0f4;--ds-muted:#b4bdc9;--ds-line:#424a56;--ds-accent:#85adff;--ds-selection:#263b60;--ds-hover:#a3c1ff;--ds-pressed:#6994e8;--ds-on-primary:#000;--ds-control-text:rgba(255,255,255,.82);--ds-control-line:rgba(255,255,255,.24);--ds-placeholder:#a0a9b5;--ds-disabled:.38;--ds-input-bg:rgba(255,255,255,.1);--ds-tag-bg:transparent;--ds-focus:0 0 8px 0 rgba(133,173,255,.3);} .ds-photo{font:inherit;display:block;padding:0;border:0;background:none;text-align:left;width:100%;color:var(--text,var(--ds-text));cursor:pointer}.ds-photo-image{display:block;width:100%;height:220px;border-radius:4px;color:var(--panel,var(--ds-panel));background:var(--panel,var(--ds-panel))}.ds-placeholder-text{fill:var(--muted,var(--ds-muted));font-size:14px}.ds-photo:hover .ds-photo-image{filter:brightness(.94)}.ds-photo:focus-visible{outline:2px solid var(--accent,var(--ds-accent));outline-offset:3px;}.ds-photo-meta{display:flex;flex-direction:column;gap:3px;padding:9px 0 14px;font-size:12px;color:var(--muted,var(--ds-muted))}.ds-photo-title{font-size:14px;font-weight:550;color:var(--text,var(--ds-text))}@container (width < 640px){.ds-photo-image{height:170px}.ds-photo-meta{font-size:11px}.ds-photo-title{font-size:13px}}@container (min-width:71rem){.ds-photo-image{height:250px}} @media(prefers-reduced-motion:reduce){[class^=\"ds-\"]{transition:none!important;animation:none!important;scroll-behavior:auto!important;}}"
     },
     {
       "name": "人物头像",
@@ -550,44 +700,29 @@
   ],
   "narrative": {
     "northStar": "照片档案馆",
-    "overview": "照片档案馆以照片及其来源记录为中心。中性的画布承托图像，文字保留人物、发布者与时间的线索；蓝色用于引导操作和标记选择，让浏览有秩序，也让每张照片的来处可追溯。\n\n整理工具沿用熟悉的表单、列表和导航。组件克制、清晰、易用，管理界面紧凑但保留操作空间。系统字体、细边界和浅深主题构成持续的视觉身份，不引入装饰性渐变或营销叙事。",
+    "overview": "照片占据浏览区，人物、发布者和日期紧跟图像。访客从缩略图进入详情，可以查看来源记录、比较版本，也可以沿原帖链接离开图库。灰色画布和细分隔线让不同来源的照片能放在一起看。\n\n整理同一批照片时，界面把空间留给预览和当前决定。管理员沿缩略图条切换记录，在图旁确认人物和来源。浏览与整理共用系统字体、表单控件和浅深主题。",
     "keyCharacteristics": [
-      "照片优先，来源信息可读。",
-      "中性色承托内容，蓝色指示操作与选择。",
-      "平面为主、浮层突出。",
-      "中文界面，熟悉的控件与明确的状态。"
+      "中性画布承托照片，操作蓝标出链接和当前选择。",
+      "照片下方保留人物与来源，详情中保留原帖入口。",
+      "导航随视口收放，照片列数随内容区宽度变化。"
     ],
     "rules": [
       {
-        "name": "照片优先",
-        "body": "强调色服务于操作与选择；内容区的视觉重心留给照片。",
+        "name": "数据用色",
+        "body": "分组、频次与匹配度各有自己的颜色含义；在同一视图内保留对应的组名、图例或数值。",
         "section": "colors"
-      },
-      {
-        "name": "按角色排字",
-        "body": "以实际使用角色区分标题、正文、提示和照片元信息，不用一个字号概括所有文本。",
-        "section": "typography"
-      },
-      {
-        "name": "平面为主",
-        "body": "常驻容器通过表面色与细边框划分；浮层通过遮罩和组件库阴影建立临时层级。",
-        "section": "elevation"
       }
     ],
     "dos": [
-      "Do 沿用语义颜色变量，同时检查浅色与深色主题。",
-      "Do 区分内容、提示和操作层级，保留来源文字的换行与长链接折行。",
-      "Do 保留主要控件的 44px 高度、可见键盘焦点及减少动态效果支持。",
-      "Do 将空、加载、失败、禁用与选中状态写清楚，错误提供恢复操作。",
-      "Do 使用真实照片；文档预览中的几何占位图必须标明“布局示例”。",
-      "Do 简单文案末尾不要句号"
+      "Do 同时核对浅色与深色主题中的操作、选中和焦点状态。",
+      "Do 在图片旁保留来源入口，让长发布者名、正文与 URL 自然换行。",
+      "Do 保留主要控件的 44px 高度，图标按钮提供动作名称。",
+      "Do 用数量、文字或标记说明数据与状态，让颜色作为补充。"
     ],
     "donts": [
-      "Don't 绕过 App 的蓝色状态配置，重新引入组件库默认绿色交互态。",
-      "Don't 把根字号当作实际正文字号，或把所有说明文字统一描述成同一字号。",
-      "Don't 添加装饰性渐变、营销文案或虚构照片库内容。",
-      "Don't 将主要触控目标的尺寸要求误写为所有小按钮均已满足。",
-      "Don't 将等高排列与瀑布流的完整图像展示规则套用到允许裁切的方形布局。"
+      "Don't 在瀑布流或等高排列中裁掉照片边缘。",
+      "Don't 用视口宽度替代照片列数或审核双栏的容器查询。",
+      "Don't 虚构照片、人物或来源；文档中的几何占位图标明“布局示例”。"
     ]
   }
 }

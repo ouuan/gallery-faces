@@ -1,6 +1,6 @@
 ---
 name: Gallery Faces
-description: 照片档案馆：让照片与来源清晰可见，让整理工具克制而易用。
+description: 照片档案馆，以照片、人物与来源记录组织浏览和审核。
 colors:
   bg: '#f6f7f9'
   panel: '#fff'
@@ -16,8 +16,6 @@ colors:
   line-dark: '#424a56'
   accent-dark: '#85adff'
   selection-dark: '#263b60'
-  error-text: '#bd3b3b'
-  error-text-dark: '#ff9292'
   placeholder: '#68717d'
   placeholder-dark: '#a0a9b5'
   accent-hover: '#1e50ab'
@@ -26,6 +24,18 @@ colors:
   accent-pressed-dark: '#6994e8'
   on-primary: '#fff'
   on-primary-dark: '#000'
+  error: '#bd3b3b'
+  error-dark: '#ff9292'
+  match-mid: '#856500'
+  match-mid-dark: '#e4c656'
+  success: '#216b42'
+  success-dark: '#91d5a8'
+  success-bg: '#e5f3e9'
+  success-bg-dark: '#20392b'
+  history-accent: '#8b4c18'
+  history-accent-dark: '#f2b575'
+  history-selection: '#fff1de'
+  history-selection-dark: '#382b21'
 typography:
   title:
     fontFamily: v-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol"
@@ -73,19 +83,9 @@ typography:
     fontSize: 12px
     fontWeight: 400
     lineHeight: 1.6
-  photo-caption-mobile:
-    fontFamily: v-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol"
-    fontSize: 11px
-    fontWeight: 400
-    lineHeight: 1.6
   photo-title:
     fontFamily: v-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol"
     fontSize: 14px
-    fontWeight: 550
-    lineHeight: 1.6
-  photo-title-mobile:
-    fontFamily: v-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol"
-    fontSize: 13px
     fontWeight: 550
     lineHeight: 1.6
   button:
@@ -93,11 +93,22 @@ typography:
     fontSize: 14px
     fontWeight: 400
     lineHeight: 1
+  photo-caption-compact:
+    fontFamily: v-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol"
+    fontSize: 11px
+    fontWeight: 400
+    lineHeight: 1.6
+  photo-title-compact:
+    fontFamily: v-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol"
+    fontSize: 13px
+    fontWeight: 550
+    lineHeight: 1.6
 rounded:
   tag: 2px
   photo: 4px
   control: 6px
   container: 8px
+  challenge: 12px
 spacing:
   '4': 4px
   '6': 6px
@@ -138,12 +149,12 @@ components:
   nav-item:
     textColor: '{colors.muted}'
     rounded: '{rounded.control}'
-    padding: 12px
+    padding: 8px 12px
   nav-item-selected:
     textColor: '{colors.accent}'
     backgroundColor: '{colors.selection}'
     rounded: '{rounded.control}'
-    padding: 12px
+    padding: 8px 12px
   form-container:
     backgroundColor: '{colors.panel}'
     textColor: '{colors.text}'
@@ -177,10 +188,10 @@ components:
 # Design System: Gallery Faces
 
 <!-- impeccable:design-map -->
-照片档案馆以真实照片及其来源为中心。蓝色只用于操作与选择；常驻容器靠表面色与细边框划分，浮层用遮罩与阴影。文字按标题、正文、提示和照片元信息分层。
+照片档案馆以照片、人物与来源记录组织浏览和审核。中性画布承托图像，细线分隔记录，操作蓝标出链接与选择。照片下方保留图注，详情分别提供站内帖子和原帖入口。
 
-主要控件高 44px，保留键盘焦点、减少动态效果及浅深主题。等高与瀑布流布局展示完整图像，方形布局可裁切。不要虚构照片库内容；预览占位图标明“布局示例”。
+中文图库在视口达到 768px 时展开筛选栏；照片容器小于 640px 时排两列，达到 71rem 后排四列。瀑布流与等高排列展示完整图像，方形布局允许裁切。
 
-简单文案末尾不要句号
+主要控件高 44px，保留可见键盘焦点与减少动态效果支持。简单文案末尾不要句号
 
-[基础色与布局](frontend/src/app/style.css)；[组件主题色](frontend/src/app/theme-colors.ts)（浅色与深色的占位文字、悬停和按下状态，由 [App](frontend/src/App.vue) 应用）。详见[完整设计指南](.impeccable/design-full.md)。
+[完整设计指南](.impeccable/design-full.md) · [基础样式](frontend/src/app/style.css) · [组件主题色](frontend/src/app/theme-colors.ts) · [响应式断点](frontend/src/shared/breakpoints.ts)
