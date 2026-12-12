@@ -1761,6 +1761,27 @@ def test_duplicate_review_score_order_and_status_filters(client):
         assert [row['b'] for row in mixed] == [ids[i] for i in (5, 3, 4, 8, 6, 2, 1, 7)]
         located = client.get(url, params={**scope, 'page': 1, 'page_size': 2, 'pair': [ids[0], ids[8]]}).json()
         assert located['page'] == 2 and located['items'] == mixed[2:4]
+    def window(direction, member, score, expected, offset, index, **filters):
+        params = dict(direction=direction, pair=[ids[0], ids[member]], page=1, page_size=3, **filters)
+        if score is not None:
+            params['anchor_score'] = score
+        response = client.get(url, params=params)
+        response.raise_for_status()
+        batch = response.json()
+        assert [row['b'] for row in batch['items']] == [ids[i] for i in expected]
+        assert (batch['offset'], batch['index']) == (offset, index)
+
+    window('next', 3, .5, [4, 8, 6], 2, 0)
+    window('previous', 8, .5, [5, 3, 4], 0, 2)
+    window('next', 1, None, [2, 1, 7], 5, 2)
+    window('next', 7, None, [2, 1, 7], 5, 2)
+    window('advance', 7, None, [2, 1, 7], 5, 1)
+    window('restore', 5, None, [5, 3, 4], 0, 0)
+    window('restore', 8, .5, [4, 2, 1], 1, 1, decision='pending')
+    window('restore', 7, None, [4, 2, 1], 1, 2, decision='pending')
+    window('advance', 6, .3, [6], 0, 0, decision='merge')
+    empty = client.get(url, params=dict(direction='restore', pair=ids[:2], detection='blur', page=1)).json()
+    assert (empty['items'], empty['total'], empty['offset'], empty['index']) == ([], 0, 0, 0)
     for decision in ('auto', 'merge', 'separate'):
         assert [row['decision'] for row in client.get(url, params={'decision': decision}).json()] == [decision]
     assert client.get(url, params={'decision': 'invalid'}).status_code == 422

@@ -22,6 +22,7 @@ type CandidateImage = {
   people: { name: string }[]; sources: Source[];
 };
 type Candidate = Omit<components["schemas"]["DuplicateCandidate"], "images"> & { images: CandidateImage[] };
+type CandidatePage = Omit<components["schemas"]["DuplicatePage"], "items"> & { items: Candidate[] };
 type Action = components["schemas"]["DuplicateInput"]["action"];
 const message = useMessage(), confirm = useConfirm();
 const route = useRoute(), router = useRouter();
@@ -63,8 +64,10 @@ function setDetection(values: string[] | null) {
 }
 const current = ref(0), saving = ref<Action | null>(null), loading = ref(false), error = ref("");
 const menuOpen = ref(false);
-const pageSize = 50, page = ref(1), total = ref(0);
-const position = computed(() => (page.value - 1) * pageSize + current.value);
+const pageSize = 50, offset = ref(0), total = ref(0), estimated = ref(false);
+const position = computed(() => offset.value + current.value);
+const canGoBack = computed(() => estimated.value || position.value > 0);
+const canGoForward = computed(() => estimated.value || position.value + 1 < total.value);
 const detailOpen = computed(() => Boolean(route.query.post || route.query.photo));
 const row = computed(() => rows.value[current.value]);
 const wholeScore = computed(() => {
@@ -92,12 +95,16 @@ let request = 0;
 const listRequest = useLatestRequest();
 let successors: Candidate[] | null = null;
 let targetPage = 1, targetIndex = 0;
-let restorePair: number[] | undefined;
-function rememberPosition() {
+type Direction = 'next' | 'previous' | 'advance' | 'restore';
+type Anchor = { pair: number[]; score: number | null; direction: Direction };
+let anchor: Anchor | undefined;
+function anchorFor(pair: Candidate, direction: Direction): Anchor {
+  return { pair: [pair.a, pair.b], score: pair.ssim ?? pair.score ?? null, direction };
+}
+function rememberPosition(cursor = row.value && anchorFor(row.value, 'restore')) {
   if (route.path !== '/admin/duplicates') return;
-  const pair = row.value;
-  history.replaceState({ ...history.state, duplicateCursor: { path: route.fullPath, page: page.value,
-    index: current.value, pair: pair ? [pair.a, pair.b] : undefined } }, '');
+  history.replaceState({ ...history.state, duplicateCursor: { path: route.fullPath,
+    page: Math.floor(position.value / pageSize) + 1, index: current.value, ...cursor } }, '');
 }
 async function load() {
   const signal = listRequest.start();
@@ -108,28 +115,32 @@ async function load() {
   if (status.value !== 'all') query.set('decision', status.value);
   detection.value.forEach(tag => query.append('detection', tag));
   if (scopedImage.value !== null) query.set("image_id", scopedImage.value);
-  restorePair?.forEach(value => query.append('pair', String(value)));
+  if (anchor) {
+    anchor.pair.forEach(value => query.append('pair', String(value)));
+    query.set('direction', anchor.direction);
+    if (anchor.score != null) query.set('anchor_score', String(anchor.score));
+  }
   try {
-    const response = await api<Candidate[] | { items: Candidate[]; page: number; total: number; scope_group_id?: number | null }>(`/admin/duplicates?${query}`, { signal });
+    const response = await api<Candidate[] | CandidatePage>(`/admin/duplicates?${query}`, { signal });
     if (id !== request) return;
     const result = Array.isArray(response) ? response : response.items;
     scopeGroup.value = Array.isArray(response) ? null : response.scope_group_id ?? null;
-    page.value = Array.isArray(response) ? 1 : response.page;
+    const page = Array.isArray(response) ? 1 : response.page;
+    offset.value = Array.isArray(response) ? 0 : response.offset ?? (page - 1) * pageSize;
     total.value = Array.isArray(response) ? result.length : response.total;
-    const fallback = page.value < targetPage ? result.length - 1 : targetIndex;
-    current.value = duplicateIndex(result, successors, fallback, restorePair);
-    restorePair = undefined;
-    const advancePage = successors?.length === 0 && result[current.value]?.a === row.value?.a &&
-      result[current.value]?.b === row.value?.b && current.value === result.length - 1 && position.value + 1 < total.value;
+    estimated.value = false;
+    const fallback = page < targetPage ? result.length - 1 : targetIndex;
+    current.value = (!Array.isArray(response) ? response.index : undefined) ??
+      duplicateIndex(result, successors, fallback, anchor?.direction === 'restore' ? anchor.pair : undefined);
     rows.value = result;
     successors = null;
-    targetPage = page.value;
+    anchor = undefined;
+    targetPage = page;
     rememberPosition();
-    if (advancePage) { targetPage++; targetIndex = 0; await load(); }
   } catch (e) {
     if (id === request) {
       if (scopedImage.value !== null && e instanceof ApiError && [404, 409].includes(e.status)) rows.value = [];
-      error.value = `${successors ? "已保存，列表刷新失败：" : "加载失败："}${(e as Error).message}`;
+      error.value = `${successors !== null ? "已保存，列表刷新失败：" : "加载失败："}${(e as Error).message}`;
     }
   } finally {
     if (id === request) loading.value = false;
@@ -142,25 +153,26 @@ watch([() => route.path, scopedImage, status, () => detection.value.join(',')], 
   successors = null;
   targetPage = saved?.page ?? 1;
   targetIndex = saved?.index ?? 0;
-  restorePair = saved?.pair;
+  anchor = saved?.pair ? { pair: saved.pair, score: saved.score ?? null, direction: saved.direction ?? 'restore' } : undefined;
   rows.value = [];
   void load();
 }, { immediate: true });
 onUnmounted(() => { request++; });
 function moveGroup(index: number) {
   if (blocked.value) return;
-  const destination = (page.value - 1) * pageSize + index;
-  if (destination < 0 || destination >= total.value) return;
+  const destination = offset.value + index;
+  if (!estimated.value && (destination < 0 || destination >= total.value)) return;
   if (index >= 0 && index < rows.value.length) { current.value = index; rememberPosition(); }
   else {
-    targetPage = Math.floor(destination / pageSize) + 1;
+    anchor = anchorFor(row.value!, index < 0 ? 'previous' : 'next');
+    targetPage = Math.max(1, Math.floor(destination / pageSize) + 1);
     targetIndex = destination % pageSize;
     void load();
   }
 }
 useReviewShortcuts({
-  arrowleft: { run: () => moveGroup(current.value - 1), enabled: () => position.value > 0 },
-  arrowright: { run: () => moveGroup(current.value + 1), enabled: () => position.value < total.value - 1 },
+  arrowleft: { run: () => moveGroup(current.value - 1), enabled: () => canGoBack.value },
+  arrowright: { run: () => moveGroup(current.value + 1), enabled: () => canGoForward.value },
   m: { run: () => decide("merge") },
   x: { run: () => decide("separate") },
 }, () => !!row.value && !blocked.value && !detailOpen.value && !menuOpen.value);
@@ -178,21 +190,25 @@ async function decide(action: Action) {
     if (route.fullPath !== path) return;
     successors = rows.value.slice(current.value + 1);
     targetIndex = current.value;
-    if (result.affected_groups && status.value === 'pending' && !detection.value.length && total.value === rows.value.length) {
+    anchor = anchorFor(row.value, 'advance');
+    if (result.affected_groups) {
       const affected = new Set<number>(result.affected_groups);
       const safe = rows.value.filter(pair => (pair.a !== a || pair.b !== b) && pair.images.length === 2 &&
         pair.images.every(image => !affected.has(image.group_id)));
-      if (safe.length) {
+      const following = new Set(successors);
+      const next = safe.findIndex(pair => following.has(pair));
+      if (next >= 0) {
         total.value -= rows.value.length - safe.length;
-        current.value = duplicateIndex(safe, successors, Math.min(targetIndex, safe.length - 1));
+        estimated.value = true;
+        current.value = next;
         rows.value = safe;
         successors = null;
+        anchor = undefined;
         rememberPosition();
         return;
       }
-      targetPage = 1;
-      targetIndex = 0;
     }
+    rememberPosition(anchor);
     await load();
   } catch (e) {
     message.error((e as Error).message);
@@ -216,9 +232,9 @@ async function decide(action: Action) {
         :disabled="!!saving" @update:value="setDetection" />
     </div>
     <nav v-if="row" class="duplicate-navigation" aria-label="候选组切换">
-      <n-button :disabled="blocked || position === 0" @click="moveGroup(current - 1)" aria-label="上一组" aria-keyshortcuts="ArrowLeft">上一组<kbd class="shortcut-key" aria-hidden="true">←</kbd></n-button>
-      <span aria-live="polite">第 {{ position + 1 }} / {{ total }} 组</span>
-      <n-button :disabled="blocked || position >= total - 1" @click="moveGroup(current + 1)" aria-label="下一组" aria-keyshortcuts="ArrowRight">下一组<kbd class="shortcut-key" aria-hidden="true">→</kbd></n-button>
+      <n-button :disabled="blocked || !canGoBack" @click="moveGroup(current - 1)" aria-label="上一组" aria-keyshortcuts="ArrowLeft">上一组<kbd class="shortcut-key" aria-hidden="true">←</kbd></n-button>
+      <span aria-live="polite">第 {{ position + 1 }} / {{ estimated ? '约 ' : '' }}{{ total }} 组</span>
+      <n-button :disabled="blocked || !canGoForward" @click="moveGroup(current + 1)" aria-label="下一组" aria-keyshortcuts="ArrowRight">下一组<kbd class="shortcut-key" aria-hidden="true">→</kbd></n-button>
     </nav>
   </div>
   <n-alert v-if="error" type="error">{{ error }} <n-button @click="load()">重试加载</n-button></n-alert>

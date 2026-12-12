@@ -135,6 +135,62 @@ test('duplicate navigation fetches only the destination page', async ({ page }) 
   expect(requested).toEqual([1, 2, 1]);
 });
 
+test('reviews a filtered batch locally and restores its sorted position on reload', async ({ page }) => {
+  const queries: URLSearchParams[] = [];
+  const row = (a: number, group = a) => ({
+    a, b: a + 1, decision: 'merge', score: .7, ssim: .8, tags: ['whole'],
+    images: [a, a + 1].map(id => ({ id, group_id: id === a ? group : id, width: 80, height: 60, people: [], sources: [] })),
+  });
+  let saves = 0;
+  await page.route('**/api/v1/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.includes('/media/')) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"/>' });
+    if (!url.pathname.endsWith('/duplicates')) return route.fulfill({ json: /\/(session|site)$/.test(url.pathname) ? {} : [] });
+    if (route.request().method() === 'POST') {
+      const { a, b } = route.request().postDataJSON();
+      saves++;
+      return route.fulfill({ json: { ok: true, affected_groups: [a, b] } });
+    }
+    queries.push(url.searchParams);
+    const batch = [
+      { items: [row(1, 3), row(3), row(5, 3), row(7), row(9)], offset: 50, index: 1, total: 55 },
+      { items: [row(11), row(13), row(15)], offset: 48, index: 2, total: 51 },
+      { items: [row(13), row(15)], offset: 52, index: 1, total: 54 },
+    ][queries.length - 1]!;
+    return route.fulfill({ json: { ...batch, page: 2, page_size: 50 } });
+  });
+  await page.goto('/admin/duplicates?decision=merge&detection=whole');
+  const heading = page.locator('.duplicate-heading');
+  await expect(heading).toContainText('#3 与 #4');
+  await page.keyboard.press('m');
+  await expect(heading).toContainText('#7 与 #8');
+  await expect(page.locator('.duplicate-navigation')).toContainText('第 51 / 约 52 组');
+  await page.keyboard.press('m');
+  await expect(heading).toContainText('#9 与 #10');
+  expect(queries).toHaveLength(1);
+  await page.keyboard.press('m');
+  await expect(heading).toContainText('#15 与 #16');
+  expect(queries).toHaveLength(2);
+  expect(queries[1]!.get('direction')).toBe('advance');
+  expect(queries[1]!.getAll('pair')).toEqual(['9', '10']);
+  await page.keyboard.press('ArrowLeft');
+  await expect(heading).toContainText('#13 与 #14');
+  await page.keyboard.press('ArrowRight');
+  await expect(heading).toContainText('#15 与 #16');
+  await page.reload();
+  await expect(page.locator('.duplicate-navigation')).toContainText('第 54 / 54 组');
+  await expect(heading).toContainText('#15 与 #16');
+  expect(queries).toHaveLength(3);
+  expect(queries[2]!.get('direction')).toBe('restore');
+  expect(queries[2]!.getAll('pair')).toEqual(['15', '16']);
+  for (const query of queries.slice(1)) {
+    expect(query.get('anchor_score')).toBe('0.8');
+    expect(query.get('decision')).toBe('merge');
+    expect(query.get('detection')).toBe('whole');
+  }
+  expect(saves).toBe(3);
+});
+
 test('switching duplicate groups cancels unfinished image downloads', async ({ page }) => {
   const started = new Set<number>(), cancelled = new Set<number>();
   page.on('requestfailed', request => {
@@ -243,7 +299,7 @@ test('duplicate review fits the viewport and advances to the next pair', async (
   await expect(page.getByText('测试提交失败')).toBeVisible();
   await expect(page.locator('.duplicate-heading')).toContainText('#1 与 #2');
   fail = false; await page.getByRole('button', { name: '合并为一组' }).click();
-  await expect(page.locator('.duplicate-navigation')).toContainText('第 1 / 1 组');
+  await expect(page.locator('.duplicate-navigation')).toContainText('第 1 / 约 1 组');
   await expect(page.locator('.duplicate-heading')).toContainText('#3 与 #4');
   await page.emulateMedia({ colorScheme: 'dark' });
   expect(reads).toBe(1);

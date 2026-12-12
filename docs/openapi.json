@@ -5286,11 +5286,53 @@
                 "type": "integer"
               },
               "maxItems": 2,
-              "description": "When paging, locate this pair if still present; otherwise use the requested page.",
+              "description": "Anchor image IDs (a, b). Without a direction, locate the pair or fall back to the requested page.",
               "default": [],
               "title": "Pair"
             },
-            "description": "When paging, locate this pair if still present; otherwise use the requested page."
+            "description": "Anchor image IDs (a, b). Without a direction, locate the pair or fall back to the requested page."
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "next",
+                    "previous",
+                    "advance",
+                    "restore"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Navigate from the anchor, advance after a saved decision, or restore the anchor itself.",
+              "title": "Direction"
+            },
+            "description": "Navigate from the anchor, advance after a saved decision, or restore the anchor itself."
+          },
+          {
+            "name": "anchor_score",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Review score at the saved position. Omit for an unscored pair.",
+              "title": "Anchor Score"
+            },
+            "description": "Review score at the saved position. Omit for an unscored pair."
           },
           {
             "name": "page",
@@ -8774,6 +8816,16 @@
             "type": "integer",
             "title": "Page Size"
           },
+          "offset": {
+            "type": "integer",
+            "title": "Offset",
+            "description": "Zero-based position of the first returned candidate."
+          },
+          "index": {
+            "type": "integer",
+            "title": "Index",
+            "description": "Selected index within the returned window."
+          },
           "scope_group_id": {
             "anyOf": [
               {
@@ -8792,7 +8844,9 @@
           "items",
           "total",
           "page",
-          "page_size"
+          "page_size",
+          "offset",
+          "index"
         ],
         "title": "DuplicatePage"
       },

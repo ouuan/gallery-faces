@@ -2801,6 +2801,8 @@ class DuplicatePage(BaseModel):
     total: int
     page: int
     page_size: int
+    offset: int = Field(description="Zero-based position of the first returned candidate.")
+    index: int = Field(description="Selected index within the returned window.")
     scope_group_id: int | None = Field(default=None, description="Current group of the image used to filter these results.")
 
 
@@ -2832,15 +2834,21 @@ def duplicates(
     decision: DuplicateStatus | None = None,
     detection: list[DetectionTag] = Query(default=[], description="Match any selected detection tag."),
     image_id: int | None = Query(None, ge=1, description="Limit results to the active image's current group."),
-    pair: list[int] = Query(default=[], max_length=2, description="When paging, locate this pair if still present; otherwise use the requested page."),
+    pair: list[int] = Query(default=[], max_length=2, description="Anchor image IDs (a, b). Without a direction, locate the pair or fall back to the requested page."),
+    direction: Literal['next', 'previous', 'advance', 'restore'] | None = Query(None, description=(
+        "Navigate from the anchor, advance after a saved decision, or restore the anchor itself."
+    )),
+    anchor_score: float | None = Query(None, allow_inf_nan=False, description="Review score at the saved position. Omit for an unscored pair."),
     page: int | None = Query(None, ge=1), page_size: int = Query(50, ge=1, le=100),
     _: None = Depends(admin),
 ):
+    if direction and (page is None or len(pair) != 2):
+        fail("按位置加载需要页码和图片对", 422)
     with connect(snapshot=True) as db:
         group = require_active(db, image_id)['group_id'] if image_id is not None else None
         matching = duplicate_review.matching(group, decision, detection)
         if page is not None:
-            total, page, result = duplicate_review.review_page(db, matching, page, page_size, pair)
+            total, offset, index, result = duplicate_review.review_page(db, matching, page, page_size, pair, direction, anchor_score)
         else:
             items = sa.select(matching).order_by(*duplicate_review.review_order(matching.c)).limit(500)
             result = [dict(row) for row in db.execute(items)]
@@ -2893,7 +2901,7 @@ def duplicates(
                 pair['images'] = [images[pair['a']], images[pair['b']]]
         if page is None:
             return result
-        return DuplicatePage(items=result, total=total, page=page, page_size=page_size, scope_group_id=group)
+        return DuplicatePage(items=result, total=total, page=offset // page_size + 1, page_size=page_size, offset=offset, index=index, scope_group_id=group)
 
 
 class DuplicateInput(BaseModel):

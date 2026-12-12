@@ -2669,6 +2669,16 @@ export interface components {
             /** Page Size */
             page_size: number;
             /**
+             * Offset
+             * @description Zero-based position of the first returned candidate.
+             */
+            offset: number;
+            /**
+             * Index
+             * @description Selected index within the returned window.
+             */
+            index: number;
+            /**
              * Scope Group Id
              * @description Current group of the image used to filter these results.
              */
@@ -7966,8 +7976,12 @@ export interface operations {
                 detection?: ("whole" | "crop" | "padding" | "rotation" | "flip" | "edge" | "overlay" | "filter" | "blur" | "distinct" | "burst" | "no_geometry" | "uncertain" | "legacy_difference" | "no_record")[];
                 /** @description Limit results to the active image's current group. */
                 image_id?: number | null;
-                /** @description When paging, locate this pair if still present; otherwise use the requested page. */
+                /** @description Anchor image IDs (a, b). Without a direction, locate the pair or fall back to the requested page. */
                 pair?: number[];
+                /** @description Navigate from the anchor, advance after a saved decision, or restore the anchor itself. */
+                direction?: ("next" | "previous" | "advance" | "restore") | null;
+                /** @description Review score at the saved position. Omit for an unscored pair. */
+                anchor_score?: number | null;
                 page?: number | null;
                 page_size?: number;
             };

@@ -79,7 +79,30 @@ def matching(group, decision, tags=()):
     return (sa.union_all(*queries) if len(queries) > 1 else queries[0]).subquery()
 
 
-def review_page(db, matching, page, size, pair):
+def cursor_position(c, pair, score, direction):
+    key = sa.tuple_(c.a, c.b)
+    anchor = sa.tuple_(*pair)
+    equal = c.review_score.is_not_distinct_from(score)
+    before = equal & (key < anchor)
+    after = equal & (key > anchor)
+    if score is None:
+        before |= c.review_score.is_not(None)
+    else:
+        before |= c.review_score > score
+        after |= (c.review_score < score) | c.review_score.is_(None)
+    exact = sa.func.max(c.position).filter(key == anchor)
+    previous = sa.func.max(c.position).filter(before, key != anchor)
+    following = sa.func.min(c.position).filter(after, key != anchor)
+    if direction == 'restore':
+        return sa.func.coalesce(exact, following, previous, 1)
+    if direction == 'previous':
+        return sa.func.coalesce(previous, exact, following, 1)
+    if direction == 'next':
+        return sa.func.coalesce(following, exact, previous, 1)
+    return sa.func.coalesce(following, previous, exact, 1)
+
+
+def review_page(db, matching, page, size, pair, direction=None, score=None):
     # Count, locate and page from the same grouped representatives.
     query = sa.select(matching)
     locate = len(pair) == 2
@@ -89,15 +112,20 @@ def review_page(db, matching, page, size, pair):
     pairs = query.cte('review_pairs')
     c = pairs.c
     count = sa.func.count()
-    last_page = sa.func.greatest(1, (count + size - 1) // size)
-    chosen = sa.func.least(page, last_page)
-    if locate:
-        key = sa.tuple_(c.a, c.b)
-        target = sa.tuple_(*pair)
-        position = sa.func.max(c.position).filter(key == target)
-        chosen = sa.func.coalesce((position - 1) // size + 1, chosen)
-    meta = sa.select(count.label('total'), chosen.label('page')).select_from(pairs).cte('page_info')
-    offset = sa.select((meta.c.page - 1) * size).scalar_subquery()
+    if direction:
+        selected = cursor_position(c, pair, score, direction) - 1
+        start = selected - size + 1 if direction == 'previous' else selected
+        start = sa.func.greatest(0, sa.func.least(start, count - size))
+    else:
+        last_page = sa.func.greatest(1, (count + size - 1) // size)
+        chosen = sa.func.least(page, last_page)
+        if locate:
+            position = sa.func.max(c.position).filter(sa.tuple_(c.a, c.b) == sa.tuple_(*pair))
+            chosen = sa.func.coalesce((position - 1) // size + 1, chosen)
+        start = (chosen - 1) * size
+        selected = sa.func.coalesce(position - 1, start) if locate else start
+    meta = sa.select(count.label('total'), start.label('start'), selected.label('selected')).select_from(pairs).cte('page_info')
+    offset = sa.select(meta.c.start).scalar_subquery()
     def order(fields):
         if locate:
             return (fields.position,)
@@ -106,5 +134,5 @@ def review_page(db, matching, page, size, pair):
     items = sa.select(pairs).order_by(*order(c)).limit(size).offset(offset).subquery()
     rows = db.execute(sa.select(meta, items).select_from(meta.outerjoin(items, sa.true()))
                       .order_by(*order(items.c))).fetchall()
-    return (rows[0]['total'], rows[0]['page'],
+    return (rows[0]['total'], rows[0]['start'], rows[0]['selected'] - rows[0]['start'],
             [{key: row[key] for key in ('a', 'b', 'decision', 'score')} for row in rows if row['a'] is not None])
