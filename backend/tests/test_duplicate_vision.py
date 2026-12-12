@@ -149,7 +149,7 @@ def test_negative_evidence_retention(client, monkeypatch, phash, stored, pending
 
 
 @pytest.mark.parametrize('pending', [False, True])
-def test_unregistered_negative_only_reads_pixels_for_pending(client, monkeypatch, pending):
+def test_unregistered_negative_uses_features_for_pending(client, monkeypatch, pending):
     with db.connect(True) as conn:
         a, b = image(conn), image(conn)
         fixture_sql(conn, "UPDATE images SET phash=CASE WHEN id=%s THEN '0' ELSE 'fff' END", (a,))
@@ -158,16 +158,14 @@ def test_unregistered_negative_only_reads_pixels_for_pending(client, monkeypatch
         if pending:
             fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (a,b))
         config = db.settings(conn)
-    reads = []
     monkeypatch.setattr(duplicate_index, 'features', lambda *args, **kwargs: SimpleNamespace(trimmed_hash=None))
     monkeypatch.setattr(duplicate_vision, 'geometry', lambda *args: None)
-    def read(row, local):
-        reads.append(row['id'])
-        return np.zeros((32, 32, 3), np.uint8)
-    monkeypatch.setattr(duplicate_index, 'pixels', read)
-    monkeypatch.setattr(duplicate_vision, 'edited_match', lambda *args: duplicate_vision.Match('distinct'))
+    monkeypatch.setattr(duplicate_index, 'pixels', lambda *args: pytest.fail('unexpected pixel read'))
+    def classify(*args):
+        assert pending
+        return duplicate_vision.Match('distinct')
+    monkeypatch.setattr(duplicate_vision, 'unregistered_match', classify)
     importer.consider_pair(a, b, config)
-    assert reads == ([a,b] if pending else [])
     with db.connect() as conn:
         assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_checks').fetchone()
         assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions').fetchone()
@@ -220,6 +218,21 @@ def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
         f'Duplicate recheck resuming version={duplicate_vision.VERSION} completed=3/4 pending=1 deferred=0',
         f'Duplicate recheck complete version={duplicate_vision.VERSION} completed=4/4 pending=0 deferred=0',
     ]
+
+
+def test_unaligned_photos_with_a_flat_background():
+    left, right = [cv2.resize(photo, (480, 480)) for photo in (data.astronaut(), data.coffee())]
+    for photo in (left, right):
+        photo[:, :170] = 220
+    first, second = map(duplicate_vision.extract, (left, right))
+    assert duplicate_vision.verify(left, right, first, second).kind == 'distinct'
+    assert duplicate_vision.verify(right, left, second, first).kind == 'distinct'
+
+    sparse = duplicate_vision.Features(first.rect, first.trimmed_hash, first.points[:63], first.descriptors[:63])
+    assert duplicate_vision.verify(left, right, sparse, second).kind == 'no_geometry'
+    # Three shared features are insufficient for alignment but protect the pair from exclusion.
+    second.descriptors[:3] = first.descriptors[:3]
+    assert duplicate_vision.verify(left, right, first, second).kind == 'no_geometry'
 
 
 def test_caption_filter_crop_and_shared_sticker_with_motion():

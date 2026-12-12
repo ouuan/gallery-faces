@@ -327,12 +327,12 @@ def pair_match(first, second, local, cached, classify_unregistered=True):
     if not near:
         shapes = [(row['height'], row['width']) for row in (first, second)]
         aligned = duplicate_vision.geometry(first_features, second_features, shapes)
-        if not aligned and not classify_unregistered:
+        if not aligned:
+            if classify_unregistered:
+                return duplicate_vision.unregistered_match(first_features, second_features)
             return duplicate_vision.Match('no_geometry')
     left, right = [cached[row['id']][0] if row['id'] in cached else duplicate_index.pixels(row, local)
                    for row in (first, second)]
-    if not near and not aligned:
-        return duplicate_vision.edited_match(left, right, (duplicate_vision.bounds(left), duplicate_vision.bounds(right)), 'whole', False)
     return duplicate_vision.verify(left, right, first_features, second_features, aligned)
 
 

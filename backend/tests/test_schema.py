@@ -73,9 +73,15 @@ def test_filter_upgrade_rechecks_old_evidence():
         sql("""INSERT INTO duplicate_decisions(a,b,decision)
                VALUES (1,3,'pending'),(1,4,'separate'),(1,5,'merge'),(1,6,'auto')""")
         sql("INSERT INTO duplicate_rechecks(a,b,version,retry_at) VALUES (1,7,2,'2030-01-01 UTC')")
-        command.upgrade(cfg, 'head')
+        command.upgrade(cfg, '0007')
         assert sql('SELECT b,version,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY b').all() == [
             (2, 3, False), (3, 3, False), (7, 3, True)]
+
+        sql("UPDATE duplicate_checks SET kind='no_geometry' WHERE b IN (2,4,5,6,8)")
+        sql("DELETE FROM duplicate_rechecks WHERE b=2")
+        command.upgrade(cfg, '0008')
+        assert sql('SELECT b,version,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY b').all() == [
+            (2, 4, False), (3, 4, False), (7, 4, True)]
 
 
 def test_sqlite_import_preserves_json_values():

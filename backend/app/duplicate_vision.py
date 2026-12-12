@@ -6,7 +6,7 @@ from PIL import Image
 
 
 FEATURE_VERSION = 1
-VERSION = 3
+VERSION = 4
 PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
@@ -91,11 +91,15 @@ def extract(pixels):
     return Features(rect, trimmed, coords, descriptors[indices].astype(np.uint8))
 
 
+def descriptor_matches(first, second):
+    pairs = cv2.BFMatcher(cv2.NORM_L2).knnMatch(first.descriptors, second.descriptors, k=2)
+    return [best for best, other in pairs if best.distance < .76 * other.distance]
+
+
 def geometry(first, second, shapes):
     if min(len(first.points), len(second.points)) < 8:
         return None
-    pairs = cv2.BFMatcher(cv2.NORM_L2).knnMatch(first.descriptors, second.descriptors, k=2)
-    good = [best for best, other in pairs if best.distance < .76 * other.distance]
+    good = descriptor_matches(first, second)
     if len({match.trainIdx for match in good}) < 8:
         return None
     source = first.points[[match.queryIdx for match in good]]
@@ -289,7 +293,15 @@ def distributed_mismatch(gray_a, gray_b, similarity):
     return np.sum(poor) >= 6 and np.all(np.any(poor, axis=0)) and np.all(np.any(poor, axis=1))
 
 
-def edited_match(left, right, rects, kind, registered):
+def unregistered_match(first, second):
+    if min(len(first.points), len(second.points)) < 64:
+        return Match('no_geometry')
+    forward = {(m.queryIdx, m.trainIdx) for m in descriptor_matches(first, second)}
+    reverse = {(m.trainIdx, m.queryIdx) for m in descriptor_matches(second, first)}
+    return Match('distinct' if len(forward & reverse) <= 2 else 'no_geometry')
+
+
+def edited_match(left, right, rects, kind):
     crops = [crop(image, rect) for image, rect in zip((left, right), rects)]
     crops.sort(key=lambda im: im.size, reverse=True)
     size = comparison_size(*crops)
@@ -301,8 +313,6 @@ def edited_match(left, right, rects, kind, registered):
     similarity = ssim_map(gray_a, gray_b)
     if distributed_mismatch(gray_a, gray_b, similarity):
         return Match('distinct')
-    if not registered:
-        return Match('no_geometry')
 
     delta = cv2.absdiff(corrected, b).max(axis=2)
     changed = ((similarity < .82) & (delta > 12)) | (delta > 46)
@@ -370,10 +380,12 @@ def verify(left, right, first, second, aligned=None):
         if padded.score is not None:
             return padded
     aligned = aligned or geometry(first, second, (left.shape[:2], right.shape[:2]))
-    if aligned and aligned != whole:
+    if aligned is None:
+        return unregistered_match(first, second)
+    if aligned != whole:
         kind = 'padding' if only_border(left, aligned[0]) and only_border(right, aligned[1]) else 'crop'
         strict = compare(left, right, aligned, kind)
         if strict.score is not None:
             return strict
-        return edited_match(left, right, aligned, kind, True)
-    return edited_match(left, right, whole, 'whole', aligned is not None)
+        return edited_match(left, right, aligned, kind)
+    return edited_match(left, right, whole, 'whole')
