@@ -67,6 +67,7 @@ def test_recheck_withdraws_and_manual_decision_keeps_evidence(client, tmp_path, 
     a = store(tmp_path, 1, data.astronaut())
     b = store(tmp_path, 2, data.coffee())
     with db.connect(True) as conn:
+        fixture_sql(conn, "UPDATE images SET phash='0' WHERE id IN (%s,%s)", (a,b))
         fixture_sql(conn, 'DELETE FROM duplicate_checks')
         fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (a, b))
         fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,2)', (a, b))
@@ -78,7 +79,8 @@ def test_recheck_withdraws_and_manual_decision_keeps_evidence(client, tmp_path, 
     assert client.get(url + '?decision=excluded&detection=burst').json() == []
     assert client.post(url, json=dict(a=a, b=b, action=action)).is_success
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE duplicate_rechecks SET done=false')
+        assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_rechecks').fetchone()
+        fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,2)', (a,b))
     assert duplicate_backfill.recheck_step()
     assert client.get(url + '?decision=excluded').json() == []
     item, = client.get(url + '?decision=' + action + '&detection=distinct').json()
@@ -106,6 +108,8 @@ def test_excluded_pages_keep_group_representative_and_position(client):
         a, b, c, d = [image(conn) for _ in range(4)]
         group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (a,)).fetchone()[0]
         a2 = image(conn, group=group)
+        fixture_sql(conn, "UPDATE images SET phash='0'")
+        fixture_sql(conn, "UPDATE images SET phash='3ff' WHERE id=%s", (d,))  # 10 bits
         for left, right, tag in [(a,b,'burst'), (a,c,'burst'), (a,d,'distinct'), (b,a2,'distinct')]:
             fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
                         VALUES(%s,%s,2,%s,%s,'excluded')""", (left,right,tag,[tag]))
@@ -121,6 +125,27 @@ def test_excluded_pages_keep_group_representative_and_position(client):
     assert [(r['a'], r['b']) for r in filtered['items']] == [(a,d), (b,a2)]
     empty = fetch(100, tags=['crop'])
     assert (empty['items'], empty['page'], empty['total']) == ([], 1, 0)
+
+@pytest.mark.parametrize('phash,stored', [('3ff', True), ('7ff', False), (None, False)])
+@pytest.mark.parametrize('pending', [False, True])
+def test_negative_evidence_retention(client, monkeypatch, phash, stored, pending):
+    with db.connect(True) as conn:
+        a, b = image(conn), image(conn)
+        fixture_sql(conn, "UPDATE images SET phash='0' WHERE id=%s", (a,))
+        fixture_sql(conn, 'UPDATE images SET phash=%s WHERE id=%s', (phash,b))
+        if pending:
+            fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (a,b))
+            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
+                        VALUES(%s,%s,1,'whole',ARRAY['whole'],'pending')""", (a,b))
+        fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,2)', (a,b))
+    monkeypatch.setattr(importer, 'pair_match', lambda *args: duplicate_vision.Match('distinct'))
+    assert duplicate_backfill.recheck_step()
+    with db.connect() as conn:
+        assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions').fetchone()
+        assert bool(fixture_sql(conn, 'SELECT 1 FROM duplicate_checks').fetchone()) == stored
+        assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_rechecks').fetchone()
+        assert duplicate_backfill.recheck_progress(conn) == dict(total=1, completed=1, pending=0, deferred=0)
+    assert bool(client.get('/api/v1/admin/duplicates?decision=excluded').json()) == stored
 
 
 def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):

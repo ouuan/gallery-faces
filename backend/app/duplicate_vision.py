@@ -7,6 +7,7 @@ from PIL import Image
 
 FEATURE_VERSION = 1
 VERSION = 2
+PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
 PROJECTIONS = np.random.default_rng(7142).standard_normal((128, 60)).astype(np.float32)

@@ -205,14 +205,19 @@ class DuplicateCheck(Base):
 
 class DuplicateRecheck(Base):
     __tablename__ = 'duplicate_rechecks'
-    __table_args__ = (Index('duplicate_recheck_ready', 'version', 'retry_at', 'a', 'b',
-                            postgresql_where=text('NOT done')),)
+    __table_args__ = (Index('duplicate_recheck_ready', 'version', 'retry_at', 'a', 'b'),)
 
     a: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
     b: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
     version: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
-    done: Mapped[bool] = mapped_column(Boolean, server_default=text('false'))
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DuplicateRecheckProgress(Base):
+    __tablename__ = 'duplicate_recheck_progress'
+
+    version: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    completed: Mapped[int] = mapped_column(BigInteger)
 
 
 class DuplicateDecision(Base):

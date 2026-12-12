@@ -3,6 +3,7 @@ import logging
 import time
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
 
 from . import schema as model
 from . import db as storage, duplicate_index, importer
@@ -16,22 +17,24 @@ jobs = model.DuplicateRecheck
 
 def recheck_progress(db):
     deferred = jobs.retry_at > sa.func.statement_timestamp()
-    return dict(db.execute(sa.select(sa.func.count().label('total'),
-        sa.func.count().filter(jobs.done).label('completed'),
-        sa.func.count().filter(~jobs.done, sa.or_(jobs.retry_at.is_(None), ~deferred)).label('pending'),
-        sa.func.count().filter(~jobs.done, deferred).label('deferred')).where(jobs.version == VERSION)).fetchone())
+    counters = model.DuplicateRecheckProgress
+    completed = sa.func.coalesce(sa.select(counters.completed).where(counters.version == VERSION).scalar_subquery(), 0)
+    return dict(db.execute(sa.select((sa.func.count() + completed).label('total'), completed.label('completed'),
+        sa.func.count().filter(sa.or_(jobs.retry_at.is_(None), ~deferred)).label('pending'),
+        sa.func.count().filter(deferred).label('deferred')).where(jobs.version == VERSION)).fetchone())
 
 
 def recheck_step():
     with storage.connect() as db:
         # Each range follows duplicate_recheck_ready in index order.
-        claim = (sa.select(jobs).where(jobs.version == VERSION, ~jobs.done)
+        claim = (sa.select(jobs).where(jobs.version == VERSION)
                  .order_by(jobs.retry_at, jobs.a, jobs.b).limit(1).with_for_update(skip_locked=True))
         job = db.execute(claim.where(jobs.retry_at.is_(None))).fetchone()
         if not job:
             job = db.execute(claim.where(jobs.retry_at <= sa.func.statement_timestamp())).fetchone()
         if not job:
             return False
+        key = (jobs.a == job['a'], jobs.b == job['b'], jobs.version == VERSION)
         try:
             importer.consider_pair(job['a'], job['b'], storage.settings(db), local=True)
         except (OSError, Unavailable):
@@ -40,8 +43,12 @@ def recheck_step():
             logger.exception('Could not recheck duplicate pair %s/%s', job['a'], job['b'])
             values = dict(retry_at=sa.func.statement_timestamp() + timedelta(hours=1))
         else:
-            values = dict(done=True, retry_at=None)
-        db.execute(sa.update(jobs).where(jobs.a == job['a'], jobs.b == job['b'], jobs.version == VERSION).values(**values))
+            db.execute(sa.delete(jobs).where(*key))
+            counters = model.DuplicateRecheckProgress
+            db.execute(insert(counters).values(version=VERSION, completed=1).on_conflict_do_update(
+                index_elements=[counters.version], set_={'completed': counters.completed + 1}))
+            return True
+        db.execute(sa.update(jobs).where(*key).values(**values))
         return True
 
 

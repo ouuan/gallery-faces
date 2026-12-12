@@ -49,7 +49,7 @@ def import_sqlite(source, destination):
     if source.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
         raise ValueError('SQLite integrity check failed')
     tables = {name for name, in source.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-    expected = set(metadata.tables) - GROUP_INDEXES - {'duplicate_rechecks'}
+    expected = set(metadata.tables) - GROUP_INDEXES - {'duplicate_rechecks', 'duplicate_recheck_progress'}
     if missing := expected - tables:
         raise ValueError(f'SQLite v26 is missing tables: {", ".join(sorted(missing))}')
     if unknown := tables - set(metadata.tables) - LEGACY_INTERNAL_TABLES:
@@ -136,7 +136,14 @@ def import_sqlite(source, destination):
         destination.exec_driver_sql(f'ALTER TABLE {quote(table.name)} ENABLE TRIGGER USER')
     destination.execute(DirtyGroup.__table__.insert().from_select(['group_id'], select(DuplicateGroup.id)))
     revision = import_module('.migrations.versions.0004_duplicate_rechecks', __package__)
-    destination.exec_driver_sql(revision.SEED_RECHECKS)
+    sparse = import_module('.migrations.versions.0005_sparse_duplicate_checks', __package__)
+    # Use the original seed before compacting the v1 evidence, omitting the
+    # unregistered negatives that v2 would discard.
+    destination.exec_driver_sql(f"""INSERT INTO duplicate_rechecks (a,b,version)
+        {revision.RECHECK_CANDIDATES}
+        EXCEPT SELECT a,b,2 FROM ({sparse.SKIPPABLE_PAIRS}) s""")
+    sparse.compact_checks(destination)
+    copied['duplicate_checks'] = destination.scalar(select(func.count()).select_from(metadata.tables['duplicate_checks']))
     with Session(bind=destination) as session:
         refresh(Database(session))
     return copied

@@ -9,13 +9,14 @@ revision = '0004'
 down_revision = '0003'
 
 
-SEED_RECHECKS = """INSERT INTO duplicate_rechecks (a,b,version)
-    SELECT a,b,2 FROM duplicate_decisions d FULL JOIN duplicate_checks c USING (a,b)
+RECHECK_CANDIDATES = """SELECT a,b,2 FROM duplicate_decisions d FULL JOIN duplicate_checks c USING (a,b)
     JOIN images l ON l.id = coalesce(d.a,c.a)
     JOIN images r ON r.id = coalesce(d.b,c.b)
     WHERE NOT l.hidden AND NOT r.hidden AND coalesce(c.version,0) < 2 AND (
         d.decision = 'pending' OR (d.decision IS NULL AND c.outcome IN ('excluded','withdrawn')
-            AND c.kind IN ('different','no_geometry','uncertain'))) ON CONFLICT DO NOTHING"""
+            AND c.kind IN ('different','no_geometry','uncertain')))"""
+
+SEED_RECHECKS = f'INSERT INTO duplicate_rechecks (a,b,version) {RECHECK_CANDIDATES} ON CONFLICT DO NOTHING'
 
 
 def upgrade():

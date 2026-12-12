@@ -320,7 +320,7 @@ def pair_match(first, second, local, cached):
         return cached[row['id']][1] if row['id'] in cached else duplicate_index.features(row, local=local)
 
     first_features, second_features = descriptor(first), descriptor(second)
-    near = any((int(left, 16) ^ int(right, 16)).bit_count() <= 10
+    near = any((int(left, 16) ^ int(right, 16)).bit_count() <= duplicate_vision.PHASH_CANDIDATE_DISTANCE
                for left in (first['phash'], first_features.trimmed_hash) if left
                for right in (second['phash'], second_features.trimmed_hash) if right)
     aligned = None
@@ -414,6 +414,12 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                 outcome = 'withdrawn'
             else:
                 outcome = 'retained' if state[0] else 'excluded'
+            if outcome in ('excluded', 'withdrawn'):
+                a_hash, b_hash = left['phash'], right['phash']
+                if not a_hash or not b_hash or (int(a_hash, 16) ^ int(b_hash, 16)).bit_count() > duplicate_vision.PHASH_CANDIDATE_DISTANCE:
+                    if state[1] is not None:
+                        db.execute(sa.delete(check).where(check.a == pair[0], check.b == pair[1]))
+                    return
             db.execute(
                 replace_on_conflict(
                     check,

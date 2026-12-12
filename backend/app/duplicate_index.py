@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from . import schema as model
 from .upserts import replace_on_conflict
 from . import db as storage, media_cache
-from .duplicate_vision import FEATURE_SIDE, FEATURE_VERSION, Features, POINTS_PER_CELL, extract
+from .duplicate_vision import FEATURE_SIDE, FEATURE_VERSION, Features, PHASH_CANDIDATE_DISTANCE, POINTS_PER_CELL, extract
 from .schema import DuplicateWordList
 
 
@@ -167,7 +167,7 @@ def hash_candidates(db, hashes):
         for identifier, column in ((model.Image.id, model.Image.phash), (model.DuplicateFeature.image_id, model.DuplicateFeature.trimmed_hash)):
             segment = sa.func.substr(sa.func.right('0000000000000000' + column, 16), 1 + index * 4, 4)
             for image_id, value in db.execute(sa.select(identifier, column).where(column.is_not(None), segment.in_(keys))):
-                if image_id not in ids and any((int(value, 16) ^ target).bit_count() <= 10 for target in wanted):
+                if image_id not in ids and any((int(value, 16) ^ target).bit_count() <= PHASH_CANDIDATE_DISTANCE for target in wanted):
                     ids.add(image_id)
     return ids
 
