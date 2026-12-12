@@ -1,5 +1,24 @@
 import { test, expect } from '@playwright/test';
 
+test('selects a detection category and clears it within the same review scope', async ({ page }) => {
+  await page.route('**/api/v1/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/duplicates')) return route.fulfill({ json: { items: [], total: 0, page: 1 } });
+    return route.fulfill({ json: /\/(session|site)$/.test(url.pathname) ? {} : [] });
+  });
+  await page.goto('/admin/duplicates?decision=excluded&image=12');
+  const filter = page.locator('#duplicate-detection');
+  await filter.click();
+  await page.locator('.n-cascader-option').filter({ hasText: '不同图证据' }).locator('.n-checkbox').click();
+  await expect.poll(() => new URL(page.url()).searchParams.getAll('detection').sort()).toEqual(['burst', 'distinct']);
+  await page.keyboard.press('Escape');
+  await filter.hover();
+  await filter.locator('.n-base-clear').click();
+  await expect.poll(() => new URL(page.url()).searchParams.has('detection')).toBe(false);
+  expect(new URL(page.url()).searchParams.get('image')).toBe('12');
+  expect(new URL(page.url()).searchParams.get('decision')).toBe('excluded');
+});
+
 test('round trips through member recognition links without losing the scoped pair', async ({ page }) => {
   const pairs = [[8, 20], [12, 30]];
   await page.route('**/api/v1/**', route => {
@@ -50,7 +69,7 @@ test('compares post IDs and previews both images in place', async ({ page }) => 
     if (!path.endsWith('/duplicates')) return route.fulfill({ json: /\/(session|site)$/.test(path) ? {} : [] });
     return route.fulfill({ json: [[12, 11], [13], []].map((posts, index) => {
       const a = index * 2 + 1;
-      return { a, b: a + 1, decision: 'pending', score: .9, match_type: index ? 'whole' : 'crop', images: [[10, 11], posts].map((ids, side) => ({
+      return { a, b: a + 1, decision: 'pending', score: .9, ssim: .9, tags: [index ? 'whole' : 'crop'], match_type: index ? 'whole' : 'crop', images: [[10, 11], posts].map((ids, side) => ({
         id: a + side, width: 80, height: 60, group_id: a + side, people: [],
         sources: ids.map(id => ({ id, platform: 'x', author: 'same-author' })),
       })) };

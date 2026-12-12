@@ -5,7 +5,8 @@ import numpy as np
 from PIL import Image
 
 
-VERSION = 1
+FEATURE_VERSION = 1
+VERSION = 2
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
 PROJECTIONS = np.random.default_rng(7142).standard_normal((128, 60)).astype(np.float32)
@@ -30,6 +31,11 @@ class Match:
     kind: str
     score: float | None = None
     rects: tuple | None = None
+    edits: tuple[str, ...] = ()
+
+    @property
+    def tags(self):
+        return [self.kind, *self.edits]
 
 
 def bounds(pixels):
@@ -178,6 +184,134 @@ def only_border(pixels, rect):
     return True
 
 
+def comparison_size(left, right):
+    height, width = np.minimum(left.shape[:2], right.shape[:2])
+    scale = min(1., 960 / max(height, width))
+    return tuple(max(1, round(n * scale)) for n in (width, height))
+
+
+def correct_tone(left, right):
+    # A global per-channel curve tolerates exposure and contrast edits. Sample
+    # quantiles so a small caption cannot drive the correction.
+    samples = [im[::4, ::4].reshape(-1, 3) for im in (left, right)]
+    curves = []
+    for source, target in zip(*(s.T for s in samples)):
+        # Paired medians reject local occlusion even in the highlights.
+        order = np.argsort(source)
+        groups = np.split(order, np.flatnonzero(np.diff(source[order] // 8)) + 1)
+        levels = [(np.median(source[group]), np.median(target[group])) for group in groups if len(group) >= 4]
+        if len(levels) < 4:
+            return left, False
+        x, y = np.array(levels).T
+        unique, indices = np.unique(x, return_index=True)
+        if np.any(np.diff(y[indices]) < -5):
+            return left, False
+        curves.append(np.interp(np.arange(256), unique, y[indices]))
+    mapped = cv2.LUT(left, np.stack(curves, axis=1).round().astype('uint8')[None, :, :])
+    before, after = [np.mean(cv2.absdiff(im[::4, ::4], right[::4, ::4])) for im in (left, mapped)]
+    return (mapped, True) if before >= 5 and after < .55 * before else (left, False)
+
+
+def moving_subject(gray_a, gray_b, changed):
+    # Track corners around the unexplained area. Require a returning track,
+    # a better local photometric fit, and several nearby, concordant vectors.
+    mask = cv2.dilate(changed.astype('uint8'), np.ones((11, 11), np.uint8))
+    points = cv2.goodFeaturesToTrack(gray_a, 180, .012, 3, mask=mask)
+    if points is None or len(points) < 3:
+        return False
+    forward, ok, error = cv2.calcOpticalFlowPyrLK(gray_a, gray_b, points, None)
+    back, reverse_ok, _ = cv2.calcOpticalFlowPyrLK(gray_b, gray_a, forward, None)
+    vectors = (forward - points).reshape(-1, 2)
+    valid = ((ok & reverse_ok).ravel().astype(bool) & (error.ravel() < 16)
+             & (np.linalg.norm((back - points).reshape(-1, 2), axis=1) < .9)
+             & (np.linalg.norm(vectors, axis=1) > 1.7))
+    origins, motions = [], []
+    for point, dest, vec in zip(points[valid, 0], forward[valid, 0], vectors[valid]):
+        patch = cv2.getRectSubPix(gray_a, (9, 9), point)
+        fixed = cv2.getRectSubPix(gray_b, (9, 9), point)
+        moved = cv2.getRectSubPix(gray_b, (9, 9), dest)
+        if cv2.absdiff(patch, moved).mean() + 3 < .7 * cv2.absdiff(patch, fixed).mean():
+            origins.append(point)
+            motions.append(vec)
+    return any(np.count_nonzero((np.linalg.norm(np.asarray(origins) - point, axis=1) < 75)
+                                & (np.linalg.norm(np.asarray(motions) - vec, axis=1) < 2)) >= 3
+               for point, vec in zip(origins, motions))
+
+
+def distributed_mismatch(gray_a, gray_b, similarity):
+    # Require mutually textured, structurally inconsistent regions spread
+    # across the image. Flat backgrounds provide no negative evidence.
+    poor = []
+    for a, b, score in zip(*(np.array_split(im, 3) for im in (gray_a, gray_b, similarity))):
+        row = []
+        for x, y, s in zip(*(np.array_split(im, 3, axis=1) for im in (a, b, score))):
+            row.append(min(x.std(), y.std()) > 18 and np.mean(s < .45) > .60)
+        poor.append(row)
+    return np.sum(poor) >= 6 and np.all(np.any(poor, axis=0)) and np.all(np.any(poor, axis=1))
+
+
+def edited_match(left, right, rects, kind, registered):
+    crops = [crop(image, rect) for image, rect in zip((left, right), rects)]
+    crops.sort(key=lambda im: im.size, reverse=True)
+    size = comparison_size(*crops)
+    if min(size) < 32:
+        return Match('uncertain')
+    a, b = [cv2.resize(im, size, interpolation=cv2.INTER_AREA) for im in crops]
+    corrected, toned = correct_tone(a, b)
+    gray_a, gray_b = [cv2.cvtColor(im, cv2.COLOR_RGB2GRAY) for im in (corrected, b)]
+    similarity = ssim_map(gray_a, gray_b)
+    if distributed_mismatch(gray_a, gray_b, similarity):
+        return Match('distinct')
+    if not registered:
+        return Match('no_geometry')
+
+    delta = cv2.absdiff(corrected, b).max(axis=2)
+    changed = ((similarity < .82) & (delta > 12)) | (delta > 46)
+    # Keep edge discrepancies independent of interior graphics. Use a narrow
+    # perimeter so a moving hand near the edge still has to match.
+    edge = np.ones(changed.shape, bool)
+    band = max(1, round(min(size) * .012))
+    edge[band:-band, band:-band] = False
+    edits = ['filter'] if toned else []
+    if np.count_nonzero(changed & edge) >= 4:
+        edits.append('edge')
+    interior = changed & ~edge
+    # Added lettering/graphics introduce locally uniform ink over texture.
+    # Mask only the changed pixels near that ink, in either direction.
+    ink = np.zeros(changed.shape, bool)
+    for im in (a, b):
+        spread = (cv2.dilate(im, None) - cv2.erode(im, None)).max(axis=2)
+        extreme = (im.min(axis=2) >= 237) | (im.max(axis=2) <= 18)
+        flat = ((spread < 7) | extreme) & (delta > 30) & interior
+        if flat.any():
+            colors = im[flat].astype(np.int32) // 16 @ np.array([256, 16, 1])
+            common = np.bincount(colors)
+            ink[flat] |= common[colors] >= max(12, flat.sum() * .15)
+    overlay = cv2.dilate(ink.astype('uint8'), np.ones((7, 7), np.uint8)).astype(bool)
+    if np.count_nonzero(ink) >= 12 and interior.mean() < .20:
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(interior.astype('uint8'))
+        votes = np.bincount(labels[ink], minlength=len(stats))
+        supported = votes >= np.maximum(3, stats[:, cv2.CC_STAT_AREA] * .10)
+        overlay |= supported[labels]
+        edits.append('overlay')
+    else:
+        overlay[:] = False
+    # Rounding the aligned crop can shift a sharp edge by a fraction of a
+    # pixel. Require a difference at the coarser scale as well.
+    smooth_a, smooth_b = [cv2.GaussianBlur(gray, (5, 5), 1.25) for gray in (gray_a, gray_b)]
+    coarse_change = (ssim_map(smooth_a, smooth_b) < .88) | (cv2.absdiff(smooth_a, smooth_b) > 14)
+    unexplained = interior & ~overlay & coarse_change
+    components = cv2.connectedComponentsWithStats(unexplained.astype('uint8'))[2][1:]
+    unresolved = np.any(components[:, cv2.CC_STAT_AREA] >= 12)
+    remaining = ~edge & ~overlay
+    score = float(similarity[remaining].mean()) if remaining.any() else 0.
+    if interior.sum() >= 12 and moving_subject(gray_a, gray_b, interior):
+        return Match('burst', rects=rects, edits=tuple(edits))
+    if not unresolved and edits and score >= .91 and remaining.mean() >= .65 and gray_b[remaining].std() > 12:
+        return Match(kind, score, rects, tuple(edits))
+    return Match('uncertain', rects=rects, edits=tuple(edits))
+
+
 def verify(left, right, first, second, aligned=None):
     whole = (bounds(left), bounds(right))
     rects = (first.rect, second.rect)
@@ -191,11 +325,8 @@ def verify(left, right, first, second, aligned=None):
     aligned = aligned or geometry(first, second, (left.shape[:2], right.shape[:2]))
     if aligned and aligned != whole:
         kind = 'padding' if only_border(left, aligned[0]) and only_border(right, aligned[1]) else 'crop'
-        return compare(left, right, aligned, kind)
-    if aligned:
-        return result
-    if whole == rects and result.kind == 'different':
-        coarse_left, coarse_right = [cv2.resize(image, (32, 32), interpolation=cv2.INTER_AREA) for image in (left, right)]
-        if cv2.absdiff(coarse_left, coarse_right).mean() < 8:
-            return result
-    return Match('uncertain')
+        strict = compare(left, right, aligned, kind)
+        if strict.score is not None:
+            return strict
+        return edited_match(left, right, aligned, kind, True)
+    return edited_match(left, right, whole, 'whole', aligned is not None)

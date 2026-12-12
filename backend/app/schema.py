@@ -199,6 +199,20 @@ class DuplicateCheck(Base):
     kind: Mapped[str] = mapped_column(Text)
     rects: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
     outcome: Mapped[str] = mapped_column(Text)
+    tags: Mapped[list[str]] = mapped_column(ARRAY(Text))
+    ssim: Mapped[float | None] = mapped_column(Double)
+
+
+class DuplicateRecheck(Base):
+    __tablename__ = 'duplicate_rechecks'
+    __table_args__ = (Index('duplicate_recheck_ready', 'version', 'retry_at', 'a', 'b',
+                            postgresql_where=text('NOT done')),)
+
+    a: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
+    b: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
+    version: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    done: Mapped[bool] = mapped_column(Boolean, server_default=text('false'))
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DuplicateDecision(Base):

@@ -1,4 +1,6 @@
 from postgres_fixture import fixture_sql
+from importlib import import_module
+import logging
 import cv2
 import numpy as np
 import pytest
@@ -37,7 +39,7 @@ def test_import_finds_transformed_versions(client, tmp_path, variant, decision, 
             assert (hashes[0] ^ hashes[1]).bit_count() > 10
 
 
-def test_local_change_rejected_before_queue_and_on_legacy_review(client, tmp_path):
+def test_unexplained_local_change_retains_legacy_review(client, tmp_path):
     photo = data.astronaut()
     changed = photo.copy()
     changed[99:106, 195:207] = photo[109:116, 195:207]
@@ -45,7 +47,7 @@ def test_local_change_rejected_before_queue_and_on_legacy_review(client, tmp_pat
     second = store(tmp_path, 2, changed)
     store(tmp_path, 3, changed[60:420, 70:430])
     with db.connect(True) as connection:
-        assert fixture_sql(connection, 'SELECT kind FROM duplicate_checks WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'different'
+        assert fixture_sql(connection, 'SELECT kind FROM duplicate_checks WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'uncertain'
         assert not fixture_sql(connection, 'SELECT 1 FROM duplicate_decisions WHERE a=%s', (first,)).fetchone()
         fixture_sql(connection, 'DELETE FROM duplicate_checks WHERE a=%s AND b=%s', (first, second))
         fixture_sql(connection, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (first, second))
@@ -54,9 +56,107 @@ def test_local_change_rejected_before_queue_and_on_legacy_review(client, tmp_pat
     db.init()
     assert duplicate_backfill.step()
     with db.connect() as connection:
-        assert fixture_sql(connection, 'SELECT outcome FROM duplicate_checks WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'withdrawn'
-        assert not fixture_sql(connection, 'SELECT 1 FROM duplicate_decisions WHERE a=%s', (first,)).fetchone()
-    assert client.get('/api/v1/admin/duplicates/backfill').json()['pairs']['withdrawn'] == 1
+        assert fixture_sql(connection, 'SELECT outcome FROM duplicate_checks WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'retained'
+    row, = client.get('/api/v1/admin/duplicates?decision=pending&detection=uncertain').json()
+    assert row['score'] == .99 and row['ssim'] is None and row['match_type'] is None
+
+
+@pytest.mark.parametrize('action', ['merge', 'separate'])
+def test_recheck_withdraws_and_manual_decision_keeps_evidence(client, tmp_path, action):
+    a = store(tmp_path, 1, data.astronaut())
+    b = store(tmp_path, 2, data.coffee())
+    with db.connect(True) as conn:
+        fixture_sql(conn, 'DELETE FROM duplicate_checks')
+        fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (a, b))
+        fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,2)', (a, b))
+    assert duplicate_backfill.recheck_step()
+    url = '/api/v1/admin/duplicates'
+    for query in ('', '?decision=excluded', '?decision=excluded&detection=distinct'):
+        item, = client.get(url + query).json()
+        assert item['decision'] == 'excluded' and item['tags'] == ['distinct']
+    assert client.get(url + '?decision=excluded&detection=burst').json() == []
+    assert client.post(url, json=dict(a=a, b=b, action=action)).is_success
+    with db.connect(True) as conn:
+        fixture_sql(conn, 'UPDATE duplicate_rechecks SET done=false')
+    assert duplicate_backfill.recheck_step()
+    assert client.get(url + '?decision=excluded').json() == []
+    item, = client.get(url + '?decision=' + action + '&detection=distinct').json()
+    assert item['tags'] == ['distinct'] and item['ssim'] is None
+
+
+def test_filter_before_group_ranking_and_paging(client):
+    with db.connect(True) as conn:
+        a, b, c = [image(conn) for _ in range(3)]
+        a2 = image(conn, group=fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (a,)).fetchone()[0])
+        for left, right, score, tags in [(a, b, .99, ['whole']), (b, a2, .95, ['crop','edge']), (a, c, .97, ['crop','edge'])]:
+            fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',%s)", (left, right, score))
+            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,outcome,tags,ssim)
+                                VALUES(%s,%s,2,%s,'pending',%s,%s)""", (left, right, tags[0], tags, score))
+    for tags in (['crop'], ['edge'], ['edge','crop']):
+        page = client.get('/api/v1/admin/duplicates', params=dict(image_id=a, decision='pending', detection=tags,
+                                                                  page=2, page_size=1)).json()
+        assert page['total'] == 2
+        item, = page['items']
+        assert (item['a'], item['b'], item['tags']) == (b, a2, ['crop','edge'])
+
+
+def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
+    seed = import_module('app.migrations.versions.0004_duplicate_rechecks').SEED_RECHECKS
+    with db.connect(True) as conn:
+        a, *others = [image(conn) for _ in range(10)]
+        states = [('pending', 0, None), (None, 1, 'different'), (None, 1, 'no_geometry'),
+                  (None, 1, 'uncertain'), ('merge', 1, 'different'), ('separate', 1, 'different'),
+                  ('auto', 1, 'whole'), ('pending', 2, 'uncertain'), ('pending', 1, 'different')]
+        for b, (decision, version, kind) in zip(others, states):
+            if decision:
+                fixture_sql(conn, 'INSERT INTO duplicate_decisions VALUES(%s,%s,%s,.9)', (a,b,decision))
+            if version:
+                fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
+                    VALUES(%s,%s,%s,%s,%s,'excluded')""", (a,b,version,kind,[kind if kind != 'different' else 'legacy_difference']))
+        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (others[-1],))
+        fixture_sql(conn, seed)
+        fixture_sql(conn, seed)
+        assert [row[0] for row in fixture_sql(conn, 'SELECT b FROM duplicate_rechecks ORDER BY b')] == others[:4]
+    unavailable = True
+    def verify(first, second, *args, **kwargs):
+        if second == others[1] and unavailable:
+            raise FileNotFoundError(second)
+    monkeypatch.setattr(importer, 'consider_pair', verify)
+    caplog.set_level(logging.INFO, logger=duplicate_backfill.__name__)
+
+    class Stop:
+        def is_set(self):
+            return any('recheck complete' in msg for msg in caplog.messages)
+
+        def wait(self, seconds):
+            nonlocal unavailable
+            if unavailable and any('waiting for retry' in msg for msg in caplog.messages):
+                unavailable = False
+                with db.connect(True) as conn:
+                    fixture_sql(conn, 'UPDATE duplicate_rechecks SET retry_at=NULL')
+
+    duplicate_backfill.run(Stop())
+    messages = [msg for msg in caplog.messages if msg.startswith('Duplicate recheck')]
+    assert messages == [
+        'Duplicate recheck starting version=2 completed=0/4 pending=4 deferred=0',
+        'Duplicate recheck waiting for retry version=2 completed=3/4 pending=0 deferred=1',
+        'Duplicate recheck resuming version=2 completed=3/4 pending=1 deferred=0',
+        'Duplicate recheck complete version=2 completed=4/4 pending=0 deferred=0',
+    ]
+
+
+def test_caption_filter_crop_and_shared_sticker_with_motion():
+    photo = data.astronaut()
+    edited = np.uint8(photo[30:480, 60:490] * .72 + 28)
+    cv2.putText(edited, 'PHOTO', (50, 115), cv2.FONT_HERSHEY_SIMPLEX, 1.8, (255,255,255), 4)
+    match = duplicate_vision.verify(photo, edited, duplicate_vision.extract(photo), duplicate_vision.extract(edited))
+    assert set(match.tags) == {'crop', 'filter', 'overlay'} and match.score > .9
+    moved = photo.copy()
+    moved[175:245, 175:265] = photo[180:250, 185:275]
+    for frame in (photo, moved):
+        cv2.rectangle(frame, (10, 15), (95, 70), (240, 155, 80), -1)
+    motion = duplicate_vision.verify(photo, moved, duplicate_vision.extract(photo), duplicate_vision.extract(moved))
+    assert motion.kind == 'burst' and motion.score is None
 
 
 def test_backfill_defers_and_resumes_using_local_original(client, tmp_path, monkeypatch):

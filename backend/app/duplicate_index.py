@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from . import schema as model
 from .upserts import replace_on_conflict
 from . import db as storage, media_cache
-from .duplicate_vision import FEATURE_SIDE, Features, POINTS_PER_CELL, VERSION, extract
+from .duplicate_vision import FEATURE_SIDE, FEATURE_VERSION, Features, POINTS_PER_CELL, extract
 from .schema import DuplicateWordList
 
 
@@ -108,7 +108,7 @@ def load_features(saved):
 
 def features(row, *, local=False, image=None):
     with storage.connect() as db:
-        saved = db.execute(sa.select(model.DuplicateFeature).where(model.DuplicateFeature.image_id == row['id'], model.DuplicateFeature.version == VERSION)).fetchone()
+        saved = db.execute(sa.select(model.DuplicateFeature).where(model.DuplicateFeature.image_id == row['id'], model.DuplicateFeature.version == FEATURE_VERSION)).fetchone()
     if saved:
         return load_features(saved)
     result = extract(image if image is not None else pixels(row, local))
@@ -127,7 +127,7 @@ def features(row, *, local=False, image=None):
                 model.DuplicateFeature,
                 dict(
                     image_id=row['id'],
-                    version=VERSION,
+                    version=FEATURE_VERSION,
                     rect=list(result.rect),
                     trimmed_hash=result.trimmed_hash,
                     points=result.points.tobytes(),

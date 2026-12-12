@@ -766,6 +766,7 @@ def restore_originals_round(task):
 
 
 def main():
+    logging.basicConfig()
     parser = argparse.ArgumentParser()
     parser.add_argument("--install-models", action="store_true")
     args = parser.parse_args()

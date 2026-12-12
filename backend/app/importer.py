@@ -327,10 +327,10 @@ def pair_match(first, second, local, cached):
     if not near:
         shapes = [(row['height'], row['width']) for row in (first, second)]
         aligned = duplicate_vision.geometry(first_features, second_features, shapes)
-        if not aligned:
-            return duplicate_vision.Match('no_geometry')
     left, right = [cached[row['id']][0] if row['id'] in cached else duplicate_index.pixels(row, local)
                    for row in (first, second)]
+    if not near and not aligned:
+        return duplicate_vision.edited_match(left, right, (duplicate_vision.bounds(left), duplicate_vision.bounds(right)), 'whole', False)
     return duplicate_vision.verify(left, right, first_features, second_features, aligned)
 
 
@@ -345,7 +345,7 @@ def consider_pair(first, second, config, *, local=False, cached=None):
         return [(row['id'], row['group_id'], row['hidden'], row['image_sha256']) for row in rows]
 
     def automatic(match, left, right):
-        if match.score is None or match.score < float(config['ssim_threshold']):
+        if match.edits or match.score is None or match.score < float(config['ssim_threshold']):
             return False
         if match.kind == 'padding':
             return True
@@ -358,7 +358,7 @@ def consider_pair(first, second, config, *, local=False, cached=None):
     while True:
         with connect() as db:
             state = tuple(db.execute(state_query).fetchone())
-            if state[0] not in (None, 'pending') or state[1] == duplicate_vision.VERSION:
+            if state[0] not in (None, 'pending') or (state[1] or 0) >= duplicate_vision.VERSION:
                 return
             rows = db.execute(query).fetchall()
         images = {row['id']: row for row in rows}
@@ -386,10 +386,10 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                 if not auto:
                     break
         with connect(True) as db:
+            if membership(rows) != membership(db.execute(query.with_for_update())):
+                continue
             if tuple(db.execute(state_query).fetchone()) != state:
                 return
-            if membership(rows) != membership(db.execute(query)):
-                continue
             if auto and groups[0] != groups[1]:
                 first_image, second_image = aliased(image), aliased(image)
                 auto = not db.execute(
@@ -409,7 +409,7 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                 db.execute(replace_on_conflict(decision, dict(a=pair[0], b=pair[1], decision=outcome, score=match.score), key=['a', 'b'], replace=['score']))
                 if state[0]:
                     outcome = 'updated'
-            elif match.kind == 'different' and state[0] == 'pending':
+            elif match.kind in ('distinct', 'burst') and state[0] == 'pending':
                 db.execute(sa.delete(model.DuplicateDecision).where(model.DuplicateDecision.a == pair[0], model.DuplicateDecision.b == pair[1]))
                 outcome = 'withdrawn'
             else:
@@ -422,11 +422,13 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                         b=pair[1],
                         version=duplicate_vision.VERSION,
                         kind=match.kind,
+                        tags=match.tags,
+                        ssim=match.score,
                         rects=match.rects or None,
                         outcome=outcome,
                     ),
                     key=['a', 'b'],
-                    replace=['version', 'kind', 'rects', 'outcome'],
+                    replace=['version', 'kind', 'tags', 'ssim', 'rects', 'outcome'],
                 )
             )
             return

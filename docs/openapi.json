@@ -5213,7 +5213,8 @@
                     "pending",
                     "auto",
                     "merge",
-                    "separate"
+                    "separate",
+                    "excluded"
                   ],
                   "type": "string"
                 },
@@ -5223,6 +5224,35 @@
               ],
               "title": "Decision"
             }
+          },
+          {
+            "name": "detection",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "whole",
+                  "crop",
+                  "padding",
+                  "edge",
+                  "overlay",
+                  "filter",
+                  "distinct",
+                  "burst",
+                  "no_geometry",
+                  "uncertain",
+                  "legacy_difference",
+                  "no_record"
+                ],
+                "type": "string"
+              },
+              "description": "Match any selected detection tag.",
+              "default": [],
+              "title": "Detection"
+            },
+            "description": "Match any selected detection tag."
           },
           {
             "name": "image_id",
@@ -8528,9 +8558,42 @@
               "pending",
               "auto",
               "merge",
-              "separate"
+              "separate",
+              "excluded"
             ],
             "title": "Decision"
+          },
+          "tags": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "whole",
+                "crop",
+                "padding",
+                "edge",
+                "overlay",
+                "filter",
+                "distinct",
+                "burst",
+                "no_geometry",
+                "uncertain",
+                "legacy_difference",
+                "no_record"
+              ]
+            },
+            "type": "array",
+            "title": "Tags"
+          },
+          "ssim": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ssim"
           },
           "score": {
             "anyOf": [
@@ -8627,6 +8690,8 @@
           "a",
           "b",
           "decision",
+          "tags",
+          "ssim",
           "score",
           "match_type",
           "overlap_rects",

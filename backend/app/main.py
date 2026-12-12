@@ -2780,10 +2780,17 @@ def settings_update(body: SettingsInput, _: None = Depends(admin)):
     return {"ok": True}
 
 
+DetectionTag = Literal['whole', 'crop', 'padding', 'edge', 'overlay', 'filter', 'distinct', 'burst',
+                       'no_geometry', 'uncertain', 'legacy_difference', 'no_record']
+DuplicateStatus = Literal['pending', 'auto', 'merge', 'separate', 'excluded']
+
+
 class DuplicateCandidate(BaseModel):
     a: int
     b: int
-    decision: Literal['pending', 'auto', 'merge', 'separate']
+    decision: DuplicateStatus
+    tags: list[DetectionTag]
+    ssim: float | None
     score: float | None
     match_type: Literal['whole', 'padding', 'crop'] | None
     overlap_rects: tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None = Field(
@@ -2801,6 +2808,7 @@ class DuplicatePage(BaseModel):
 
 @app.get('/api/v1/admin/duplicates/backfill')
 def duplicate_backfill_status(_: None = Depends(admin)):
+    from .duplicate_backfill import recheck_progress
     from .duplicate_vision import VERSION
     with connect(snapshot=True) as db:
         progress = db.execute(
@@ -2817,12 +2825,14 @@ def duplicate_backfill_status(_: None = Depends(admin)):
                 .group_by(model.DuplicateCheck.outcome)
             )
         )
-    return dict(progress, version=VERSION, pairs=outcomes)
+        rechecks = recheck_progress(db)
+    return dict(progress, version=VERSION, pairs=outcomes, rechecks=rechecks)
 
 
 @app.get("/api/v1/admin/duplicates", response_model=list[DuplicateCandidate] | DuplicatePage)
 def duplicates(
-    decision: Literal["pending", "auto", "merge", "separate"] | None = None,
+    decision: DuplicateStatus | None = None,
+    detection: list[DetectionTag] = Query(default=[], description="Match any selected detection tag."),
     image_id: int | None = Query(None, ge=1, description="Limit results to the active image's current group."),
     pair: list[int] = Query(default=[], max_length=2, description="When paging, locate this pair if still present; otherwise use the requested page."),
     page: int | None = Query(None, ge=1), page_size: int = Query(50, ge=1, le=100),
@@ -2830,7 +2840,7 @@ def duplicates(
 ):
     with connect(snapshot=True) as db:
         group = require_active(db, image_id)['group_id'] if image_id is not None else None
-        matching = duplicate_review.matching(group, decision)
+        matching = duplicate_review.matching(group, decision, detection)
         fields = matching.c
         limit, offset = 500, 0
         is_pending = fields.decision == 'pending'
@@ -2850,7 +2860,8 @@ def duplicates(
                 (row['a'], row['b']): row
                 for row in db.execute(
                     sa.select(
-                        model.DuplicateCheck.a, model.DuplicateCheck.b, model.DuplicateCheck.kind, model.DuplicateCheck.rects
+                        model.DuplicateCheck.a, model.DuplicateCheck.b, model.DuplicateCheck.tags,
+                        model.DuplicateCheck.ssim, model.DuplicateCheck.rects
                     ).where(
                         sa.tuple_(model.DuplicateCheck.a, model.DuplicateCheck.b).in_(
                             [(pair['a'], pair['b']) for pair in result]
@@ -2860,7 +2871,9 @@ def duplicates(
             }
             for pair in result:
                 record = evidence.get((pair['a'], pair['b']))
-                pair['match_type'] = record['kind'] if record and record['rects'] else None
+                pair['tags'] = record['tags'] if record else ['no_record']
+                pair['match_type'] = next((tag for tag in pair['tags'] if tag in ('whole', 'crop', 'padding')), None)
+                pair['ssim'] = record['ssim'] if record else None
                 pair['overlap_rects'] = record['rects'] if record else None
         ids = sorted({pair[key] for pair in result for key in ('a', 'b')})
         if ids:
@@ -2905,6 +2918,7 @@ def duplicate_action(body: DuplicateInput, _: None = Depends(admin)):
         from .trash import recycle_pair
         return recycle_pair(body.a, body.b, body.action)
     with connect(True) as db:
+        db.execute(sa.select(model.Image.id).where(model.Image.id.in_([body.a, body.b])).order_by(model.Image.id).with_for_update()).fetchall()
         require_active(db, body.a)
         require_active(db, body.b)
         a = db.execute(sa.select(model.Image.group_id).where(model.Image.id == body.a)).fetchone()

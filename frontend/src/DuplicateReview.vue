@@ -3,7 +3,7 @@ import LoadingOverlay from "./LoadingOverlay.vue";
 import { useReviewShortcuts } from "./review-shortcuts";
 import { computed, ref, watch, onUnmounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { NButton, NDropdown, NSelect, NAlert, useMessage } from "naive-ui";
+import { NButton, NCascader, NDropdown, NSelect, NAlert, useMessage } from "naive-ui";
 import { Copy, ChevronDown } from "@lucide/vue";
 import { useConfirm } from "./confirm";
 import type { components } from "./schema";
@@ -21,7 +21,7 @@ type CandidateImage = {
   id: number; width: number; height: number; group_id: number;
   people: { name: string }[]; sources: Source[];
 };
-type Candidate = { a: number; b: number; decision: string; score: number | null; match_type?: 'whole' | 'crop' | 'padding' | null; images: CandidateImage[] };
+type Candidate = Omit<components["schemas"]["DuplicateCandidate"], "images"> & { images: CandidateImage[] };
 type Action = components["schemas"]["DuplicateInput"]["action"];
 const message = useMessage(), confirm = useConfirm();
 const route = useRoute(), router = useRouter();
@@ -40,8 +40,25 @@ function setStatus(value: string) {
 const statusOptions = [
   { value: "all", label: "全部状态" },
   { value: "pending", label: "待审核" }, { value: "auto", label: "自动合并" },
+  { value: "excluded", label: "算法排除" },
   { value: "merge", label: "人工合并" }, { value: "separate", label: "不是重复／已拆分" },
 ];
+const detectionOptions = [
+  { label: '匹配范围', value: 'scope', children: [
+    { value: 'whole', label: '整图匹配' }, { value: 'crop', label: '裁剪匹配' }, { value: 'padding', label: '纯色补边' }] },
+  { label: '编辑特征', value: 'edits', children: [
+    { value: 'edge', label: '边缘差异' }, { value: 'overlay', label: '疑似文字或图案覆盖' }, { value: 'filter', label: '疑似滤镜' }] },
+  { label: '不同图证据', value: 'differences', children: [
+    { value: 'distinct', label: '全图明显不同' }, { value: 'burst', label: '疑似连拍' }] },
+  { label: '未确定', value: 'unknown', children: [
+    { value: 'no_geometry', label: '未能对齐' }, { value: 'uncertain', label: '证据不足' },
+    { value: 'legacy_difference', label: '旧版差异未细分' }, { value: 'no_record', label: '无检测记录' }] },
+];
+const tagLabels = new Map(detectionOptions.flatMap(group => group.children.map(tag => [tag.value, tag.label] as const)));
+const detection = computed(() => [route.query.detection].flat().filter((v): v is string => !!v && tagLabels.has(v)));
+function setDetection(values: string[] | null) {
+  void router.replace({ query: { ...route.query, detection: values?.length ? values : undefined }, state: { duplicateCursor: null } });
+}
 const current = ref(0), saving = ref<Action | null>(null), loading = ref(false), error = ref("");
 const menuOpen = ref(false);
 const pageSize = 50, page = ref(1), total = ref(0);
@@ -79,6 +96,7 @@ async function load() {
   error.value = "";
   const query = new URLSearchParams({ page: String(targetPage), page_size: String(pageSize) });
   if (status.value !== 'all') query.set('decision', status.value);
+  detection.value.forEach(tag => query.append('detection', tag));
   if (scopedImage.value !== null) query.set("image_id", scopedImage.value);
   restorePair?.forEach(value => query.append('pair', String(value)));
   try {
@@ -107,7 +125,7 @@ async function load() {
     if (id === request) loading.value = false;
   }
 }
-watch([() => route.path, scopedImage, status], () => {
+watch([() => route.path, scopedImage, status, () => detection.value.join(',')], () => {
   if (route.path !== '/admin/duplicates') return;
   const cursor = history.state?.duplicateCursor;
   const saved = cursor?.path === route.fullPath ? cursor : null;
@@ -150,7 +168,7 @@ async function decide(action: Action) {
     if (route.fullPath !== path) return;
     successors = rows.value.slice(current.value + 1);
     targetIndex = current.value;
-    if (result.affected_groups) {
+    if (result.affected_groups && status.value === 'pending' && !detection.value.length && total.value === rows.value.length) {
       const affected = new Set<number>(result.affected_groups);
       const safe = rows.value.filter(pair => (pair.a !== a || pair.b !== b) && pair.images.length === 2 &&
         pair.images.every(image => !affected.has(image.group_id)));
@@ -182,6 +200,11 @@ async function decide(action: Action) {
     <div class="duplicate-filter"><label for="duplicate-status">审核状态</label>
     <n-select id="duplicate-status" :value="status" @update:value="setStatus" :disabled="!!saving" :options="statusOptions" :input-props="{ 'aria-label': '审核状态' }" />
   </div>
+    <div class="duplicate-filter"><label for="duplicate-detection">检测结果</label>
+      <n-cascader id="duplicate-detection" multiple cascade clearable check-strategy="child" :show-path="false"
+        :max-tag-count="1" :value="detection" :options="detectionOptions" placeholder="全部检测结果"
+        :disabled="!!saving" @update:value="setDetection" />
+    </div>
     <nav v-if="row" class="duplicate-navigation" aria-label="候选组切换">
       <n-button :disabled="blocked || position === 0" @click="moveGroup(current - 1)" aria-label="上一组" aria-keyshortcuts="ArrowLeft">上一组<kbd class="shortcut-key" aria-hidden="true">←</kbd></n-button>
       <span aria-live="polite">第 {{ position + 1 }} / {{ total }} 组</span>
@@ -203,7 +226,11 @@ async function decide(action: Action) {
         <span> 与 </span>
         <router-link :to="{ path: '/admin/review', query: { state: 'image', image: row.b } }">#{{ row.b }}</router-link>
       </h3><strong>{{ postRelation }}</strong>
-        <span class="muted">{{ statusOptions.find(option => option.value === row.decision)?.label || row.decision }} · {{ row.match_type === 'padding' ? '纯色补边 · 重叠区域' : row.match_type === 'crop' ? '局部匹配 · 重叠区域' : '整图' }} SSIM {{ row.score?.toFixed(3) ?? '—' }}</span>
+        <span class="muted">{{ statusOptions.find(option => option.value === row.decision)?.label }}
+          · {{ (row.tags ?? ['no_record']).map(tag => tagLabels.get(tag)).join('、') }}
+          <template v-if="row.ssim != null"> · {{ row.match_type === 'whole' ? '整图' : '重叠区域' }} SSIM {{ row.ssim.toFixed(3) }}</template>
+          <template v-else-if="row.score != null"> · 历史分数 {{ row.score.toFixed(3) }}</template>
+        </span>
       </div>
       <CompareButton v-model="preview" :disabled="blocked || row.images.length !== 2" />
     </div>

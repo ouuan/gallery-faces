@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from importlib import import_module
 import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timezone
@@ -48,7 +49,7 @@ def import_sqlite(source, destination):
     if source.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
         raise ValueError('SQLite integrity check failed')
     tables = {name for name, in source.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-    expected = set(metadata.tables) - GROUP_INDEXES
+    expected = set(metadata.tables) - GROUP_INDEXES - {'duplicate_rechecks'}
     if missing := expected - tables:
         raise ValueError(f'SQLite v26 is missing tables: {", ".join(sorted(missing))}')
     if unknown := tables - set(metadata.tables) - LEGACY_INTERNAL_TABLES:
@@ -64,7 +65,7 @@ def import_sqlite(source, destination):
         destination.exec_driver_sql(f'ALTER TABLE {quote(table.name)} DISABLE TRIGGER USER')
     for table in metadata.sorted_tables:
         name = table.name
-        if name in GROUP_INDEXES:
+        if name not in expected:
             continue
         sqlite_columns = {row[1] for row in source.execute(f'PRAGMA table_info({quote(name)})')}
         columns = [column.name for column in table.columns if column.name in sqlite_columns]
@@ -78,6 +79,9 @@ def import_sqlite(source, destination):
         count = 0
         while batch := rows.fetchmany(1000):
             records = [dict(zip(columns, row, strict=True)) for row in batch]
+            if name == 'duplicate_checks':
+                for record in records:
+                    record['tags'] = ['legacy_difference' if record['kind'] == 'different' else record['kind']]
             if name == 'settings':
                 records = [record for record in records if record['key'] != 'review_ssim_threshold']
             if name == 'review_suggestions':
@@ -131,6 +135,8 @@ def import_sqlite(source, destination):
     for table in metadata.sorted_tables:
         destination.exec_driver_sql(f'ALTER TABLE {quote(table.name)} ENABLE TRIGGER USER')
     destination.execute(DirtyGroup.__table__.insert().from_select(['group_id'], select(DuplicateGroup.id)))
+    revision = import_module('.migrations.versions.0004_duplicate_rechecks', __package__)
+    destination.exec_driver_sql(revision.SEED_RECHECKS)
     with Session(bind=destination) as session:
         refresh(Database(session))
     return copied

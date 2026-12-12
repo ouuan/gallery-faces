@@ -1,11 +1,46 @@
 from datetime import timedelta
 import logging
+import time
 
 import sqlalchemy as sa
 
 from . import schema as model
 from . import db as storage, duplicate_index, importer
 from .media_cache import Unavailable
+from .duplicate_vision import VERSION
+
+
+logger = logging.getLogger(__name__)
+jobs = model.DuplicateRecheck
+
+
+def recheck_progress(db):
+    deferred = jobs.retry_at > sa.func.statement_timestamp()
+    return dict(db.execute(sa.select(sa.func.count().label('total'),
+        sa.func.count().filter(jobs.done).label('completed'),
+        sa.func.count().filter(~jobs.done, sa.or_(jobs.retry_at.is_(None), ~deferred)).label('pending'),
+        sa.func.count().filter(~jobs.done, deferred).label('deferred')).where(jobs.version == VERSION)).fetchone())
+
+
+def recheck_step():
+    with storage.connect() as db:
+        ready = sa.or_(jobs.retry_at.is_(None), jobs.retry_at <= sa.func.statement_timestamp())
+        job = db.execute(sa.select(jobs).where(jobs.version == VERSION, ~jobs.done, ready)
+                         .order_by(jobs.retry_at.asc().nulls_first(), jobs.a, jobs.b)
+                         .limit(1).with_for_update(skip_locked=True)).fetchone()
+        if not job:
+            return False
+        try:
+            importer.consider_pair(job['a'], job['b'], storage.settings(db), local=True)
+        except (OSError, Unavailable):
+            values = dict(retry_at=sa.func.statement_timestamp() + timedelta(hours=1))
+        except Exception:
+            logger.exception('Could not recheck duplicate pair %s/%s', job['a'], job['b'])
+            values = dict(retry_at=sa.func.statement_timestamp() + timedelta(hours=1))
+        else:
+            values = dict(done=True, retry_at=None)
+        db.execute(sa.update(jobs).where(jobs.a == job['a'], jobs.b == job['b'], jobs.version == VERSION).values(**values))
+        return True
 
 
 def step():
@@ -62,10 +97,33 @@ def step():
 
 
 def run(stop):
+    logger.setLevel(logging.INFO)
+    phase = None
+    previous = None
+    next_report = 0.
     while not stop.is_set():
         try:
+            now = time.monotonic()
+            if phase != 'complete':
+                with storage.connect() as db:
+                    progress = recheck_progress(db)
+                state = ('running' if progress['pending'] else 'waiting for retry' if progress['deferred'] else 'complete')
+                if state != phase or (progress != previous and now >= next_report):
+                    event = state
+                    if state == 'running' and phase != state:
+                        event = 'resuming' if progress['completed'] or progress['deferred'] or phase else 'starting'
+                    logger.info('Duplicate recheck %s version=%d completed=%d/%d pending=%d deferred=%d',
+                                event, VERSION, progress['completed'], progress['total'], progress['pending'], progress['deferred'])
+                    next_report = now + 60
+                    previous = progress
+                phase = state
             worked = duplicate_index.compress_batch()
             worked = step() or worked
+            if not worked and phase == 'running':
+                for _ in range(8):
+                    if stop.is_set() or not recheck_step():
+                        break
+                    worked = True
         except Exception:
             logging.getLogger(__name__).exception('Could not advance duplicate backfill')
             worked = False

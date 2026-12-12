@@ -11,7 +11,7 @@ from time import perf_counter
 from unittest.mock import patch
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 from app import db, duplicate_index, importer, vision
 from postgres_fixture import fixture_sql, postgres_schema
@@ -52,12 +52,25 @@ def generated(directory, sources):
         padded = ImageOps.expand(image, (47, 24, 10, 64), '#efefef')
         patterned = padded.copy()
         patterned.paste(image.resize((width, 27)), (47, 24 + height + 12))
+        captioned = cropped.point(lambda x: round(.72 * x + 28))
+        ImageDraw.Draw(captioned).text((captioned.width // 8, captioned.height // 5), 'PHOTO',
+                                      fill='white', font_size=max(12, captioned.width // 10))
         base = directory / f'{number}-whole.jpg'
         image.save(base, quality=97)
-        for kind, variant in [('crop', cropped), ('padding', padded), ('pattern', patterned)]:
+        for kind, variant in [('crop', cropped), ('padding', padded), ('pattern', patterned), ('composite', captioned)]:
             path = directory / f'{number}-{kind}.jpg'
             variant.save(path, quality=88)
             labels.append((base, path, kind))
+        # Both frames have the same sticker. Move a textured region behind it.
+        frame = image.copy()
+        ImageDraw.Draw(frame).rectangle((0, 0, width // 5, height // 8), fill='#da8777')
+        moved = frame.copy()
+        region = (width // 3, height // 3, width // 2, height // 2)
+        moved.paste(frame.crop(region), (region[0] + 7, region[1] + 4))
+        frames = [directory / f'{number}-frame-{i}.jpg' for i in (1, 2)]
+        for path, variant in zip(frames, (frame, moved)):
+            variant.save(path, quality=93)
+        labels.append((*frames, 'burst'))
     return labels
 
 
@@ -79,6 +92,13 @@ def benchmark(directory, paths, labels, probes, noise, words_per_image):
         rows = {identifier: fixture_sql(connection, 'SELECT * FROM images WHERE id=%s', (identifier,)).fetchone() for identifier in by_id}
         config = db.settings(connection)
     reads = Counter()
+    pair_times = []
+    match = importer.pair_match
+    def timed_match(*args):
+        started = perf_counter()
+        result = match(*args)
+        pair_times.append(perf_counter() - started)
+        return result
     def read(row, local):
         reads[row['id']] += 1
         return duplicate_index.decode(by_id[row['id']])
@@ -88,7 +108,7 @@ def benchmark(directory, paths, labels, probes, noise, words_per_image):
     sampled = random.Random(543).sample(list(rows), min(probes, len(rows)))
     retrieval, verification, opens = [], [], []
     totals, found, verified, errors = Counter(), Counter(), Counter(), Counter()
-    with patch.object(duplicate_index, 'pixels', read):
+    with patch.object(duplicate_index, 'pixels', read), patch.object(importer, 'pair_match', timed_match):
         for row in rows.values():
             duplicate_index.features(row, local=True)
         index_rate = len(rows) / (perf_counter() - started)
@@ -119,10 +139,11 @@ def benchmark(directory, paths, labels, probes, noise, words_per_image):
                           retrieval_probes=len(retrieval), labels=totals, retrieved=found,
                           queued_or_merged=verified, incorrect_auto=errors,
                           burst_pairs_per_100=100 * verified['burst'] / len(burst_ids) if burst_ids else None,
-                          index_images_per_second=index_rate, index_bytes=index_bytes,
+                          index_images_per_second=index_rate, index_bytes=int(index_bytes),
                           scan_images_per_second=len(retrieval) / (sum(retrieval) + sum(verification)),
                           retrieval_p50_ms=1000*np.median(retrieval), retrieval_p95_ms=1000*np.percentile(retrieval, 95),
                           verification_p95_ms=1000*np.percentile(verification, 95),
+                          pair_verification_p95_ms=1000*np.percentile(pair_times, 95) if pair_times else None,
                           reads_p95=float(np.percentile(opens, 95))), indent=2))
 
 
