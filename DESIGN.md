@@ -183,4 +183,4 @@ components:
 
 简单文案末尾不要句号
 
-[基础色与布局](frontend/src/style.css)；[组件主题色](frontend/src/theme-colors.ts)（浅色与深色的占位文字、悬停和按下状态，由 [App](frontend/src/App.vue) 应用）。详见[完整设计指南](.impeccable/design-full.md)。
+[基础色与布局](frontend/src/app/style.css)；[组件主题色](frontend/src/app/theme-colors.ts)（浅色与深色的占位文字、悬停和按下状态，由 [App](frontend/src/App.vue) 应用）。详见[完整设计指南](.impeccable/design-full.md)。

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ja } from "./locale";
+import { ja } from "./shared/locale";
 import { onMounted, watchEffect } from "vue";
 import {
   NConfigProvider,
@@ -11,14 +11,14 @@ import {
   darkTheme,
 } from "naive-ui";
 import { Code2, Images, Rss, Settings } from "@lucide/vue";
-import { feedHref, filterOnlyQuery, fromQuery } from './filters';
-import ThemePicker from './ThemePicker.vue';
-import SiteAnnouncements from './SiteAnnouncements.vue';
-import NavigationMenu from './NavigationMenu.vue';
-import GalleryLinks from './GalleryLinks.vue';
-import { currentPageTitle } from './page-title';
-import { useLibrary } from "./store";
-import { themeColors } from "./theme-colors";
+import { feedHref, filterOnlyQuery, fromQuery } from './filters/filters';
+import ThemePicker from './app/ThemePicker.vue';
+import SiteAnnouncements from './app/SiteAnnouncements.vue';
+import NavigationMenu from './app/NavigationMenu.vue';
+import GalleryLinks from './app/GalleryLinks.vue';
+import { currentPageTitle } from './shared/page-title';
+import { useLibrary } from "./shared/store";
+import { themeColors } from "./app/theme-colors";
 const store = useLibrary();
 onMounted(() => {
   void store.loadSite().catch(() => {});

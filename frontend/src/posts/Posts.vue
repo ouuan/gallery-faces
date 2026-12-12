@@ -1,0 +1,116 @@
+<script setup lang="ts">
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import { NButton, NSelect, NAlert } from 'naive-ui';
+import Filters from '../filters/Filters.vue';
+import FilterDrawer from '../filters/FilterDrawer.vue';
+import PostEmbed, { type Post } from './PostEmbed.vue';
+import { api, ApiError } from '../api/api';
+import { useLibrary } from '../shared/store';
+import { usePageTitle } from '../shared/page-title';
+import { fromQuery, toQuery, clearFilters, type Filter } from '../filters/filters';
+import { rangeError } from '../shared/date-range';
+usePageTitle('投稿一覧');
+const route = useRoute(), router = useRouter(), store = useLibrary();
+const filter = computed(() => fromQuery(route.query));
+const items = ref<Post[]>([]), cursor = ref<string | null>(null);
+const loading = ref(false), error = ref(''); let controller: AbortController | undefined; let version = 0;
+const apply = (value: Filter) => router.push({ query: toQuery(value) });
+async function load(more = false) {
+  if (more && (loading.value || !cursor.value)) return;
+  controller?.abort(); controller = new AbortController(); const current = ++version;
+  error.value = rangeError(filter.value.start, filter.value.end);
+  if (!more) { items.value = []; cursor.value = null; }
+  if (error.value) { loading.value = false; return; }
+  loading.value = true;
+  try {
+    const q = new URLSearchParams(toQuery(filter.value)); if (more && cursor.value) q.set('cursor', cursor.value);
+    const result = await api<{ items: Post[]; next_cursor: string | null }>('/posts?' + q, { signal: controller.signal });
+    if (current !== version) return;
+    items.value = [...new Map([...(more ? items.value : []), ...result.items].map(p => [p.key, p])).values()]; cursor.value = result.next_cursor;
+  } catch (err) {
+    if (current === version) error.value = err instanceof ApiError && [400, 414].includes(err.status)
+      ? err.message : '投稿を読み込めませんでした。もう一度お試しください';
+  }
+  finally { if (current === version) loading.value = false; }
+}
+watch(() => JSON.stringify(toQuery(filter.value)), () => load(), { immediate: true });
+async function loadLibrary() { try { await store.load(); } catch { error.value = '人物一覧を読み込めませんでした'; } }
+onMounted(loadLibrary);
+onBeforeUnmount(() => { version++; controller?.abort(); });
+</script>
+<template>
+  <main class="posts-shell">
+    <aside class="posts-filters"><Filters :model-value="filter" @update:model-value="apply" @clear="apply(clearFilters(filter))" /></aside>
+    <div class="posts-content" :aria-busy="loading">
+      <div class="posts-toolbar">
+        <div><h1>投稿一覧</h1><p class="muted">人物・投稿者・投稿日で絞り込み</p></div>
+        <div class="posts-actions">
+          <FilterDrawer language="ja" button-class="posts-filter-toggle" :model-value="filter" @apply="apply" />
+          <n-select aria-label="並び順" :value="filter.sort" :options="[{label:'新しい順',value:'newest'},{label:'古い順',value:'oldest'}]" @update:value="apply({...filter, sort: $event})" />
+        </div>
+      </div>
+      <n-alert v-if="error" type="error">{{ error }} <n-button @click="load(!!cursor); loadLibrary()">再試行</n-button></n-alert>
+      <div class="post-timeline">
+        <PostEmbed v-for="post in items" :key="post.key" :post="post" />
+        <p v-if="loading && !items.length" class="post-list-status muted" role="status">投稿を読み込み中…</p>
+        <p v-else-if="!items.length && !error" class="empty-state">条件に合う投稿が見つかりません</p>
+        <n-button v-if="cursor" class="post-load-more stable-loading-button" :loading="loading" @click="load(true)">もっと見る</n-button>
+      </div>
+    </div>
+  </main>
+</template>
+<style scoped>
+/* 4px spacing scale: 8px within controls, 24px between groups, 32px page inset. */
+.posts-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
+  flex: 1;
+  min-height: 0;
+}
+.posts-filters {
+  display: none;
+  min-width: 0;
+  padding: 32px 24px;
+  background: var(--panel);
+  border-inline: 1px solid var(--line);
+}
+.posts-content {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  max-width: 582px;
+  min-width: 0;
+  padding: 24px max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  justify-self: center;
+}
+.posts-toolbar {
+  @apply flex flex-col justify-between flex-wrap gap-4 sm:flex-row sm:items-center;
+}
+.posts-toolbar p { margin-top: 4px; }
+.posts-actions { @apply flex gap-2; }
+:deep(.posts-filter-toggle) { display: inline-flex; }
+.post-timeline { @apply grid gap-6 min-w-0; }
+.post-list-status { display: grid; place-items: center; min-height: 300px; }
+.post-load-more { justify-self: center; min-width: 160px; }
+@screen lg {
+  .posts-shell { grid-template-columns: 320px minmax(0, 1fr); }
+  .posts-filters { display: block; }
+  :deep(.posts-filter-toggle) { display: none; }
+}
+@screen sm {
+  .posts-content {
+    max-width: 614px;
+    padding: 32px;
+  }
+  .posts-actions .n-select { width: 120px; }
+}
+@screen lt-sm {
+  .posts-actions > * { @apply flex-1 min-w-0; }
+  .posts-actions .n-select { width: auto; }
+}
+</style>

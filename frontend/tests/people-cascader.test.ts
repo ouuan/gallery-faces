@@ -3,8 +3,8 @@ import {
   peopleOptions,
   peopleKeys,
   pickerIndex,
-} from "../src/people-cascader";
-import type { Person } from "../src/api";
+} from "../src/people/people-cascader";
+import type { Person } from "../src/api/api";
 
 const groups = [
   { id: 1, name: "朋友" },

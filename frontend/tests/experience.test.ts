@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { dateLabel } from "../src/api";
-import { clearFilters, emptyFilter, hasFilters } from "../src/filters";
-import { useLibrary } from "../src/store";
+import { dateLabel } from "../src/api/api";
+import { clearFilters, emptyFilter, hasFilters } from "../src/filters/filters";
+import { useLibrary } from "../src/shared/store";
 
 describe("gallery experience", () => {
   it("clears effective filters while preserving sort", () => {

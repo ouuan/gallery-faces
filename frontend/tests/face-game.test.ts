@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { cropBox, faceAccuracy, faceZoom, gridViewport } from '../src/face-game';
-import { averageCells, compareGrid, compareGridLife, visibleCells } from '../src/face-grid';
+import { cropBox, faceAccuracy, faceZoom, gridViewport } from '../src/games/face-game';
+import { averageCells, compareGrid, compareGridLife, visibleCells } from '../src/games/face-grid';
 
 it('excludes disputed answers from face accuracy', () => {
   expect(faceAccuracy(2, 2, 1)).toBe('67%');

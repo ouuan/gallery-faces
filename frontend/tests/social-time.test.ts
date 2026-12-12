@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { dateLabel } from '../src/api';
-import { activityTime, socialTime } from '../src/social-time';
+import { dateLabel } from '../src/api/api';
+import { activityTime, socialTime } from '../src/shared/social-time';
 
 it('shows match activity in seconds, then minutes, then the full local timestamp', () => {
   const activity = '2026-12-31T23:45:00Z', start = Date.parse(activity);

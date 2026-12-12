@@ -203,7 +203,7 @@ components:
 - 平面为主、浮层突出。
 - 中文界面，熟悉的控件与明确的状态。
 
-本次为现有实现的记录，不是界面改版。依据 `frontend/src/style.css`、`frontend/src/App.vue`、各 Vue 组件的局部样式及 Naive UI 2.45.3 的最终渲染。基础变量以 frontmatter 为准；下文解释用途与实现差异。格式遵循 [DESIGN.md 规范](https://github.com/google-labs-code/design.md/blob/main/docs/spec.md)。
+本次为现有实现的记录，不是界面改版。依据 `frontend/src/app/style.css`、`frontend/src/App.vue`、各 Vue 组件的局部样式及 Naive UI 2.45.3 的最终渲染。基础变量以 frontmatter 为准；下文解释用途与实现差异。格式遵循 [DESIGN.md 规范](https://github.com/google-labs-code/design.md/blob/main/docs/spec.md)。
 
 ## Colors
 

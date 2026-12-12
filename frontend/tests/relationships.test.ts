@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { emptyFilter, relationshipPhotos } from '../src/filters';
-import { byScore, edgeOpacity, extendLayer, hiddenInViewport, layoutPlan, viewportRelations, type Graph } from '../src/relationship-layout';
+import { emptyFilter, relationshipPhotos } from '../src/filters/filters';
+import { byScore, edgeOpacity, extendLayer, hiddenInViewport, layoutPlan, viewportRelations, type Graph } from '../src/relationships/relationship-layout';
 
 it('keeps an independent inclusion requirement when drilling through an existing people filter', () => {
   const filter = { ...emptyFilter(), people: [2, 3], publishers: ['x:alice'] };

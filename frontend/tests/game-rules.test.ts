@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createMemoryHistory, createRouter } from 'vue-router';
-import { compactQrRoute, gameQrRoutes } from '../src/game-qr-routes';
-import { decodeBase32, encodeBase32 } from '../src/base32';
-import { emptyFilter, fromQuery } from '../src/filters';
-import { parseRules, ruleQuery } from '../src/game-rules';
+import { compactQrRoute, gameQrRoutes } from '../src/games/game-qr-routes';
+import { decodeBase32, encodeBase32 } from '../src/games/base32';
+import { emptyFilter, fromQuery } from '../src/filters/filters';
+import { parseRules, ruleQuery } from '../src/games/game-rules';
 
 describe('game sharing links', () => {
   it('round-trips QR-only routes with default and custom settings', async () => {

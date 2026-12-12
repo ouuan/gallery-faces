@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ApiError } from '../src/api';
-import { startRoomSync } from '../src/room-sync';
+import { ApiError } from '../src/api/api';
+import { startRoomSync } from '../src/games/room/room-sync';
 
 function pending(_snapshot: boolean, signal: AbortSignal) {
   return new Promise<boolean | 'unchanged'>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));

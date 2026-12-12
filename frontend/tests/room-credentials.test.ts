@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { forgetRoomCredential, pruneRoomCredentials, readRoomCredential, refreshRoomCredential, roomCredentialKey, saveRoomCredential } from '../src/room-credentials';
+import { forgetRoomCredential, pruneRoomCredentials, readRoomCredential, refreshRoomCredential, roomCredentialKey, saveRoomCredential } from '../src/games/room/room-credentials';
 
 const face = roomCredentialKey('face', 'ABCDEF'), history = roomCredentialKey('history', 'ABCDEF');
 const day = 86_400_000;

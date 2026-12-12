@@ -2,7 +2,7 @@ import { expect, test as base, type Page } from '@playwright/test';
 import { createServer, request } from 'node:http';
 import { request as secureRequest } from 'node:https';
 import type { AddressInfo } from 'node:net';
-import type { components } from '../../src/schema';
+import type { components } from '../../src/api/schema';
 
 const root = '/api/v1/admin/review-packages';
 const test = base.extend<{ archiveServer: { origin: string; requests: string[] } }>({

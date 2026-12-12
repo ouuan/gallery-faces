@@ -1,7 +1,7 @@
 import { createPinia } from 'pinia';
 import { mount } from '@vue/test-utils';
 import { afterEach, expect, it, vi } from 'vitest';
-import ThemePicker from '../src/ThemePicker.vue';
+import ThemePicker from '../src/app/ThemePicker.vue';
 
 afterEach(() => vi.unstubAllGlobals());
 

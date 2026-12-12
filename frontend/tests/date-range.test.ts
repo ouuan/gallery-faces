@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
-import DateRangeHint from "../src/DateRangeHint.vue";
-import { rangeError } from "../src/date-range";
+import DateRangeHint from "../src/shared/DateRangeHint.vue";
+import { rangeError } from "../src/shared/date-range";
 describe("local date ranges", () => {
   it("compares instants rather than offset strings and accepts open bounds", () => {
     expect(rangeError("2026-01-01T08:00:00+08:00", "2026-01-01T01:00:00Z")).toBe("");

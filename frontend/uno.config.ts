@@ -1,5 +1,5 @@
 import { defineConfig, presetWind4, transformerDirectives } from "unocss";
-import { breakpoint } from './src/breakpoints';
+import { breakpoint } from './src/shared/breakpoints';
 
 export default defineConfig({
   presets: [presetWind4()],

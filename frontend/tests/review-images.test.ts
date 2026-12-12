@@ -1,6 +1,6 @@
 import { effectScope, nextTick, ref } from "vue";
 import { afterEach, expect, it, vi } from "vitest";
-import { useImageDownloads, useReviewImages } from "../src/use-review-images";
+import { useImageDownloads, useReviewImages } from "../src/review/use-review-images";
 
 afterEach(() => vi.unstubAllGlobals());
 

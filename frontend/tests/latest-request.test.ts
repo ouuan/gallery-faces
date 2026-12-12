@@ -1,6 +1,6 @@
 import { effectScope } from "vue";
 import { expect, it } from "vitest";
-import { useLatestRequest } from "../src/use-latest-request";
+import { useLatestRequest } from "../src/shared/use-latest-request";
 
 it("cancels replaced reads, explicit dismissals, and reads on scope disposal", () => {
   const scope = effectScope();

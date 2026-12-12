@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { calendarDays, dayQuery, heatmapRange, heatmapScale } from '../src/heatmap';
-import { emptyFilter } from '../src/filters';
+import { calendarDays, dayQuery, heatmapRange, heatmapScale } from '../src/heatmap/heatmap';
+import { emptyFilter } from '../src/filters/filters';
 
 function bandSizes(counts: number[]) {
   const bands = heatmapScale(counts);

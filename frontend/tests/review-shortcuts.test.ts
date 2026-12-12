@@ -1,7 +1,7 @@
 import { mount } from "@vue/test-utils";
 import { defineComponent } from "vue";
 import { describe, expect, it, vi } from "vitest";
-import { useReviewShortcuts } from "../src/review-shortcuts";
+import { useReviewShortcuts } from "../src/review/review-shortcuts";
 
 describe("review shortcuts", () => {
   it("respects keyboard ownership, modifiers, busy state and lifecycle", () => {

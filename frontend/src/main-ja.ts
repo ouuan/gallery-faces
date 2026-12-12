@@ -2,10 +2,10 @@ import { createApp } from "vue";
 import { createPinia } from "pinia";
 import { createRouter, createWebHistory } from "vue-router";
 import App from "./App.vue";
-import Gallery from "./Posts.vue";
+import Gallery from "./posts/Posts.vue";
 
 import "virtual:uno.css";
-import "./style.css";
+import "./app/style.css";
 const router = createRouter({
   history: createWebHistory(),
   routes: [

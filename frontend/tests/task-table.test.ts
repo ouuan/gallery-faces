@@ -1,6 +1,6 @@
 import { mount } from '@vue/test-utils';
 import { expect, it } from 'vitest';
-import TaskTable, { type TaskRecord } from '../src/TaskTable.vue';
+import TaskTable, { type TaskRecord } from '../src/admin/TaskTable.vue';
 
 const download: TaskRecord = { id: 1, kind: 'download', subtype: 'download', tier: '', status: 'done', stage: '',
   download_accounts: [], done: 0, total: 0, speed: 0, payload: {}, result: {} };

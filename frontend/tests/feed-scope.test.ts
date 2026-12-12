@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { describeScope, importScopePlatforms, type FeedScope } from '../src/feed-scope';
+import { describeScope, importScopePlatforms, type FeedScope } from '../src/admin/feeds/feed-scope';
 
 it.each<[Partial<FeedScope> | undefined, string]>([
   [{ retweets: false, quoted: false }, '不含转推、引用'],

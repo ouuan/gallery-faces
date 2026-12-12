@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { mount } from "@vue/test-utils";
-import { emptyFilter, fromQuery, toQuery } from "../src/filters";
-import { publisherLabel, platformLabel, type Person } from "../src/api";
-import SourceText from "../src/SourceText.vue";
+import { emptyFilter, fromQuery, toQuery } from "../src/filters/filters";
+import { publisherLabel, platformLabel, type Person } from "../src/api/api";
+import SourceText from "../src/gallery/SourceText.vue";
 describe("gallery state", () => {
   it('compacts numeric selections without changing account names', () => {
     const legacy = { people: '9,2,1,2,4,6,5', publishers: 'x:12,person:5,person:4,instagram:1-3' };

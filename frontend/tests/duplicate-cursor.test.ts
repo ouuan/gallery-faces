@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { duplicateIndex } from '../src/duplicate-cursor';
+import { duplicateIndex } from '../src/review/duplicate-cursor';
 
 const pairs = (ids: number[]) => ids.map(id => ({ a: id, b: id + 1 }));
 

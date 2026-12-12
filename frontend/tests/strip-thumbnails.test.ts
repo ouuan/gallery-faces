@@ -1,6 +1,6 @@
 import { effectScope, nextTick, ref } from 'vue';
 import { afterEach, expect, it, vi } from 'vitest';
-import { useStripThumbnails } from '../src/use-strip-thumbnails';
+import { useStripThumbnails } from '../src/review/use-strip-thumbnails';
 
 afterEach(() => vi.unstubAllGlobals());
 

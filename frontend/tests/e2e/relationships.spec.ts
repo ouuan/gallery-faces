@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { groupColors } from '../../src/group-colors';
+import { groupColors } from '../../src/people/group-colors';
 
 for (const scenario of [
   { name: 'only an automatic group in common', left: [1, 2], right: [1, 3], expected: 0, sharedNames: '组1' },

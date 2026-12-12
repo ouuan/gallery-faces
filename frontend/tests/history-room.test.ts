@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { closestResult, compareHistory, dayHistogram } from '../src/history-quiz';
+import { closestResult, compareHistory, dayHistogram } from '../src/games/history-quiz';
 
 const history = { photo: null, my_guess: null, correct_date: '2026-01-10', settled: 2,
   guesses: { 1: '2026-01-09', 2: '2026-01-11' }, closest: [1, 2],
