@@ -1,6 +1,7 @@
 from postgres_fixture import fixture_sql
 from importlib import import_module
 import logging
+from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
@@ -100,6 +101,28 @@ def test_filter_before_group_ranking_and_paging(client):
         assert (item['a'], item['b'], item['tags']) == (b, a2, ['crop','edge'])
 
 
+def test_excluded_pages_keep_group_representative_and_position(client):
+    with db.connect(True) as conn:
+        a, b, c, d = [image(conn) for _ in range(4)]
+        group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (a,)).fetchone()[0]
+        a2 = image(conn, group=group)
+        for left, right, tag in [(a,b,'burst'), (a,c,'burst'), (a,d,'distinct'), (b,a2,'distinct')]:
+            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
+                        VALUES(%s,%s,2,%s,%s,'excluded')""", (left,right,tag,[tag]))
+
+    def fetch(page, pair=(), tags=()):
+        return client.get('/api/v1/admin/duplicates', params=dict(
+            decision='excluded', page=page, page_size=2, pair=pair, detection=tags)).json()
+
+    for result in (fetch(1, [a,d]), fetch(100, [b,a2])):
+        assert (result['total'], result['page']) == (3, 2)
+        assert [(r['a'], r['b']) for r in result['items']] == [(a,d)]
+    filtered = fetch(1, tags=['distinct'])
+    assert [(r['a'], r['b']) for r in filtered['items']] == [(a,d), (b,a2)]
+    empty = fetch(100, tags=['crop'])
+    assert (empty['items'], empty['page'], empty['total']) == ([], 1, 0)
+
+
 def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
     seed = import_module('app.migrations.versions.0004_duplicate_rechecks').SEED_RECHECKS
     with db.connect(True) as conn:
@@ -123,13 +146,16 @@ def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
             raise FileNotFoundError(second)
     monkeypatch.setattr(importer, 'consider_pair', verify)
     caplog.set_level(logging.INFO, logger=duplicate_backfill.__name__)
+    clock = 0
+    monkeypatch.setattr(duplicate_backfill, 'time', SimpleNamespace(monotonic=lambda: clock))
 
     class Stop:
         def is_set(self):
             return any('recheck complete' in msg for msg in caplog.messages)
 
         def wait(self, seconds):
-            nonlocal unavailable
+            nonlocal unavailable, clock
+            clock += seconds
             if unavailable and any('waiting for retry' in msg for msg in caplog.messages):
                 unavailable = False
                 with db.connect(True) as conn:

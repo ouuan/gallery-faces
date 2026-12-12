@@ -24,10 +24,12 @@ def recheck_progress(db):
 
 def recheck_step():
     with storage.connect() as db:
-        ready = sa.or_(jobs.retry_at.is_(None), jobs.retry_at <= sa.func.statement_timestamp())
-        job = db.execute(sa.select(jobs).where(jobs.version == VERSION, ~jobs.done, ready)
-                         .order_by(jobs.retry_at.asc().nulls_first(), jobs.a, jobs.b)
-                         .limit(1).with_for_update(skip_locked=True)).fetchone()
+        # Each range follows duplicate_recheck_ready in index order.
+        claim = (sa.select(jobs).where(jobs.version == VERSION, ~jobs.done)
+                 .order_by(jobs.retry_at, jobs.a, jobs.b).limit(1).with_for_update(skip_locked=True))
+        job = db.execute(claim.where(jobs.retry_at.is_(None))).fetchone()
+        if not job:
+            job = db.execute(claim.where(jobs.retry_at <= sa.func.statement_timestamp())).fetchone()
         if not job:
             return False
         try:
@@ -104,24 +106,27 @@ def run(stop):
     while not stop.is_set():
         try:
             now = time.monotonic()
-            if phase != 'complete':
+            if phase != 'complete' and now >= next_report:
                 with storage.connect() as db:
                     progress = recheck_progress(db)
                 state = ('running' if progress['pending'] else 'waiting for retry' if progress['deferred'] else 'complete')
-                if state != phase or (progress != previous and now >= next_report):
+                if state != phase or progress != previous:
                     event = state
                     if state == 'running' and phase != state:
                         event = 'resuming' if progress['completed'] or progress['deferred'] or phase else 'starting'
                     logger.info('Duplicate recheck %s version=%d completed=%d/%d pending=%d deferred=%d',
                                 event, VERSION, progress['completed'], progress['total'], progress['pending'], progress['deferred'])
-                    next_report = now + 60
                     previous = progress
+                next_report = time.monotonic() + 60
                 phase = state
             worked = duplicate_index.compress_batch()
             worked = step() or worked
             if not worked and phase == 'running':
                 for _ in range(8):
-                    if stop.is_set() or not recheck_step():
+                    if stop.is_set():
+                        break
+                    if not recheck_step():
+                        next_report = 0.
                         break
                     worked = True
         except Exception:

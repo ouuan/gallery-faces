@@ -1,4 +1,5 @@
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import distinct_on
 
 from .schema import DuplicateCheck, DuplicateDecision, Image
 
@@ -59,11 +60,30 @@ def matching(group, decision, tags=()):
         members, left, right = joined(checks)
         c = checks.c
         decided = sa.select(DuplicateDecision.a).where(DuplicateDecision.a == c.a, DuplicateDecision.b == c.b).exists()
-        rank = sa.func.row_number().over(partition_by=(sa.func.least(left.group_id, right.group_id),
-            sa.func.greatest(left.group_id, right.group_id)), order_by=(c.a, c.b))
-        ranked = sa.select(c.a, c.b, rank.label('rank')).select_from(members).where(
+        groups = (sa.func.least(left.group_id, right.group_id), sa.func.greatest(left.group_id, right.group_id))
+        representatives = sa.select(c.a, c.b).select_from(members).where(
             ~left.hidden, ~right.hidden, c.outcome.in_(['excluded', 'withdrawn']), ~decided,
-            c.tags.overlap(tags) if tags else sa.true()).subquery()
-        queries.append(sa.select(ranked.c.a, ranked.c.b, sa.literal('excluded').label('decision'),
-                                 sa.cast(sa.null(), sa.Double).label('score')).where(ranked.c.rank == 1))
+            c.tags.overlap(tags) if tags else sa.true()).ext(distinct_on(*groups)).order_by(*groups, c.a, c.b).subquery()
+        queries.append(sa.select(representatives.c.a, representatives.c.b, sa.literal('excluded').label('decision'),
+                                 sa.cast(sa.null(), sa.Double).label('score')))
     return (sa.union_all(*queries) if len(queries) > 1 else queries[0]).subquery()
+
+
+def excluded_page(db, matching, page, size, pair):
+    # Share the expensive group representatives across counting, locating and paging.
+    pairs = sa.select(matching.c.a, matching.c.b).cte('excluded_pairs')
+    a, b = pairs.c.a, pairs.c.b
+    count = sa.func.count()
+    last_page = sa.func.greatest(1, (count + size - 1) // size)
+    chosen = sa.func.least(page, last_page)
+    if len(pair) == 2:
+        key = sa.tuple_(a, b)
+        before = count.filter(key < sa.tuple_(*pair))
+        chosen = sa.case((sa.func.bool_or(key == sa.tuple_(*pair)), before // size + 1), else_=chosen)
+    meta = sa.select(count.label('total'), chosen.label('page')).select_from(pairs).cte('page_info')
+    offset = sa.select((meta.c.page - 1) * size).scalar_subquery()
+    items = sa.select(a, b).order_by(a, b).limit(size).offset(offset).subquery()
+    rows = db.execute(sa.select(meta, items).select_from(meta.outerjoin(items, sa.true()))
+                      .order_by(items.c.a, items.c.b)).fetchall()
+    return (rows[0]['total'], rows[0]['page'],
+            [dict(a=r['a'], b=r['b'], decision='excluded', score=None) for r in rows if r['a'] is not None])
