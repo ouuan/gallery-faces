@@ -6,7 +6,7 @@ from PIL import Image
 
 
 FEATURE_VERSION = 1
-VERSION = 7
+VERSION = 8
 PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
@@ -328,8 +328,12 @@ def grid_phases(gray, changed, axis):
     return phases
 
 
-def detail_loss_mask(left, right, changed):
+def detail_loss_mask(left, right, changed, *, whole_frame=False):
     explained = np.zeros_like(changed)
+    if not changed.any():
+        return explained
+    if whole_frame:
+        return fit_detail_loss(left, right, changed, whole_frame=True)
     # Join nearby differences so adjacent strokes share convolution and
     # grid estimates. Distant edits can have independent grid origins.
     groups = cv2.dilate(changed.astype('uint8'), np.ones((19, 19), np.uint8))
@@ -348,17 +352,22 @@ def detail_loss_mask(left, right, changed):
     return explained
 
 
-def fit_detail_loss(a, b, changes):
+def fit_detail_loss(a, b, changes, *, whole_frame=False):
     result = np.zeros_like(changes)
     before = cv2.cvtColor(cv2.absdiff(a, b), cv2.COLOR_RGB2GRAY)
     kernel = np.ones((9, 9), np.uint8)
+    informative = changes & (before >= 8)
+    sample_count = cv2.boxFilter(informative.astype('uint8'), cv2.CV_16U, (25, 25), normalize=False)
 
     def accept(prediction, source, target, variation, radius=15):
         red, green, blue = cv2.split(cv2.absdiff(prediction, target))
         error = cv2.max(red, cv2.max(green, blue))
+        close = informative & (error <= 4) & (error <= .3 * before)
+        if whole_frame and close.sum() < .80 * informative.sum():
+            return
         # Require a neighborhood to improve together. Then admit boundary
         # pixels only where the same model still predicts their actual color.
-        good = changes & (before >= 8) & (error < 10) & (error < .6 * before)
+        good = informative & (error < 10) & (error < .6 * before)
         if np.count_nonzero(good) < 32:
             return
         votes = cv2.boxFilter(good.astype('uint8'), cv2.CV_16U, (11, 11), normalize=False)
@@ -366,6 +375,12 @@ def fit_detail_loss(a, b, changes):
         core = cv2.morphologyEx(core.astype('uint8'), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         density = cv2.boxFilter(core, cv2.CV_16U, (17, 17), normalize=False)
         core &= (density >= 60)
+        # Resampling and slight misalignment can improve isolated edges under
+        # almost any smoothing kernel. Require the same model to reproduce
+        # most of the changed colors across a textured patch before extending it.
+        agreement = cv2.boxFilter(close.astype('uint8'), cv2.CV_16U, (25, 25), normalize=False)
+        verified = (agreement >= 64) & (agreement >= .85 * sample_count)
+        core &= cv2.dilate(verified.astype('uint8'), np.ones((25, 25), np.uint8))
         if not core.any():
             return
         supported = cv2.dilate(core, np.ones((2 * radius + 1, 2 * radius + 1), np.uint8)).astype(bool)
@@ -453,7 +468,17 @@ def edited_match(left, right, rects, transforms, valid=None):
         near_frame = cv2.dilate((edge & neutral).astype('uint8'), np.ones((31, 31), np.uint8)).astype(bool)
         border |= near_frame & (cv2.erode(valid.astype('uint8'), np.ones((31, 31), np.uint8)) == 0)
     interior = changed & ~border
-    lost = detail_loss_mask(corrected, b, interior & coarse_change)
+    # Local edits leave matching fine detail elsewhere. When both images
+    # differ in sharpness throughout, test one model across the entire overlap.
+    detail_a, detail_b = [cv2.subtract(gray, cv2.blur(gray, (5, 5)), dtype=cv2.CV_16S)
+                          for gray in (gray_a, gray_b)]
+    strength = np.maximum(np.abs(detail_a), np.abs(detail_b))
+    textured = (strength > 12) & ~border
+    if valid is not None:
+        textured &= valid
+    shared = textured & (np.abs(detail_a - detail_b) <= strength * .25)
+    lost = detail_loss_mask(corrected, b, interior & coarse_change,
+                            whole_frame=shared.sum() < max(32, .20 * textured.sum()))
     if lost.any():
         edits.append('blur')
     elif valid is None and distributed_mismatch(gray_a, gray_b, similarity):

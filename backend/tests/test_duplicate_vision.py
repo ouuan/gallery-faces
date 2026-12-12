@@ -173,8 +173,12 @@ def test_unaligned_scored_result_enters_review(client, monkeypatch, pending):
         assert (tags, ssim, outcome) == (['no_geometry'], .41, 'updated' if pending else 'pending')
 
 
+def seed_local_edit_rechecks(connection):
+    for migration in ('0011_local_edit_rechecks', '0012_blur_precision_rechecks'):
+        import_module(f'app.migrations.versions.{migration}').seed_rechecks(connection)
+
+
 def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
-    seed = import_module('app.migrations.versions.0011_local_edit_rechecks').seed_rechecks
     with db.connect(True) as conn:
         a, *others = [image(conn) for _ in range(10)]
         states = [('pending', 0, None), (None, 5, 'distinct'), (None, 1, 'no_geometry'),
@@ -187,8 +191,7 @@ def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
                 fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,outcome)
                     VALUES(%s,%s,%s,%s,'excluded')""", (a,b,version,[tag]))
         fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (others[-1],))
-        seed(conn.connection)
-        seed(conn.connection)
+        seed_local_edit_rechecks(conn.connection)
         assert [row[0] for row in fixture_sql(conn, 'SELECT b FROM duplicate_rechecks ORDER BY b')] == others[:4]
     unavailable = True
     def verify(first, second, *args, **kwargs):
@@ -423,7 +426,7 @@ def test_transformed_burst_and_historical_recheck(client, tmp_path):
     with db.connect(True) as conn:
         fixture_sql(conn, 'DELETE FROM duplicate_decisions')
         fixture_sql(conn, "UPDATE duplicate_checks SET version=5, tags=ARRAY['burst'], outcome='excluded'")
-        import_module('app.migrations.versions.0011_local_edit_rechecks').seed_rechecks(conn.connection)
+        seed_local_edit_rechecks(conn.connection)
     assert duplicate_backfill.recheck_step()
     item, = client.get('/api/v1/admin/duplicates?decision=pending&detection=rotation').json()
     assert (item['a'], item['b'], item['tags']) == (a, b, ['rotation'])
@@ -501,7 +504,7 @@ def test_review_local_edit_recheck(client, tmp_path):
     with db.connect(True) as conn:
         fixture_sql(conn, 'DELETE FROM duplicate_decisions')
         fixture_sql(conn, "UPDATE duplicate_checks SET version=6, tags=ARRAY['burst'], outcome='excluded'")
-        import_module('app.migrations.versions.0011_local_edit_rechecks').seed_rechecks(conn.connection)
+        seed_local_edit_rechecks(conn.connection)
     assert duplicate_backfill.recheck_step()
     review()
 
@@ -512,3 +515,31 @@ def test_shared_soft_background_survives_jpeg_without_edit_tag():
     first, second = map(duplicate_vision.extract, (photo, jpeg))
     assert duplicate_vision.verify(photo, jpeg, first, second).tags == ['whole']
     assert duplicate_vision.verify(jpeg, photo, second, first).tags == ['whole']
+
+
+@pytest.mark.parametrize('factor', [3, 6])
+def test_resampled_photo_has_no_blur_tag(factor):
+    photo = data.coffee()
+    h, w = photo.shape[:2]
+    small = cv2.resize(photo, (w // factor, h // factor), interpolation=cv2.INTER_AREA)
+    enlarged = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+    first, second = map(duplicate_vision.extract, (photo, enlarged))
+    assert 'blur' not in duplicate_vision.verify(photo, enlarged, first, second).tags
+    assert 'blur' not in duplicate_vision.verify(enlarged, photo, second, first).tags
+
+
+def test_recheck_clears_historical_resampling_tag(client, tmp_path):
+    photo = data.astronaut()
+    small = cv2.resize(photo, (128, 128), interpolation=cv2.INTER_AREA)
+    for i, frame in enumerate((photo, cv2.resize(small, (512, 512)))):
+        store(tmp_path, i, frame)
+    url = '/api/v1/admin/duplicates?decision=pending&detection=blur'
+    seed = import_module('app.migrations.versions.0012_blur_precision_rechecks').seed_rechecks
+    with db.connect(True) as conn:
+        fixture_sql(conn, "UPDATE duplicate_checks SET version=7, tags=ARRAY['uncertain','blur']")
+        seed(conn.connection)
+        seed(conn.connection)
+    assert len(client.get(url).json()) == 1
+    assert duplicate_backfill.recheck_step()
+    assert client.get(url).json() == []
+    assert len(client.get('/api/v1/admin/duplicates?decision=pending').json()) == 1

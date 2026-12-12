@@ -126,7 +126,7 @@ def test_sqlite_import_preserves_json_values():
         import_sqlite(source, destination)
         assert destination.exec_driver_sql('SELECT words FROM duplicate_word_lists').scalar_one() == [1,3]
         assert destination.exec_driver_sql('SELECT b,tags FROM duplicate_checks').all() == [(2, ['whole'])]
-        assert destination.exec_driver_sql('SELECT b,version FROM duplicate_rechecks ORDER BY b').all() == [(2, 7), (3, 7)]
+        assert destination.exec_driver_sql('SELECT b,version FROM duplicate_rechecks ORDER BY b').all() == [(2, 8), (3, 8)]
         assert destination.scalar(select(PublisherRule.blocked)) == ['posts']
         assert destination.scalar(select(GameBoard.settings)) == {'rounds': 5}
         assert destination.scalar(select(DownloadAccount.test_result.is_(None)))
