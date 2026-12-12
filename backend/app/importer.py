@@ -315,25 +315,14 @@ def recover_deduplications(stop):
             logging.getLogger(__name__).exception("Could not resume deduplication for image %s", image_id)
 
 
-def pair_match(first, second, local, cached, classify_unregistered=True):
+def pair_match(first, second, local, cached):
     def descriptor(row):
         return cached[row['id']][1] if row['id'] in cached else duplicate_index.features(row, local=local)
 
     first_features, second_features = descriptor(first), descriptor(second)
-    near = any((int(left, 16) ^ int(right, 16)).bit_count() <= duplicate_vision.PHASH_CANDIDATE_DISTANCE
-               for left in (first['phash'], first_features.trimmed_hash) if left
-               for right in (second['phash'], second_features.trimmed_hash) if right)
-    aligned = None
-    if not near:
-        shapes = [(row['height'], row['width']) for row in (first, second)]
-        aligned = duplicate_vision.geometry(first_features, second_features, shapes)
-        if not aligned:
-            if classify_unregistered:
-                return duplicate_vision.unregistered_match(first_features, second_features)
-            return duplicate_vision.Match('no_geometry')
     left, right = [cached[row['id']][0] if row['id'] in cached else duplicate_index.pixels(row, local)
                    for row in (first, second)]
-    return duplicate_vision.verify(left, right, first_features, second_features, aligned)
+    return duplicate_vision.verify(left, right, first_features, second_features)
 
 
 def consider_pair(first, second, config, *, local=False, cached=None):
@@ -367,9 +356,9 @@ def consider_pair(first, second, config, *, local=False, cached=None):
         if len(rows) != 2 or any(row['hidden'] for row in rows):
             return
         left, right = rows
-        # Only a pending decision needs a precise unregistered negative tag:
-        # distinct withdraws it, while no_geometry and uncertain retain it.
-        match = pair_match(left, right, local, cached or {}, state[0] == 'pending')
+        # Distinct and burst results withdraw pending pairs. Unaligned and
+        # uncertain results keep a score and remain available for review.
+        match = pair_match(left, right, local, cached or {})
         groups = (left['group_id'], right['group_id'])
         auto = state[0] is None and groups[0] != groups[1] and automatic(match, left, right)
         lock_filter = pair_filter
@@ -420,16 +409,19 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                 ).fetchone()
                 if auto:
                     db.execute(sa.update(image).where(image.group_id == groups[1]).values(group_id=groups[0]))
-            if match.score is not None:
+            if match.kind in ('distinct', 'burst'):
+                if state[0] == 'pending':
+                    db.execute(sa.delete(model.DuplicateDecision).where(model.DuplicateDecision.a == pair[0], model.DuplicateDecision.b == pair[1]))
+                    outcome = 'withdrawn'
+                else:
+                    outcome = 'excluded'
+            else:
+                score = match.score if match.score is not None else 0.
                 outcome = 'auto' if auto else 'pending'
-                db.execute(replace_on_conflict(decision, dict(a=pair[0], b=pair[1], decision=outcome, score=match.score), key=['a', 'b'], replace=['score']))
+                db.execute(replace_on_conflict(decision, dict(a=pair[0], b=pair[1], decision=outcome, score=score), key=['a', 'b'], replace=['score']))
                 if state[0]:
                     outcome = 'updated'
-            elif match.kind in ('distinct', 'burst') and state[0] == 'pending':
-                db.execute(sa.delete(model.DuplicateDecision).where(model.DuplicateDecision.a == pair[0], model.DuplicateDecision.b == pair[1]))
-                outcome = 'withdrawn'
-            else:
-                outcome = 'retained' if state[0] else 'excluded'
+                match.score = score
             if outcome in ('excluded', 'withdrawn'):
                 a_hash, b_hash = left['phash'], right['phash']
                 if not a_hash or not b_hash or (int(a_hash, 16) ^ int(b_hash, 16)).bit_count() > duplicate_vision.PHASH_CANDIDATE_DISTANCE:

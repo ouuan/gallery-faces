@@ -6,7 +6,7 @@ from PIL import Image
 
 
 FEATURE_VERSION = 1
-VERSION = 4
+VERSION = 5
 PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
@@ -145,14 +145,11 @@ def ssim_map(left, right):
 def compare(left, right, rects, kind):
     left, right = crop(left, rects[0]), crop(right, rects[1])
     height, width = np.minimum(left.shape[:2], right.shape[:2]).tolist()
-    if min(height, width) < 7:
-        return Match('uncertain')
-    if abs(left.shape[1] * right.shape[0] / (left.shape[0] * right.shape[1]) - 1) > .025:
-        return Match('uncertain')
     left, right = [cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA) for image in (left, right)]
     if np.array_equal(left, right):
         return Match(kind, 1., rects)
     total = 0.
+    local_difference = False
     for top in range(0, height, 384):
         for start in range(0, width, 384):
             end, bottom = min(width, start + 384), min(height, top + 384)
@@ -160,18 +157,17 @@ def compare(left, right, rects, kind):
             first, second = crop(left, area), crop(right, area)
             gray_a, gray_b = [cv2.cvtColor(image, cv2.COLOR_RGB2GRAY) for image in (first, second)]
             fine = ssim_map(gray_a, gray_b)
-            coarse = ssim_map(cv2.pyrDown(gray_a), cv2.pyrDown(gray_b))
-            coarse = cv2.resize(coarse, (fine.shape[1], fine.shape[0]))
+            coarse = cv2.resize(ssim_map(cv2.pyrDown(gray_a), cv2.pyrDown(gray_b)),
+                                (fine.shape[1], fine.shape[0]))
             color_delta = cv2.absdiff(cv2.blur(first, (5, 5)), cv2.blur(second, (5, 5))).max(axis=2)
             changed = (((fine < .72) & (coarse < .80) & (color_delta > 10)) | (color_delta > 45)).astype(np.uint8)
             if np.count_nonzero(changed) >= 30:
                 stats = cv2.connectedComponentsWithStats(changed)[2][1:]
-                if np.any(stats[:, cv2.CC_STAT_AREA] >= 30):
-                    return Match('different')
+                local_difference |= bool(np.any(stats[:, cv2.CC_STAT_AREA] >= 30))
             total += fine[top-area[1]:bottom-area[1], start-area[0]:end-area[0]].sum(dtype=np.float64)
     score = float(np.clip(total / (width * height), -1, 1))
-    if score < .82:
-        return Match('uncertain')
+    if score < .82 or local_difference:
+        return Match('uncertain', score, rects)
     # A mild color cast can pass the structural check at full resolution.
     size = comparison_size(left, right)
     toned = False
@@ -293,26 +289,26 @@ def distributed_mismatch(gray_a, gray_b, similarity):
     return np.sum(poor) >= 6 and np.all(np.any(poor, axis=0)) and np.all(np.any(poor, axis=1))
 
 
-def unregistered_match(first, second):
+def unregistered_match(first, second, score):
     if min(len(first.points), len(second.points)) < 64:
-        return Match('no_geometry')
+        return Match('no_geometry', score)
     forward = {(m.queryIdx, m.trainIdx) for m in descriptor_matches(first, second)}
     reverse = {(m.trainIdx, m.queryIdx) for m in descriptor_matches(second, first)}
-    return Match('distinct' if len(forward & reverse) <= 2 else 'no_geometry')
+    kind = 'distinct' if len(forward & reverse) <= 2 else 'no_geometry'
+    return Match(kind, score)
 
 
 def edited_match(left, right, rects, kind):
     crops = [crop(image, rect) for image, rect in zip((left, right), rects)]
     crops.sort(key=lambda im: im.size, reverse=True)
     size = comparison_size(*crops)
-    if min(size) < 32:
-        return Match('uncertain')
     a, b = [cv2.resize(im, size, interpolation=cv2.INTER_AREA) for im in crops]
     corrected, toned = correct_tone(a, b)
     gray_a, gray_b = [cv2.cvtColor(im, cv2.COLOR_RGB2GRAY) for im in (corrected, b)]
     similarity = ssim_map(gray_a, gray_b)
+    score = float(np.clip(similarity.mean(), -1, 1))
     if distributed_mismatch(gray_a, gray_b, similarity):
-        return Match('distinct')
+        return Match('distinct', score)
 
     delta = cv2.absdiff(corrected, b).max(axis=2)
     changed = ((similarity < .82) & (delta > 12)) | (delta > 46)
@@ -363,29 +359,30 @@ def edited_match(left, right, rects, kind):
     measured = (similarity + coarse_similarity) / 2 if toned else similarity
     score = float(measured[remaining].mean()) if remaining.any() else 0.
     if interior.sum() >= 12 and moving_subject(gray_a, gray_b, interior):
-        return Match('burst', rects=rects, edits=tuple(edits))
+        return Match('burst', score, rects, tuple(edits))
     if not unresolved and edits and score >= .91 and remaining.mean() >= .65 and gray_b[remaining].std() > 12:
         return Match(kind, score, rects, tuple(edits))
-    return Match('uncertain', rects=rects, edits=tuple(edits))
+    return Match('uncertain', score, rects, tuple(edits))
 
 
 def verify(left, right, first, second, aligned=None):
     whole = (bounds(left), bounds(right))
     rects = (first.rect, second.rect)
-    result = compare(left, right, whole, 'whole')
-    if result.score is not None:
-        return result
-    if rects != whole:
-        padded = compare(left, right, rects, 'padding')
-        if padded.score is not None:
-            return padded
     aligned = aligned or geometry(first, second, (left.shape[:2], right.shape[:2]))
     if aligned is None:
-        return unregistered_match(first, second)
+        whole_result = compare(left, right, whole, 'whole')
+        if whole_result.kind != 'uncertain':
+            return whole_result
+        if rects != whole:
+            padded = compare(left, right, rects, 'padding')
+            if padded.kind != 'uncertain':
+                return padded
+        return unregistered_match(first, second, whole_result.score)
+
+    kind = 'whole'
     if aligned != whole:
         kind = 'padding' if only_border(left, aligned[0]) and only_border(right, aligned[1]) else 'crop'
-        strict = compare(left, right, aligned, kind)
-        if strict.score is not None:
-            return strict
-        return edited_match(left, right, aligned, kind)
-    return edited_match(left, right, whole, 'whole')
+    strict = compare(left, right, aligned, kind)
+    if strict.kind != 'uncertain':
+        return strict
+    return edited_match(left, right, aligned, kind)

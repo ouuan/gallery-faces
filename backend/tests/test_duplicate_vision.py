@@ -49,17 +49,18 @@ def test_unexplained_local_change_retains_legacy_review(client, tmp_path):
     store(tmp_path, 3, changed[60:420, 70:430])
     with db.connect(True) as connection:
         assert fixture_sql(connection, 'SELECT kind FROM duplicate_checks WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'uncertain'
-        assert not fixture_sql(connection, 'SELECT 1 FROM duplicate_decisions WHERE a=%s', (first,)).fetchone()
+        assert fixture_sql(connection, 'SELECT decision FROM duplicate_decisions WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'pending'
         fixture_sql(connection, 'DELETE FROM duplicate_checks WHERE a=%s AND b=%s', (first, second))
-        fixture_sql(connection, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (first, second))
+        fixture_sql(connection, 'UPDATE duplicate_decisions SET score=.99 WHERE a=%s AND b=%s', (first, second))
         fixture_sql(connection, 'INSERT INTO duplicate_backfill(image_id) VALUES(%s)', (first,))
     assert duplicate_backfill.step()
     db.init()
     assert duplicate_backfill.step()
     with db.connect() as connection:
-        assert fixture_sql(connection, 'SELECT outcome FROM duplicate_checks WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'retained'
-    row, = client.get('/api/v1/admin/duplicates?decision=pending&detection=uncertain').json()
-    assert row['score'] == .99 and row['ssim'] is None and row['match_type'] is None
+        assert fixture_sql(connection, 'SELECT outcome FROM duplicate_checks WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'updated'
+    rows = client.get('/api/v1/admin/duplicates?decision=pending&detection=uncertain').json()
+    row = next(row for row in rows if (row['a'], row['b']) == (first, second))
+    assert row['score'] == row['ssim'] and row['match_type'] is None
 
 
 @pytest.mark.parametrize('action', ['merge', 'separate'])
@@ -69,6 +70,7 @@ def test_recheck_withdraws_and_manual_decision_keeps_evidence(client, tmp_path, 
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE images SET phash='0' WHERE id IN (%s,%s)", (a,b))
         fixture_sql(conn, 'DELETE FROM duplicate_checks')
+        fixture_sql(conn, 'DELETE FROM duplicate_decisions')
         fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (a, b))
         fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)', (a, b, duplicate_vision.VERSION))
     assert duplicate_backfill.recheck_step()
@@ -84,7 +86,7 @@ def test_recheck_withdraws_and_manual_decision_keeps_evidence(client, tmp_path, 
     assert duplicate_backfill.recheck_step()
     assert client.get(url + '?decision=excluded').json() == []
     item, = client.get(url + '?decision=' + action + '&detection=distinct').json()
-    assert item['tags'] == ['distinct'] and item['ssim'] is None
+    assert item['tags'] == ['distinct'] and item['ssim'] is not None
 
 
 def test_filter_before_group_ranking_and_paging(client):
@@ -149,7 +151,7 @@ def test_negative_evidence_retention(client, monkeypatch, phash, stored, pending
 
 
 @pytest.mark.parametrize('pending', [False, True])
-def test_unregistered_negative_uses_features_for_pending(client, monkeypatch, pending):
+def test_unaligned_scored_result_enters_review(client, monkeypatch, pending):
     with db.connect(True) as conn:
         a, b = image(conn), image(conn)
         fixture_sql(conn, "UPDATE images SET phash=CASE WHEN id=%s THEN '0' ELSE 'fff' END", (a,))
@@ -160,15 +162,15 @@ def test_unregistered_negative_uses_features_for_pending(client, monkeypatch, pe
         config = db.settings(conn)
     monkeypatch.setattr(duplicate_index, 'features', lambda *args, **kwargs: SimpleNamespace(trimmed_hash=None))
     monkeypatch.setattr(duplicate_vision, 'geometry', lambda *args: None)
-    monkeypatch.setattr(duplicate_index, 'pixels', lambda *args: pytest.fail('unexpected pixel read'))
-    def classify(*args):
-        assert pending
-        return duplicate_vision.Match('distinct')
-    monkeypatch.setattr(duplicate_vision, 'unregistered_match', classify)
+    monkeypatch.setattr(duplicate_index, 'pixels', lambda *args: np.zeros((32, 32, 3), np.uint8))
+    monkeypatch.setattr(duplicate_vision, 'verify', lambda *args: duplicate_vision.Match('no_geometry', .41))
     importer.consider_pair(a, b, config)
     with db.connect() as conn:
-        assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_checks').fetchone()
-        assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions').fetchone()
+        decision, = fixture_sql(conn, 'SELECT decision FROM duplicate_decisions WHERE a=%s AND b=%s', (min(a,b),max(a,b))).fetchone()
+        assert decision == 'pending'
+        kind, ssim, outcome = fixture_sql(conn, 'SELECT kind,ssim,outcome FROM duplicate_checks WHERE a=%s AND b=%s',
+                                          (min(a,b),max(a,b))).fetchone()
+        assert (kind, ssim, outcome) == ('no_geometry', .41, 'updated' if pending else 'pending')
 
 
 def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
@@ -246,7 +248,7 @@ def test_caption_filter_crop_and_shared_sticker_with_motion():
     for frame in (photo, moved):
         cv2.rectangle(frame, (10, 15), (95, 70), (240, 155, 80), -1)
     motion = duplicate_vision.verify(photo, moved, duplicate_vision.extract(photo), duplicate_vision.extract(moved))
-    assert motion.kind == 'burst' and motion.score is None
+    assert motion.kind == 'burst' and motion.score is not None
 
 
 @pytest.mark.parametrize('variant', ['saturation_crop', 'mild_cast', 'jpeg'])
@@ -305,7 +307,7 @@ def test_manual_judgment_during_verification_wins(client, tmp_path, monkeypatch)
         config = db.settings(connection)
     def edit(*args):
         assert client.post('/api/v1/admin/duplicates', json={'a': first, 'b': second, 'action': 'separate'}).is_success
-        return duplicate_vision.Match('different')
+        return duplicate_vision.Match('uncertain', .41)
     monkeypatch.setattr(importer, 'pair_match', edit)
     importer.consider_pair(first, second, config, local=True)
     result, = client.get('/api/v1/admin/duplicates').json()

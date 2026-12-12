@@ -40,7 +40,8 @@ def test_sparse_check_upgrade_preserves_reviews_and_recheck_progress():
         command.upgrade(cfg, 'head')
         assert sql('SELECT b FROM duplicate_checks ORDER BY b').scalars().all() == [2,5,6,8,9]
         assert sql('SELECT version,completed FROM duplicate_recheck_progress').all() == [(2,1)]
-        assert sql('SELECT b,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY b').all() == [(3,False),(4,True),(8,True),(9,True),(10,True)]
+        assert sql('SELECT b,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY b').all() == [
+            (2,False),(3,False),(4,True),(6,False),(8,True),(9,True),(10,True)]
 
 
 def test_visual_words_upgrade_and_downgrade():
@@ -82,6 +83,10 @@ def test_filter_upgrade_rechecks_old_evidence():
         command.upgrade(cfg, '0008')
         assert sql('SELECT b,version,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY b').all() == [
             (2, 4, False), (3, 4, False), (7, 4, True)]
+        sql("UPDATE duplicate_checks SET kind='different' WHERE b=2")
+        command.upgrade(cfg, '0009')
+        assert sql('SELECT b,version,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY b').all() == [
+            (2, 5, False), (3, 5, False), (7, 5, True)]
 
 
 def test_sqlite_import_preserves_json_values():
