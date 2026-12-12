@@ -68,12 +68,21 @@ def init():
     with startup_phase('data directory setup'):
         for folder in ('images', 'originals', 'thumbs', 'references', 'models', 'cookies', 'downloads'):
             (DATA / folder).mkdir(parents=True, exist_ok=True)
-    with startup_phase('database defaults and file recovery'), connect(True) as db:
-        db.executemany(pg_insert(model.Setting).on_conflict_do_nothing(), [dict(key=key, value=value) for key, value in DEFAULT_SETTINGS.items()])
-        db.execute(pg_insert(model.PrivateConfig).values(key='feedback_secret', value=secrets.token_hex(32)).on_conflict_do_nothing())
-        db.execute(pg_insert(model.PrivateConfig).values(key='recognition_secret', value=secrets.token_hex(32)).on_conflict_do_nothing())
-        db.execute(sa.delete(model.FeedbackSubmission).where(model.FeedbackSubmission.submitted_at <= sa.func.statement_timestamp() - timedelta(days=1)))
-        recover_hidden_files(db)
+    with startup_phase('database defaults and file recovery'), connect() as db:
+        with startup_phase('database defaults'):
+            db.execute(pg_insert(model.Setting).values([
+                dict(key=key, value=value) for key, value in DEFAULT_SETTINGS.items()
+            ]).on_conflict_do_nothing())
+            db.execute(pg_insert(model.PrivateConfig).values([
+                dict(key=key, value=secrets.token_hex(32)) for key in ('feedback_secret', 'recognition_secret')
+            ]).on_conflict_do_nothing())
+        with startup_phase('expired feedback submission cleanup'):
+            cutoff = sa.func.statement_timestamp() - timedelta(days=1)
+            db.execute(sa.delete(model.FeedbackSubmission).where(model.FeedbackSubmission.submitted_at <= cutoff))
+        with startup_phase('hidden file recovery'):
+            recover_hidden_files(db)
+        with startup_phase('group index refresh'):
+            group_index.refresh(db)
     with startup_phase('download cookie migration'):
         from .download_accounts import migrate_cookies
         migrate_cookies()
@@ -82,17 +91,25 @@ def init():
 
 
 def recover_hidden_files(db):
-    if not db.execute(sa.select(sa.literal(1)).select_from(model.PendingRestoreCheck).limit(1)).fetchone():
+    pending = db.connection.scalars(sa.select(model.PendingRestoreCheck.image_id)).all()
+    if not pending:
         return
+    checked = sa.any_(sa.bindparam('checked', pending, type_=sa.ARRAY(sa.BigInteger)))
     hidden = {
         row['sha256']: row
         for row in db.execute(
-            sa.select(model.Image.id, model.Image.sha256, model.Image.filename)
-            .select_from(model.PendingRestoreCheck)
-            .join(model.Image, model.Image.id == model.PendingRestoreCheck.image_id)
-            .where(model.Image.hidden.is_(True))
+            sa.select(model.Image.id, model.Image.sha256, model.Image.filename,
+                      model.Image.trashed_at.is_(None).label('missing_time'))
+            .where(model.Image.id == checked, model.Image.hidden)
         )
     }
+    missing_times = [row['id'] for row in hidden.values() if row['missing_time']]
+    if missing_times:
+        db.execute(
+            sa.update(model.Image).values(trashed_at=sa.func.statement_timestamp())
+            .where(model.Image.id == sa.any_(sa.bindparam('ids', missing_times, type_=sa.ARRAY(sa.BigInteger))),
+                   model.Image.hidden, model.Image.trashed_at.is_(None))
+        )
     originals = {}
     if hidden:
         with os.scandir(DATA / 'originals') as entries:
@@ -101,12 +118,12 @@ def recover_hidden_files(db):
                 if separator and digest in hidden:
                     originals.setdefault(digest, []).append(Path(entry.path))
     for digest, row in hidden.items():
-        db.execute(sa.update(model.Image).values(trashed_at=sa.func.coalesce(model.Image.trashed_at, sa.func.statement_timestamp())).where(model.Image.id == row['id']))
         paths = originals.get(digest, ())
         if paths or (DATA / 'images' / row['filename']).exists():
             queue_image_cleanup(db, row, paths)
     db.execute(
         sa.delete(model.PendingRestoreCheck).where(
+            model.PendingRestoreCheck.image_id == checked,
             sa.not_(
                 sa.select(sa.literal(1))
                 .select_from(model.Task)

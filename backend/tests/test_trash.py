@@ -351,6 +351,32 @@ def test_startup_checks_untracked_restores_once(client, tmp_path, monkeypatch):
     assert not scans
 
 
+def test_recovery_leaves_new_checks_for_next_scan(client, monkeypatch):
+    with db.connect(True) as conn:
+        first, second = image(conn), image(conn)
+        version = fixture_sql(
+            conn, 'UPDATE images SET hidden=true, trashed_at=now() WHERE id=%s RETURNING xmin::text', (first,)
+        ).fetchone()[0]
+
+    scandir = db.os.scandir
+
+    def hide_second_during_scan(directory):
+        with db.connect(True) as conn:
+            fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (second,))
+        return scandir(directory)
+
+    with db.connect(True) as conn, monkeypatch.context() as patch:
+        patch.setattr(db.os, 'scandir', hide_second_during_scan)
+        db.recover_hidden_files(conn)
+
+    with db.connect(True) as conn:
+        assert fixture_sql(conn, 'SELECT image_id FROM pending_restore_checks').fetchall() == [(second,)]
+        assert fixture_sql(conn, 'SELECT xmin::text FROM images WHERE id=%s', (first,)).fetchone()[0] == version
+        db.recover_hidden_files(conn)
+        assert fixture_sql(conn, 'SELECT trashed_at FROM images WHERE id=%s', (second,)).fetchone()[0]
+        assert not fixture_sql(conn, 'SELECT 1 FROM pending_restore_checks').fetchone()
+
+
 def test_missing_group_member_prevents_automatic_merge(client, monkeypatch):
     with db.connect(True) as conn:
         first = image(conn)
