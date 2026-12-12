@@ -40,12 +40,12 @@ const emit = defineEmits<{ failedImage: [id: number] }>();
           <span>{{ index === 0 ? '左图' : '右图' }}<slot name="preview-label" :image="image" :index="index"> #{{ image.id }}</slot></span>
         </span>
       </div>
-      <div class="duplicate-caption"><slot :image="image" :index="index" /></div>
+      <div v-show="!preview" class="duplicate-caption"><slot :image="image" :index="index" /></div>
     </section>
   </div>
 </template>
 <style scoped>
-.duplicate-pair { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) auto / repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+.duplicate-pair { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
 .duplicate-image { grid-column: var(--column); grid-row: 1; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center; background: var(--comparison-ground, var(--panel)); }
 .comparing .duplicate-image { grid-column: 1 / -1; }
 .preview-side { position: absolute; top: 8px; left: 8px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 2px 8px; font-size: 13px; }

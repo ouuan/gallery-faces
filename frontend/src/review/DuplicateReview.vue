@@ -253,7 +253,7 @@ async function decide(action: Action) {
       </div>
       <ComparisonSources :key="image.id" :sources="image.sources" @open="router.push({ query: { ...route.query, post: $event }, state: detailEntryState(route) })" />
     </ComparisonPair>
-    <div class="duplicate-actions">
+    <div v-show="!preview" class="duplicate-actions">
       <n-button class="stable-loading-button" type="primary" :disabled="blocked" :loading="saving === 'merge'" aria-label="合并为一组" aria-keyshortcuts="m" @click="decide('merge')">合并为一组<kbd class="shortcut-key" aria-hidden="true">M</kbd></n-button>
       <n-button :disabled="blocked" :aria-label="row.images[0]?.group_id === row.images[1]?.group_id ? '拆分图片' : '不是重复'" aria-keyshortcuts="x" @click="decide('separate')">{{ row.images[0]?.group_id === row.images[1]?.group_id ? '拆分图片' : '不是重复' }}<kbd class="shortcut-key" aria-hidden="true">X</kbd></n-button>
       <n-dropdown v-model:show="menuOpen" trigger="click" placement="top-end" :options="[

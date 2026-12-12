@@ -82,9 +82,12 @@ test('compares distinct files from the source heading or a specific resolution w
     await expect(compare.getByRole('button', { name: '右图下一个版本' })).toBeInViewport();
     await page.screenshot({ path: `/tmp/gallery-faces/versions-${size.width}.png` });
   }
-  await compare.getByRole('button', { name: /按住对比/ }).focus();
+  await button.focus();
   await page.keyboard.down('Enter'); await expect(compare.getByAltText('来源图片 #101')).toBeHidden();
+  await expect(left).toBeHidden(); await expect(source).toBeHidden();
   await page.keyboard.up('Enter'); await expect(compare.getByAltText('来源图片 #102')).toBeHidden();
+  await expect(right).toBeHidden();
+  await expect(left).toBeVisible(); await expect(source).toBeVisible();
   await page.keyboard.press('Escape'); await expect(resolution).toBeFocused();
   await resolution.click(); await source.click();
   await page.getByRole('dialog', { name: '帖子详情' }).getByRole('link', { name: '查看照片 1' }).click();
