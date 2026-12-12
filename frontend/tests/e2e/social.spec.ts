@@ -168,7 +168,7 @@ test('filtered RSS and post navigation on mobile', async ({ page, request }) => 
   }
   await time.hover();
   await expect(page.getByRole('tooltip')).toBeVisible();
-  await page.getByRole('button', { name: '筛选', exact: true }).click();
+  await page.getByRole('button', { name: '已筛选', exact: true }).click();
   await expect(page.getByRole('tooltip')).toHaveCount(0);
   await page.getByRole('button', { name: '应用筛选' }).click();
   const rss = page.getByRole('banner').getByRole('link', { name: '订阅图库 RSS' });

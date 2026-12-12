@@ -623,7 +623,7 @@ test("people cascader groups, shared members, search and mobile apply", async ({
   });
   await page.getByRole("heading", { name: "照片库", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  await page.getByRole("button", { name: "已筛选", exact: true }).click();
   const mobile = page.locator(".n-drawer .people-cascader");
   await mobile.locator(".n-base-selection").click({ position: { x: 8, y: 8 } });
   await option("同事").locator(".n-checkbox").click();
@@ -645,7 +645,7 @@ test("people cascader groups, shared members, search and mobile apply", async ({
     .poll(() => new URL(page.url()).searchParams.get("people"))
     .toBe("1-4");
   await page.reload();
-  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  await page.getByRole("button", { name: "已筛选", exact: true }).click();
   await page
     .locator(".n-drawer")
     .getByRole("button", { name: "清空", exact: true })
@@ -715,7 +715,7 @@ test("publisher cascader groups, unlinked accounts and mobile apply", async ({ p
   await page.screenshot({ path: "/tmp/gallery-faces/publisher-cascader-desktop.png", animations: "disabled" });
   await page.getByRole("heading", { name: "照片库", exact: true }).click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  await page.getByRole("button", { name: "已筛选", exact: true }).click();
   const mobile = page.locator(".n-drawer .publisher-cascader");
   await mobile.locator(".n-base-selection").click();
   await option("同事").locator(".n-cascader-option__label").click();
@@ -728,7 +728,7 @@ test("publisher cascader groups, unlinked accounts and mobile apply", async ({ p
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
   await page.getByRole("button", { name: "应用筛选" }).click();
   await expect.poll(selected).toEqual(["person:2", "x:unlinked"]);
-  await page.getByRole("button", { name: "筛选", exact: true }).click();
+  await page.getByRole("button", { name: "已筛选", exact: true }).click();
   await mobile.hover();
   await mobile.locator(".n-base-clear").click();
   await page.getByRole("button", { name: "应用筛选" }).click();
