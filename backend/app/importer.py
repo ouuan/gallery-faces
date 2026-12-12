@@ -315,7 +315,7 @@ def recover_deduplications(stop):
             logging.getLogger(__name__).exception("Could not resume deduplication for image %s", image_id)
 
 
-def pair_match(first, second, local, cached):
+def pair_match(first, second, local, cached, classify_unregistered=True):
     def descriptor(row):
         return cached[row['id']][1] if row['id'] in cached else duplicate_index.features(row, local=local)
 
@@ -327,6 +327,8 @@ def pair_match(first, second, local, cached):
     if not near:
         shapes = [(row['height'], row['width']) for row in (first, second)]
         aligned = duplicate_vision.geometry(first_features, second_features, shapes)
+        if not aligned and not classify_unregistered:
+            return duplicate_vision.Match('no_geometry')
     left, right = [cached[row['id']][0] if row['id'] in cached else duplicate_index.pixels(row, local)
                    for row in (first, second)]
     if not near and not aligned:
@@ -365,7 +367,9 @@ def consider_pair(first, second, config, *, local=False, cached=None):
         if any(identifier not in images or images[identifier]['hidden'] for identifier in pair):
             return
         left, right = (images[identifier] for identifier in pair)
-        match = pair_match(left, right, local, cached or {})
+        # Only a pending decision needs a precise unregistered negative tag:
+        # distinct withdraws it, while no_geometry and uncertain retain it.
+        match = pair_match(left, right, local, cached or {}, state[0] == 'pending')
         auto = state[0] is None and automatic(match, left, right) and all(not row['hidden'] for row in rows)
         groups = (left['group_id'], right['group_id'])
         if auto and groups[0] != groups[1]:

@@ -148,6 +148,31 @@ def test_negative_evidence_retention(client, monkeypatch, phash, stored, pending
     assert bool(client.get('/api/v1/admin/duplicates?decision=excluded').json()) == stored
 
 
+@pytest.mark.parametrize('pending', [False, True])
+def test_unregistered_negative_only_reads_pixels_for_pending(client, monkeypatch, pending):
+    with db.connect(True) as conn:
+        a, b = image(conn), image(conn)
+        fixture_sql(conn, "UPDATE images SET phash=CASE WHEN id=%s THEN '0' ELSE 'fff' END", (a,))
+        fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
+                    VALUES(%s,%s,1,'no_geometry',ARRAY['no_geometry'],'excluded')""", (a,b))
+        if pending:
+            fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (a,b))
+        config = db.settings(conn)
+    reads = []
+    monkeypatch.setattr(duplicate_index, 'features', lambda *args, **kwargs: SimpleNamespace(trimmed_hash=None))
+    monkeypatch.setattr(duplicate_vision, 'geometry', lambda *args: None)
+    def read(row, local):
+        reads.append(row['id'])
+        return np.zeros((32, 32, 3), np.uint8)
+    monkeypatch.setattr(duplicate_index, 'pixels', read)
+    monkeypatch.setattr(duplicate_vision, 'edited_match', lambda *args: duplicate_vision.Match('distinct'))
+    importer.consider_pair(a, b, config)
+    assert reads == ([a,b] if pending else [])
+    with db.connect() as conn:
+        assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_checks').fetchone()
+        assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions').fetchone()
+
+
 def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
     seed = import_module('app.migrations.versions.0004_duplicate_rechecks').SEED_RECHECKS
     with db.connect(True) as conn:
