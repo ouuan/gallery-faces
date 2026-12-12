@@ -32,7 +32,10 @@ async function loadPeople() {
   try { await library.load(); peopleState.value = 'ready'; }
   catch { peopleState.value = 'error'; }
 }
-onMounted(loadPeople);
+onMounted(() => {
+  document.addEventListener('paste', pastePhoto);
+  void loadPeople();
+});
 function selectPeople(values: string[]) {
   selectedPeople.value = values;
   resultFaces.value = undefined;
@@ -46,11 +49,30 @@ function reset() {
   resultFaces.value = undefined;
   preview.value = ''; phase.value = null; reconnecting.value = false; message.value = '';
 }
+const imageTypes = ['image/jpeg', 'image/png', 'image/webp'];
+function selectPhoto(photo: File) {
+  reset();
+  if (photo.size > 10 * 1024 * 1024) {
+    file.value = undefined;
+    message.value = '图片超过 10 MiB';
+    return;
+  }
+  file.value = photo;
+  preview.value = URL.createObjectURL(photo);
+}
 function choose({ file: info }: { file: UploadFileInfo }) {
-  reset(); file.value = info.file ?? undefined;
-  if (file.value && file.value.size > 10 * 1024 * 1024) { file.value = undefined; message.value = '图片超过 10 MiB'; }
-  if (file.value) preview.value = URL.createObjectURL(file.value);
+  if (info.file) selectPhoto(info.file);
   return false;
+}
+function pastePhoto(event: ClipboardEvent) {
+  if (busy.value || event.defaultPrevented || !event.clipboardData) return;
+  const target = event.target;
+  if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, [role="textbox"], [role="dialog"]'))) return;
+  const photo = Array.from(event.clipboardData.files).find(item => imageTypes.includes(item.type));
+  if (photo) {
+    event.preventDefault();
+    selectPhoto(photo);
+  }
 }
 async function poll(token: string, signal: AbortSignal) {
   try {
@@ -91,7 +113,10 @@ async function submit() {
     phase.value = 1; timer = setTimeout(() => poll(data.token, signal), 3000);
   } catch (error) { if (!signal.aborted) { phase.value = null; message.value = error instanceof Error ? error.message : '上传失败'; } }
 }
-onBeforeUnmount(reset);
+onBeforeUnmount(() => {
+  document.removeEventListener('paste', pastePhoto);
+  reset();
+});
 </script>
 
 <template>
@@ -104,10 +129,10 @@ onBeforeUnmount(reset);
           <span v-for="(face, index) in faces" :key="index" class="face-box" aria-hidden="true" :style="{ left: `${face.box[0]*100}%`, top: `${face.box[1]*100}%`, width: `${face.box[2]*100}%`, height: `${face.box[3]*100}%` }"><span class="box-number">#{{ index + 1 }}</span></span>
         </div></div>
         <div class="controls" :class="{ ready: preview }">
-          <n-upload :default-upload="false" :show-file-list="false" :disabled="busy" accept="image/jpeg,image/png,image/webp" :input-props="{ 'aria-label': '选择图片' }" trigger-style="width: 100%" @before-upload="choose">
+          <n-upload :default-upload="false" :show-file-list="false" :disabled="busy" :accept="imageTypes.join(',')" :input-props="{ 'aria-label': '选择图片' }" trigger-style="width: 100%" @before-upload="choose">
             <n-upload-dragger v-if="!preview" class="drop">
               <ImagePlus :size="36" :stroke-width="1.5" aria-hidden="true" />
-              <strong>将照片拖到这里</strong>
+              <strong>拖入或粘贴照片</strong>
               <n-button secondary type="primary">选择图片</n-button>
               <small>静态 JPEG、PNG 或 WebP<br>最大 10 MiB · 最多 2400 万像素</small>
             </n-upload-dragger>

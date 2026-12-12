@@ -1,5 +1,27 @@
 import { test, expect } from '@playwright/test';
 
+test('粘贴剪贴板图片后预览并手动提交', async ({ page, context }) => {
+  let uploads = 0;
+  await page.route('**/api/v1/face-recognition', route => {
+    uploads++;
+    expect(route.request().headers()['content-type']).toBe('image/png');
+    return route.fulfill({ status: 202, json: { token: 'test-ticket' } });
+  });
+  await page.goto('/face-recognition');
+  await page.getByRole('heading', { name: '人脸识别' }).click();
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    const png = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!)));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+  });
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(page.getByRole('img', { name: '待识别照片' })).toBeVisible();
+  expect(uploads).toBe(0);
+  await page.getByRole('button', { name: '开始识别' }).click();
+  await expect.poll(() => uploads).toBe(1);
+});
+
 test('选定分组后提交范围，清空后恢复全部人物', async ({ page }) => {
   const group = { id: 1, name: '朋友' };
   await page.route('**/api/v1/groups', route => route.fulfill({ json: [group] }));
