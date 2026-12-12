@@ -6,7 +6,7 @@ from PIL import Image
 
 
 FEATURE_VERSION = 1
-VERSION = 2
+VERSION = 3
 PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
@@ -166,7 +166,15 @@ def compare(left, right, rects, kind):
                     return Match('different')
             total += fine[top-area[1]:bottom-area[1], start-area[0]:end-area[0]].sum(dtype=np.float64)
     score = float(np.clip(total / (width * height), -1, 1))
-    return Match(kind, score, rects) if score >= .82 else Match('uncertain')
+    if score < .82:
+        return Match('uncertain')
+    # A mild color cast can pass the structural check at full resolution.
+    size = comparison_size(left, right)
+    toned = False
+    if min(size) >= 32:
+        previews = [cv2.resize(im, size, interpolation=cv2.INTER_AREA) for im in (left, right)]
+        _, toned = correct_tone(*previews)
+    return Match(kind, score, rects, ('filter',) if toned else ())
 
 
 def only_border(pixels, rect):
@@ -191,26 +199,56 @@ def comparison_size(left, right):
     return tuple(max(1, round(n * scale)) for n in (width, height))
 
 
-def correct_tone(left, right):
-    # A global per-channel curve tolerates exposure and contrast edits. Sample
-    # quantiles so a small caption cannot drive the correction.
-    samples = [im[::4, ::4].reshape(-1, 3) for im in (left, right)]
+def tone_lut(source_rgb, target_rgb):
     curves = []
-    for source, target in zip(*(s.T for s in samples)):
+    for source, target in zip(source_rgb.T, target_rgb.T):
         # Paired medians reject local occlusion even in the highlights.
         order = np.argsort(source)
         groups = np.split(order, np.flatnonzero(np.diff(source[order] // 8)) + 1)
         levels = [(np.median(source[group]), np.median(target[group])) for group in groups if len(group) >= 4]
         if len(levels) < 4:
-            return left, False
+            return None
         x, y = np.array(levels).T
         unique, indices = np.unique(x, return_index=True)
         if np.any(np.diff(y[indices]) < -5):
-            return left, False
+            return None
         curves.append(np.interp(np.arange(256), unique, y[indices]))
-    mapped = cv2.LUT(left, np.stack(curves, axis=1).round().astype('uint8')[None, :, :])
-    before, after = [np.mean(cv2.absdiff(im[::4, ::4], right[::4, ::4])) for im in (left, mapped)]
-    return (mapped, True) if before >= 5 and after < .55 * before else (left, False)
+    return np.stack(curves, axis=1).round().astype('uint8')[None, :, :]
+
+
+def correct_tone(left, right):
+    # Average small neighborhoods so resizing and JPEG noise do not dominate
+    # the fit. Validate on interleaved samples outside the fitting set.
+    a, b = [cv2.blur(im, (5, 5))[::4, ::4].reshape(-1, 3) for im in (left, right)]
+    src, dst = a[::2], b[::2]
+    probe, target = a[1::2], b[1::2]
+    def error(values):
+        return np.minimum(np.abs(values.astype(float) - target), 32).mean()
+
+    before = error(probe)
+    if before < 4 or min(src.std(axis=0).max(), dst.std(axis=0).max()) < 12:
+        return left, False
+
+    def fit_error(prediction):
+        adjustment = np.abs(prediction.astype(float) - probe).max(axis=1)
+        return error(prediction) if np.median(adjustment) >= 4 else np.inf
+
+    lut = tone_lut(src, dst)
+    curve_error = fit_error(lut[0, probe, np.arange(3)]) if lut is not None else np.inf
+
+    # Saturation and white balance can mix channels. Refit after excluding
+    # poorly predicted pixels (e.g. a caption or clipped highlights).
+    design = np.column_stack((src, np.ones(len(src))))
+    matrix = np.linalg.lstsq(design, dst, rcond=None)[0]
+    residual = np.abs(design @ matrix - dst).mean(axis=1)
+    keep = residual <= max(3, 2.5 * np.median(residual))
+    matrix = np.linalg.lstsq(design[keep], dst[keep], rcond=None)[0]
+    prediction = np.clip(probe @ matrix[:3] + matrix[3], 0, 255)
+    if fit_error(prediction) < min(curve_error, .60 * before):
+        return cv2.transform(left, matrix.T), True
+    if curve_error < .60 * before:
+        return cv2.LUT(left, lut), True
+    return left, False
 
 
 def moving_subject(gray_a, gray_b, changed):
@@ -268,13 +306,16 @@ def edited_match(left, right, rects, kind, registered):
 
     delta = cv2.absdiff(corrected, b).max(axis=2)
     changed = ((similarity < .82) & (delta > 12)) | (delta > 46)
+    smooth_a, smooth_b = [cv2.GaussianBlur(gray, (5, 5), 1.25) for gray in (gray_a, gray_b)]
+    coarse_similarity = ssim_map(smooth_a, smooth_b)
+    coarse_change = (coarse_similarity < .88) | (cv2.absdiff(smooth_a, smooth_b) > 14)
     # Keep edge discrepancies independent of interior graphics. Use a narrow
     # perimeter so a moving hand near the edge still has to match.
     edge = np.ones(changed.shape, bool)
     band = max(1, round(min(size) * .012))
     edge[band:-band, band:-band] = False
     edits = ['filter'] if toned else []
-    if np.count_nonzero(changed & edge) >= 4:
+    if np.count_nonzero(changed & coarse_change & edge) >= max(12, edge.sum() * .035):
         edits.append('edge')
     interior = changed & ~edge
     # Added lettering/graphics introduce locally uniform ink over texture.
@@ -283,29 +324,34 @@ def edited_match(left, right, rects, kind, registered):
     for im in (a, b):
         spread = (cv2.dilate(im, None) - cv2.erode(im, None)).max(axis=2)
         extreme = (im.min(axis=2) >= 237) | (im.max(axis=2) <= 18)
-        flat = ((spread < 7) | extreme) & (delta > 30) & interior
+        flat = ((spread < 7) | extreme) & (delta > 30) & interior & coarse_change
         if flat.any():
             colors = im[flat].astype(np.int32) // 16 @ np.array([256, 16, 1])
             common = np.bincount(colors)
             ink[flat] |= common[colors] >= max(12, flat.sum() * .15)
-    overlay = cv2.dilate(ink.astype('uint8'), np.ones((7, 7), np.uint8)).astype(bool)
-    if np.count_nonzero(ink) >= 12 and interior.mean() < .20:
+    overlay = np.zeros_like(ink)
+    if ink.sum() >= 12 and interior.mean() < .20:
         _, labels, stats, _ = cv2.connectedComponentsWithStats(interior.astype('uint8'))
         votes = np.bincount(labels[ink], minlength=len(stats))
-        supported = votes >= np.maximum(3, stats[:, cv2.CC_STAT_AREA] * .10)
-        overlay |= supported[labels]
-        edits.append('overlay')
-    else:
-        overlay[:] = False
+        supported = votes >= np.maximum(6, stats[:, cv2.CC_STAT_AREA] * .15)
+        if votes[supported].sum() >= 12:
+            overlay = supported[labels]
+            edits.append('overlay')
     # Rounding the aligned crop can shift a sharp edge by a fraction of a
     # pixel. Require a difference at the coarser scale as well.
-    smooth_a, smooth_b = [cv2.GaussianBlur(gray, (5, 5), 1.25) for gray in (gray_a, gray_b)]
-    coarse_change = (ssim_map(smooth_a, smooth_b) < .88) | (cv2.absdiff(smooth_a, smooth_b) > 14)
     unexplained = interior & ~overlay & coarse_change
+    if toned:
+        # A rounded crop can leave a one-pixel fringe along a matching
+        # contour. Keep differences outside the other image's local range.
+        def outside_neighborhood(source, target):
+            return ((cv2.subtract(source, cv2.dilate(target, None)) > 6)
+                    | (cv2.subtract(cv2.erode(target, None), source) > 6))
+        unexplained &= outside_neighborhood(smooth_a, smooth_b) | outside_neighborhood(smooth_b, smooth_a)
     components = cv2.connectedComponentsWithStats(unexplained.astype('uint8'))[2][1:]
     unresolved = np.any(components[:, cv2.CC_STAT_AREA] >= 12)
     remaining = ~edge & ~overlay
-    score = float(similarity[remaining].mean()) if remaining.any() else 0.
+    measured = (similarity + coarse_similarity) / 2 if toned else similarity
+    score = float(measured[remaining].mean()) if remaining.any() else 0.
     if interior.sum() >= 12 and moving_subject(gray_a, gray_b, interior):
         return Match('burst', rects=rects, edits=tuple(edits))
     if not unresolved and edits and score >= .91 and remaining.mean() >= .65 and gray_b[remaining].std() > 12:

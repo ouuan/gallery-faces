@@ -59,6 +59,25 @@ def test_visual_words_upgrade_and_downgrade():
         assert [unpack_words(row.packed) for row in sql('SELECT packed FROM duplicate_word_lists ORDER BY image_id')] == [[0,3145727], []]
 
 
+def test_filter_upgrade_rechecks_old_evidence():
+    with postgres_schema(), engine().begin() as connection:
+        cfg = config(connection)
+        command.downgrade(cfg, '0006')
+        sql = connection.exec_driver_sql
+        sql('INSERT INTO duplicate_groups(id) VALUES (1)')
+        sql("""INSERT INTO images(id,sha256,filename,width,height,group_id,hidden)
+               SELECT i,i::text,'file',100,100,1,i=8 FROM generate_series(1,8) i""")
+        sql("""INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
+               SELECT 1,i,2,'uncertain',ARRAY['uncertain','edge','overlay'],'excluded'
+               FROM generate_series(2,8) i""")
+        sql("""INSERT INTO duplicate_decisions(a,b,decision)
+               VALUES (1,3,'pending'),(1,4,'separate'),(1,5,'merge'),(1,6,'auto')""")
+        sql("INSERT INTO duplicate_rechecks(a,b,version,retry_at) VALUES (1,7,2,'2030-01-01 UTC')")
+        command.upgrade(cfg, 'head')
+        assert sql('SELECT b,version,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY b').all() == [
+            (2, 3, False), (3, 3, False), (7, 3, True)]
+
+
 def test_sqlite_import_preserves_json_values():
     with closing(sqlite3.connect(':memory:')) as source, postgres_schema(), engine().begin() as destination:
         source.executescript('''

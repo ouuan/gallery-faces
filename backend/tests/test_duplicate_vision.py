@@ -70,7 +70,7 @@ def test_recheck_withdraws_and_manual_decision_keeps_evidence(client, tmp_path, 
         fixture_sql(conn, "UPDATE images SET phash='0' WHERE id IN (%s,%s)", (a,b))
         fixture_sql(conn, 'DELETE FROM duplicate_checks')
         fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (a, b))
-        fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,2)', (a, b))
+        fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)', (a, b, duplicate_vision.VERSION))
     assert duplicate_backfill.recheck_step()
     url = '/api/v1/admin/duplicates'
     for query in ('', '?decision=excluded', '?decision=excluded&detection=distinct'):
@@ -80,7 +80,7 @@ def test_recheck_withdraws_and_manual_decision_keeps_evidence(client, tmp_path, 
     assert client.post(url, json=dict(a=a, b=b, action=action)).is_success
     with db.connect(True) as conn:
         assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_rechecks').fetchone()
-        fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,2)', (a,b))
+        fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)', (a,b,duplicate_vision.VERSION))
     assert duplicate_backfill.recheck_step()
     assert client.get(url + '?decision=excluded').json() == []
     item, = client.get(url + '?decision=' + action + '&detection=distinct').json()
@@ -137,7 +137,7 @@ def test_negative_evidence_retention(client, monkeypatch, phash, stored, pending
             fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (a,b))
             fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
                         VALUES(%s,%s,1,'whole',ARRAY['whole'],'pending')""", (a,b))
-        fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,2)', (a,b))
+        fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)', (a,b,duplicate_vision.VERSION))
     monkeypatch.setattr(importer, 'pair_match', lambda *args: duplicate_vision.Match('distinct'))
     assert duplicate_backfill.recheck_step()
     with db.connect() as conn:
@@ -190,6 +190,7 @@ def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
         fixture_sql(conn, seed)
         fixture_sql(conn, seed)
         assert [row[0] for row in fixture_sql(conn, 'SELECT b FROM duplicate_rechecks ORDER BY b')] == others[:4]
+        fixture_sql(conn, 'UPDATE duplicate_rechecks SET version=%s', (duplicate_vision.VERSION,))
     unavailable = True
     def verify(first, second, *args, **kwargs):
         if second == others[1] and unavailable:
@@ -214,10 +215,10 @@ def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
     duplicate_backfill.run(Stop())
     messages = [msg for msg in caplog.messages if msg.startswith('Duplicate recheck')]
     assert messages == [
-        'Duplicate recheck starting version=2 completed=0/4 pending=4 deferred=0',
-        'Duplicate recheck waiting for retry version=2 completed=3/4 pending=0 deferred=1',
-        'Duplicate recheck resuming version=2 completed=3/4 pending=1 deferred=0',
-        'Duplicate recheck complete version=2 completed=4/4 pending=0 deferred=0',
+        f'Duplicate recheck starting version={duplicate_vision.VERSION} completed=0/4 pending=4 deferred=0',
+        f'Duplicate recheck waiting for retry version={duplicate_vision.VERSION} completed=3/4 pending=0 deferred=1',
+        f'Duplicate recheck resuming version={duplicate_vision.VERSION} completed=3/4 pending=1 deferred=0',
+        f'Duplicate recheck complete version={duplicate_vision.VERSION} completed=4/4 pending=0 deferred=0',
     ]
 
 
@@ -233,6 +234,27 @@ def test_caption_filter_crop_and_shared_sticker_with_motion():
         cv2.rectangle(frame, (10, 15), (95, 70), (240, 155, 80), -1)
     motion = duplicate_vision.verify(photo, moved, duplicate_vision.extract(photo), duplicate_vision.extract(moved))
     assert motion.kind == 'burst' and motion.score is None
+
+
+@pytest.mark.parametrize('variant', ['saturation_crop', 'mild_cast', 'jpeg'])
+def test_color_edits_and_recompression(variant):
+    source = data.astronaut()
+    if variant == 'saturation_crop':
+        region = source[20:470, 50:490]
+        gray = cv2.cvtColor(cv2.cvtColor(region, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
+        edited = cv2.resize(cv2.addWeighted(region, 1.5, gray, -.5, 0), (330, 338), interpolation=cv2.INTER_AREA)
+        expected = ['crop', 'filter']
+    elif variant == 'mild_cast':
+        edited = cv2.add(source, (8, 2, 6, 0))
+        expected = ['whole', 'filter']
+    else:
+        edited = source
+        expected = ['whole']
+    encoded = cv2.imencode('.jpg', cv2.cvtColor(edited, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 85])[1]
+    other = cv2.cvtColor(cv2.imdecode(encoded, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+    first, second = map(duplicate_vision.extract, (source, other))
+    assert duplicate_vision.verify(source, other, first, second).tags == expected
+    assert duplicate_vision.verify(other, source, second, first).tags == expected
 
 
 def test_backfill_defers_and_resumes_using_local_original(client, tmp_path, monkeypatch):
