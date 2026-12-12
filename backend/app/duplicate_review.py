@@ -69,21 +69,43 @@ def matching(group, decision, tags=()):
     return (sa.union_all(*queries) if len(queries) > 1 else queries[0]).subquery()
 
 
-def excluded_page(db, matching, page, size, pair):
-    # Share the expensive group representatives across counting, locating and paging.
-    pairs = sa.select(matching.c.a, matching.c.b).cte('excluded_pairs')
-    a, b = pairs.c.a, pairs.c.b
+def review_order(fields):
+    pending = fields.decision == 'pending'
+    return (pending.desc(), sa.case((pending, fields.score)).desc().nulls_last(), fields.a, fields.b)
+
+
+def review_page(db, matching, page, size, pair, excluded):
+    # Count, locate and page from the same grouped representatives.
+    query = sa.select(matching)
+    locate = len(pair) == 2
+    if locate and not excluded:
+        position = sa.func.row_number().over(order_by=review_order(matching.c))
+        query = query.add_columns(position.label('position'))
+    pairs = query.cte('review_pairs')
+    c = pairs.c
     count = sa.func.count()
     last_page = sa.func.greatest(1, (count + size - 1) // size)
     chosen = sa.func.least(page, last_page)
-    if len(pair) == 2:
-        key = sa.tuple_(a, b)
-        before = count.filter(key < sa.tuple_(*pair))
-        chosen = sa.case((sa.func.bool_or(key == sa.tuple_(*pair)), before // size + 1), else_=chosen)
+    if locate:
+        key = sa.tuple_(c.a, c.b)
+        target = sa.tuple_(*pair)
+        if excluded:
+            before = count.filter(key < target)
+            chosen = sa.case((sa.func.bool_or(key == target), before // size + 1), else_=chosen)
+        else:
+            position = sa.func.max(c.position).filter(key == target)
+            chosen = sa.func.coalesce((position - 1) // size + 1, chosen)
     meta = sa.select(count.label('total'), chosen.label('page')).select_from(pairs).cte('page_info')
     offset = sa.select((meta.c.page - 1) * size).scalar_subquery()
-    items = sa.select(a, b).order_by(a, b).limit(size).offset(offset).subquery()
+    def order(fields):
+        if excluded:
+            return (fields.a, fields.b)
+        if locate:
+            return (fields.position,)
+        return review_order(fields)
+
+    items = sa.select(pairs).order_by(*order(c)).limit(size).offset(offset).subquery()
     rows = db.execute(sa.select(meta, items).select_from(meta.outerjoin(items, sa.true()))
-                      .order_by(items.c.a, items.c.b)).fetchall()
+                      .order_by(*order(items.c))).fetchall()
     return (rows[0]['total'], rows[0]['page'],
-            [dict(a=r['a'], b=r['b'], decision='excluded', score=None) for r in rows if r['a'] is not None])
+            [{key: row[key] for key in ('a', 'b', 'decision', 'score')} for row in rows if row['a'] is not None])

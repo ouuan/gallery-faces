@@ -2841,23 +2841,11 @@ def duplicates(
     with connect(snapshot=True) as db:
         group = require_active(db, image_id)['group_id'] if image_id is not None else None
         matching = duplicate_review.matching(group, decision, detection)
-        fields = matching.c
-        limit, offset = 500, 0
-        is_pending = fields.decision == 'pending'
-        ordering = (is_pending.desc(), sa.case((is_pending, fields.score)).desc().nulls_last(), fields.a, fields.b)
-        if decision == 'excluded' and page is not None:
-            total, page, result = duplicate_review.excluded_page(db, matching, page, page_size, pair)
+        if page is not None:
+            total, page, result = duplicate_review.review_page(db, matching, page, page_size, pair, decision == 'excluded')
         else:
-            if page is not None:
-                total = db.connection.scalar(sa.select(sa.func.count()).select_from(matching))
-                if len(pair) == 2:
-                    ranked = sa.select(fields.a, fields.b, sa.func.row_number().over(order_by=ordering).label('pos')).subquery()
-                    found = db.execute(sa.select(ranked.c.pos).where(ranked.c.a == pair[0], ranked.c.b == pair[1])).fetchone()
-                    if found:
-                        page = (found[0] - 1) // page_size + 1
-                page = min(page, max(1, (total + page_size - 1) // page_size))
-                limit, offset = page_size, (page - 1) * page_size
-            result = [dict(row) for row in db.execute(sa.select(matching).order_by(*ordering).limit(limit).offset(offset))]
+            items = sa.select(matching).order_by(*duplicate_review.review_order(matching.c)).limit(500)
+            result = [dict(row) for row in db.execute(items)]
         if result:
             evidence = {
                 (row['a'], row['b']): row
