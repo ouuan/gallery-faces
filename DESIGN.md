@@ -194,4 +194,4 @@ components:
 
 主要控件高 44px，保留可见键盘焦点与减少动态效果支持。简单文案末尾不要句号
 
-[完整设计指南](.impeccable/design-full.md) · [基础样式](frontend/src/app/style.css) · [组件主题色](frontend/src/app/theme-colors.ts) · [响应式断点](frontend/src/shared/breakpoints.ts)
+[完整设计指南](.impeccable/design-full.md) · [基础样式](frontend/src/app/style.css) · [组件主题色](frontend/src/app/theme-colors.ts) · [史官测验配色](frontend/src/games/challenge.css) · [响应式断点](frontend/src/shared/breakpoints.ts)
