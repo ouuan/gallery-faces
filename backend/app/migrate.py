@@ -4,16 +4,17 @@ import argparse
 import json
 from importlib import import_module
 import sqlite3
+import zlib
 from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+import numpy as np
 from alembic import command
 from sqlalchemy import ARRAY, JSON, Boolean, Date, DateTime, func, inspect, select, text
 from sqlalchemy.orm import Session
 
 from .database import Database, SCHEMA_LOCK, engine
-from .duplicate_index import unpack_words
 from .group_index import refresh
 from .migration_config import config
 from .schema import DirtyGroup, DuplicateGroup, Setting, metadata
@@ -40,6 +41,11 @@ def decode_json(table, column, value):
         return json.loads(value)
     except json.JSONDecodeError as error:
         raise ValueError(f'Invalid JSON in SQLite {table}.{column}') from error
+
+
+def unpack_words(packed):
+    octets = np.frombuffer(zlib.decompress(packed), np.uint8).reshape(4, -1).T.copy()
+    return octets.view('<u4').ravel().cumsum().tolist()
 
 
 def import_sqlite(source, destination):
@@ -69,6 +75,8 @@ def import_sqlite(source, destination):
             continue
         sqlite_columns = {row[1] for row in source.execute(f'PRAGMA table_info({quote(name)})')}
         columns = [column.name for column in table.columns if column.name in sqlite_columns]
+        if name == 'duplicate_word_lists' and 'packed' in sqlite_columns:
+            columns.append('packed')
         if set(columns) != sqlite_columns:
             raise ValueError(f'Unrecognized SQLite columns in {name}: {sorted(sqlite_columns - set(columns))}')
         projection = ','.join(map(quote, columns))
@@ -115,7 +123,7 @@ def import_sqlite(source, destination):
                             record[column.name] = json.loads(record[column.name])
             if name == 'duplicate_word_lists':
                 for record in records:
-                    record['words'] = unpack_words(record['packed'])
+                    record['words'] = unpack_words(record.pop('packed'))
             if name in ('publisher_rules', 'monitors'):
                 for record in records:
                     record['username'] = record['username'].lower()

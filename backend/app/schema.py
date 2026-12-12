@@ -251,8 +251,7 @@ class DuplicateWordList(Base):
     __tablename__ = 'duplicate_word_lists'
 
     image_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
-    packed: Mapped[bytes] = mapped_column(LargeBinary)
-    words: Mapped[list[int]] = mapped_column(ARRAY(BigInteger))
+    words: Mapped[list[int]] = mapped_column(ARRAY(Integer))
 
 
 class Face(Base):

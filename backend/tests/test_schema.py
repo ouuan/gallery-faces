@@ -1,11 +1,12 @@
 import sqlite3
+import zlib
 from contextlib import closing
 
 from alembic import command
 from sqlalchemy import select
 
 from app.database import engine
-from app.migrate import GROUP_INDEXES, import_sqlite
+from app.migrate import GROUP_INDEXES, import_sqlite, unpack_words
 from app.migration_config import config
 from app.schema import Base, DownloadAccount, GameBoard, PublisherRule
 from postgres_fixture import postgres_schema
@@ -42,6 +43,22 @@ def test_sparse_check_upgrade_preserves_reviews_and_recheck_progress():
         assert sql('SELECT b,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY b').all() == [(3,False),(4,True),(8,True),(9,True),(10,True)]
 
 
+def test_visual_words_upgrade_and_downgrade():
+    with postgres_schema(), engine().begin() as connection:
+        cfg = config(connection)
+        command.downgrade(cfg, '0005')
+        sql = connection.exec_driver_sql
+        sql('INSERT INTO duplicate_groups(id) VALUES (1)')
+        sql("""INSERT INTO images(id,sha256,filename,width,height,group_id)
+               VALUES (1,'a','a',1,1,1),(2,'b','b',1,1,1)""")
+        sql("""INSERT INTO duplicate_word_lists(image_id,words,packed)
+               VALUES (1,ARRAY[0,3145727],'unused'),(2,'{}','unused')""")
+        command.upgrade(cfg, 'head')
+        assert sql("SELECT image_id FROM duplicate_word_lists WHERE words @> ARRAY[3145727]").scalar_one() == 1
+        command.downgrade(cfg, '0005')
+        assert [unpack_words(row.packed) for row in sql('SELECT packed FROM duplicate_word_lists ORDER BY image_id')] == [[0,3145727], []]
+
+
 def test_sqlite_import_preserves_json_values():
     with closing(sqlite3.connect(':memory:')) as source, postgres_schema(), engine().begin() as destination:
         source.executescript('''
@@ -55,11 +72,20 @@ def test_sqlite_import_preserves_json_values():
             CREATE TABLE game_boards(id, game, settings, filters);
             INSERT INTO game_boards VALUES ('one', 'face-game', '{"rounds": 5}', '{}');
         ''')
-        populated = {'private_config', 'download_accounts', 'publisher_rules', 'game_boards'}
+        source.executescript("""
+            CREATE TABLE duplicate_groups(id);
+            INSERT INTO duplicate_groups VALUES (1);
+            CREATE TABLE images(id,sha256,filename,width,height,group_id);
+            INSERT INTO images VALUES (1,'a','file',1,1,1);
+            CREATE TABLE duplicate_word_lists(image_id,packed);
+        """)
+        source.execute('INSERT INTO duplicate_word_lists VALUES (1,?)', (zlib.compress(bytes([1,2,0,0,0,0,0,0])),))
+        populated = {'duplicate_groups', 'images', 'duplicate_word_lists', 'private_config', 'download_accounts', 'publisher_rules', 'game_boards'}
         for table in Base.metadata.sorted_tables:
             if table.name not in GROUP_INDEXES | populated:
                 source.execute(f'CREATE TABLE "{table.name}" ("{table.columns[0].name}")')
         import_sqlite(source, destination)
+        assert destination.exec_driver_sql('SELECT words FROM duplicate_word_lists').scalar_one() == [1,3]
         assert destination.scalar(select(PublisherRule.blocked)) == ['posts']
         assert destination.scalar(select(GameBoard.settings)) == {'rounds': 5}
         assert destination.scalar(select(DownloadAccount.test_result.is_(None)))

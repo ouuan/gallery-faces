@@ -141,20 +141,10 @@ def features(row, *, local=False, image=None):
     return result
 
 
-def pack_words(words):
-    deltas = np.diff(np.asarray(words, dtype='<u4'), prepend=np.uint32(0)).astype('<u4', copy=False)
-    return zlib.compress(deltas.view(np.uint8).reshape(-1, 4).T.tobytes(), 1)
-
-
-def unpack_words(packed):
-    octets = np.frombuffer(zlib.decompress(packed), np.uint8).reshape(4, -1).T.copy()
-    return octets.view('<u4').ravel().cumsum().tolist()
-
-
 def save_words(db, identifier, words):
-    values = insert(DuplicateWordList).values(image_id=identifier, packed=pack_words(words), words=list(map(int, words)))
+    values = insert(DuplicateWordList).values(image_id=identifier, words=list(map(int, words)))
     db.execute(values.on_conflict_do_update(index_elements=[DuplicateWordList.image_id],
-                                            set_={'packed': values.excluded.packed, 'words': values.excluded.words}))
+                                            set_={'words': values.excluded.words}))
 
 
 def hash_candidates(db, hashes):
