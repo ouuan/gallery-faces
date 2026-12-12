@@ -339,7 +339,8 @@ def pair_match(first, second, local, cached, classify_unregistered=True):
 def consider_pair(first, second, config, *, local=False, cached=None):
     pair = tuple(sorted((first, second)))
     image, check, decision = model.Image, model.DuplicateCheck, model.DuplicateDecision
-    query = sa.select(image).where(image.group_id.in_(sa.select(image.group_id).where(image.id.in_(pair)))).order_by(image.id)
+    pair_filter = image.id.in_(pair)
+    pair_query = sa.select(image).where(pair_filter).order_by(image.id)
     state_query = sa.select(sa.select(decision.decision).where(decision.a == pair[0], decision.b == pair[1]).scalar_subquery(),
                             sa.select(check.version).where(check.a == pair[0], check.b == pair[1]).scalar_subquery())
 
@@ -362,17 +363,23 @@ def consider_pair(first, second, config, *, local=False, cached=None):
             state = tuple(db.execute(state_query).fetchone())
             if state[0] not in (None, 'pending') or (state[1] or 0) >= duplicate_vision.VERSION:
                 return
-            rows = db.execute(query).fetchall()
-        images = {row['id']: row for row in rows}
-        if any(identifier not in images or images[identifier]['hidden'] for identifier in pair):
+            rows = db.execute(pair_query).fetchall()
+        if len(rows) != 2 or any(row['hidden'] for row in rows):
             return
-        left, right = (images[identifier] for identifier in pair)
+        left, right = rows
         # Only a pending decision needs a precise unregistered negative tag:
         # distinct withdraws it, while no_geometry and uncertain retain it.
         match = pair_match(left, right, local, cached or {}, state[0] == 'pending')
-        auto = state[0] is None and automatic(match, left, right) and all(not row['hidden'] for row in rows)
         groups = (left['group_id'], right['group_id'])
-        if auto and groups[0] != groups[1]:
+        auto = state[0] is None and groups[0] != groups[1] and automatic(match, left, right)
+        lock_filter = pair_filter
+        if auto:
+            lock_filter = image.group_id.in_(groups)
+            with connect() as db:
+                others = db.execute(sa.select(image).where(lock_filter, ~pair_filter)).fetchall()
+            rows = sorted([*rows, *others], key=lambda row: row['id'])
+            auto = all(not row['hidden'] for row in others)
+        if auto:
             for member in rows:
                 if member['group_id'] != groups[0]:
                     continue
@@ -390,11 +397,16 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                 if not auto:
                     break
         with connect(True) as db:
-            if membership(rows) != membership(db.execute(query.with_for_update())):
+            locked = sa.select(image.id, image.group_id, image.hidden, image.image_sha256).where(lock_filter).order_by(image.id)
+            if membership(rows) != [tuple(row) for row in db.execute(locked.with_for_update())]:
+                continue
+            # A concurrent merge can add members while SELECT FOR UPDATE waits
+            # on the original rows. Re-read membership after acquiring the locks.
+            if auto and membership(rows) != [tuple(row) for row in db.execute(locked)]:
                 continue
             if tuple(db.execute(state_query).fetchone()) != state:
                 return
-            if auto and groups[0] != groups[1]:
+            if auto:
                 first_image, second_image = aliased(image), aliased(image)
                 auto = not db.execute(
                     sa.select(decision.a)
@@ -409,7 +421,7 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                 if auto:
                     db.execute(sa.update(image).where(image.group_id == groups[1]).values(group_id=groups[0]))
             if match.score is not None:
-                outcome = 'auto' if auto and groups[0] != groups[1] else 'pending'
+                outcome = 'auto' if auto else 'pending'
                 db.execute(replace_on_conflict(decision, dict(a=pair[0], b=pair[1], decision=outcome, score=match.score), key=['a', 'b'], replace=['score']))
                 if state[0]:
                     outcome = 'updated'

@@ -277,6 +277,31 @@ def test_manual_judgment_during_verification_wins(client, tmp_path, monkeypatch)
     assert result['decision'] == 'separate'
 
 
+def test_automatic_merge_checks_members_added_during_verification(client, monkeypatch):
+    with db.connect(True) as conn:
+        a, b = image(conn), image(conn)
+        group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (a,)).fetchone()[0]
+        member = image(conn, group=group)
+        config = db.settings(conn)
+    added = []
+    compared = []
+    def compare(left, right, *args):
+        pair = (left['id'], right['id'])
+        compared.append(pair)
+        if pair == (member, b) and not added:
+            with db.connect(True) as conn:
+                added.append(image(conn, group=group))
+        if added and added[0] in pair:
+            return duplicate_vision.Match('distinct')
+        return duplicate_vision.Match('padding', 1)
+    monkeypatch.setattr(importer, 'pair_match', compare)
+    importer.consider_pair(a, b, config)
+    assert (added[0], b) in compared
+    with db.connect() as conn:
+        assert fixture_sql(conn, 'SELECT decision FROM duplicate_decisions').fetchone()[0] == 'pending'
+        assert fixture_sql(conn, 'SELECT count(DISTINCT group_id) FROM images').fetchone()[0] == 2
+
+
 def test_segment_lookup_preserves_radius_and_uses_indexes(client, tmp_path):
     first = store(tmp_path, 1, np.zeros((30, 30, 3), np.uint8))
     with db.connect(True) as connection:
