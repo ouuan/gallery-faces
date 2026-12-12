@@ -8,7 +8,7 @@ from sqlalchemy.dialects.postgresql import insert
 from . import schema as model
 from . import db as storage, duplicate_index, importer
 from .media_cache import Unavailable
-from .duplicate_vision import VERSION
+from .duplicate_vision import VERSION, rect_matrix
 
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,37 @@ def recheck_step():
                 index_elements=[counters.version], set_={'completed': counters.completed + 1}))
             return True
         db.execute(sa.update(jobs).where(*key).values(**values))
+        return True
+
+
+def alignment_step():
+    alignment = model.DuplicateAlignment
+    with storage.connect() as db:
+        job = db.execute(sa.select(alignment.a, alignment.b)
+            .where(alignment.retry_at <= sa.func.statement_timestamp())
+            .order_by(alignment.retry_at, alignment.a, alignment.b)
+            .limit(1).with_for_update(skip_locked=True)).fetchone()
+        if not job:
+            return False
+        a, b = job
+        check = model.DuplicateCheck
+        evidence = db.execute(sa.select(check.tags, check.rects).where(check.a == a, check.b == b)).fetchone()
+        try:
+            if (evidence and evidence['rects'] and not {'rotation', 'flip', 'no_geometry', 'legacy_difference'}
+                    .intersection(evidence['tags'])):
+                matrix = rect_matrix(evidence['rects'])
+            else:
+                images = db.execute(sa.select(model.Image).where(model.Image.id.in_((a, b)))
+                                    .order_by(model.Image.id)).fetchall()
+                matrix = importer.pair_match(*images, local=True, cached={}).matrix
+        except (OSError, Unavailable):
+            values = dict(retry_at=sa.func.statement_timestamp() + timedelta(hours=1))
+        except Exception:
+            logger.exception('Could not recover alignment for pair %s/%s', a, b)
+            values = dict(retry_at=sa.func.statement_timestamp() + timedelta(hours=1))
+        else:
+            values = dict(matrix=matrix, retry_at=None)
+        db.execute(sa.update(alignment).where(alignment.a == a, alignment.b == b).values(**values))
         return True
 
 
@@ -136,6 +167,8 @@ def run(stop):
                         next_report = 0.
                         break
                     worked = True
+            if not worked:
+                worked = alignment_step()
         except Exception:
             logging.getLogger(__name__).exception('Could not advance duplicate backfill')
             worked = False

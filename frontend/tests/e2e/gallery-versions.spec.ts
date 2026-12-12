@@ -13,7 +13,7 @@ test('compares distinct files from the source heading or a specific resolution w
     const path = decodeURIComponent(new URL(route.request().url()).pathname);
     const active = members.slice(0, count);
     const posts = sources.map(source => ({ ...source, images: source.images.filter(image => active.some(member => member.id === image.image_id)) })).filter(source => source.images.length);
-    const photo = { ...members[0], id: 7, image_id: 101, people: [], sources: posts, source_count: posts.length, members: active, matched_source: posts[0] };
+    const photo = { ...members[0], id: 7, image_id: 101, people: [], sources: posts, source_count: posts.length, members: active, alignments: count === 2 ? [{ a: 101, b: 102, matrix: [0, 1, -1, 0, 550, 0] }] : [], matched_source: posts[0] };
     if (path.endsWith('/gallery/7')) return route.fulfill({ json: photo });
     if (path.endsWith('/gallery')) return route.fulfill({ json: { items: [photo], next_cursor: null } });
     if (path.endsWith('/posts/x:2')) return route.fulfill({ json: { ...sources[1], post_text: '第二篇帖子的正文', coauthors: [], images: [photo] } });
@@ -34,9 +34,24 @@ test('compares distinct files from the source heading or a specific resolution w
   count = 2; await page.reload(); await entry.click();
   await expect(compare.getByRole('img')).toHaveCount(2);
   await expect(compare.getByRole('group', { name: /切换.*版本/ })).toHaveCount(0);
-  await compare.getByRole('button', { name: /按住对比/ }).tap();
-  await expect(compare.getByAltText('来源图片 #101')).toBeHidden();
-  await expect(compare.getByAltText('来源图片 #102')).toBeVisible();
+  const button = compare.getByRole('button', { name: /按住对比/ });
+  await button.focus();
+  await page.keyboard.down('Space');
+  const visible = compare.locator('.aligned-view:visible');
+  const marker = (x: number, y: number) => visible.locator('image').evaluate((image, [x, y]) => {
+    const point = new DOMPoint(x, y).matrixTransform((image as SVGImageElement).getScreenCTM()!);
+    return [point.x, point.y];
+  }, [x, y]);
+  await expect(visible).toHaveAccessibleName('来源图片 #101');
+  await expect(visible).toHaveAttribute('viewBox', '0 0 800 600');
+  const before = await marker(200, 100);
+  await page.keyboard.up('Space');
+  await expect(visible).toHaveAccessibleName('来源图片 #102');
+  await expect(compare.locator('.alignment-label:visible')).toContainText('↺ 90.0°');
+  const after = await marker(450, 200);
+  expect(after[0]).toBeCloseTo(before[0], 5);
+  expect(after[1]).toBeCloseTo(before[1], 5);
+  await expect(visible).toHaveAttribute('viewBox', '0 0 800 600');
   await page.keyboard.press('Escape'); await expect(entry).toBeFocused();
 
   count = 4; reads.length = 0; await page.reload();

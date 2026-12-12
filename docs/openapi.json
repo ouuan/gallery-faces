@@ -8612,6 +8612,40 @@
             ],
             "title": "Score"
           },
+          "alignment": {
+            "anyOf": [
+              {
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array",
+                "maxItems": 6,
+                "minItems": 6
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Alignment",
+            "description": "SVG matrix mapping pixel edges of image a to image b."
+          },
           "overlap_rects": {
             "anyOf": [
               {
@@ -8683,6 +8717,7 @@
           "tags",
           "ssim",
           "score",
+          "alignment",
           "overlap_rects",
           "images"
         ],
@@ -9317,6 +9352,13 @@
             "type": "object",
             "title": "Matched Source"
           },
+          "alignments": {
+            "items": {
+              "$ref": "#/components/schemas/PairAlignment"
+            },
+            "type": "array",
+            "title": "Alignments"
+          },
           "faces": {
             "items": {
               "$ref": "#/components/schemas/PublicFace"
@@ -9338,6 +9380,7 @@
           "people",
           "source_count",
           "matched_source",
+          "alignments",
           "faces"
         ],
         "title": "GalleryDetail"
@@ -11212,6 +11255,52 @@
           "sources"
         ],
         "title": "OriginalRestore"
+      },
+      "PairAlignment": {
+        "properties": {
+          "a": {
+            "type": "integer",
+            "title": "A"
+          },
+          "b": {
+            "type": "integer",
+            "title": "B"
+          },
+          "matrix": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 6,
+            "title": "Matrix",
+            "description": "SVG matrix mapping pixel edges of image a to image b."
+          }
+        },
+        "type": "object",
+        "required": [
+          "a",
+          "b",
+          "matrix"
+        ],
+        "title": "PairAlignment"
       },
       "PersonFromFaceInput": {
         "properties": {

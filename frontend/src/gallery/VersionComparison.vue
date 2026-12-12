@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { NButton, NModal } from 'naive-ui';
 import { ChevronLeft, ChevronRight, X } from '@lucide/vue';
-import type { DetailSource, PhotoMember } from '../api/api';
+import type { DetailSource, Photo, PhotoMember } from '../api/api';
 import CompareButton from './CompareButton.vue';
 import ComparisonPair from './ComparisonPair.vue';
 import ComparisonSources from './ComparisonSources.vue';
@@ -10,7 +10,7 @@ import PostDetail from '../posts/PostDetail.vue';
 import DetailBack from './DetailBack.vue';
 import { useDetailNavigation } from './detail-navigation';
 
-const props = defineProps<{ images: PhotoMember[]; count: number; sources: DetailSource[]; urls: Map<number, string>; failed: Set<number> }>();
+const props = defineProps<{ images: PhotoMember[]; alignments?: Photo['alignments']; count: number; sources: DetailSource[]; urls: Map<number, string>; failed: Set<number> }>();
 const indices = defineModel<[number, number]>({ required: true });
 const { closeAll } = useDetailNavigation();
 const emit = defineEmits<{ close: []; failedImage: [id: number] }>();
@@ -22,6 +22,11 @@ const byImage = computed(() => {
     grouped.get(image_id)!.push(source);
   }
   return grouped;
+});
+const alignment = computed(() => {
+  const [left, right] = props.images;
+  return left && right && props.alignments?.find(pair =>
+    pair.a === Math.min(left.id, right.id) && pair.b === Math.max(left.id, right.id))?.matrix;
 });
 const sideName = (side: number) => side === 0 ? '左图' : '右图';
 function step(side: number, delta: number) {
@@ -40,7 +45,7 @@ watch([indices, postKey], () => { preview.value = null; });
         <CompareButton v-model="preview" />
         <n-button quaternary circle aria-label="关闭全部弹窗" title="关闭全部弹窗" @click="closeAll"><X :size="20" /></n-button>
       </header>
-      <ComparisonPair :images="images" :urls="urls" :failed="failed" :preview="preview" label="来源图片" @failed-image="emit('failedImage', $event)">
+      <ComparisonPair :alignment="alignment" :images="images" :urls="urls" :failed="failed" :preview="preview" label="来源图片" @failed-image="emit('failedImage', $event)">
         <template #preview-label="{ index }"> · {{ indices[index] + 1 }}/{{ count }}</template>
         <template #default="{ image, index }">
           <div class="version-caption">

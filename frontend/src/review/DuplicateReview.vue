@@ -244,7 +244,7 @@ async function decide(action: Action) {
       </div>
       <CompareButton v-model="preview" :disabled="blocked || row.images.length !== 2" />
     </div>
-    <ComparisonPair v-slot="{ image, index }" :images="images" :urls="imageUrls" :failed="failedImages" :preview="preview" label="重复图片候选" @failed-image="failedImages.add($event)">
+    <ComparisonPair :alignment="row.alignment" v-slot="{ image, index }" :images="images" :urls="imageUrls" :failed="failedImages" :preview="preview" label="重复图片候选" @failed-image="failedImages.add($event)">
       <div class="duplicate-metadata">
         <p class="photo-facts"><b>{{ index === 0 ? '左图' : '右图' }}</b>
           <span v-if="scopedImage !== null && (image.group_id === scopeGroup || String(image.id) === scopedImage)" class="scope-label">{{ String(image.id) === scopedImage ? '当前图片' : '同组版本' }}</span>

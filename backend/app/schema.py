@@ -202,6 +202,17 @@ class DuplicateCheck(Base):
     ssim: Mapped[float | None] = mapped_column(Double)
 
 
+class DuplicateAlignment(Base):
+    __tablename__ = 'duplicate_alignments'
+    __table_args__ = (Index('duplicate_alignment_ready', 'retry_at', 'a', 'b',
+                            postgresql_where=text('retry_at IS NOT NULL')),)
+
+    a: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
+    b: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
+    matrix: Mapped[list[float] | None] = mapped_column(ARRAY(Double))
+    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=text('statement_timestamp()'))
+
+
 class DuplicateRecheck(Base):
     __tablename__ = 'duplicate_rechecks'
     __table_args__ = (Index('duplicate_recheck_ready', 'version', 'retry_at', 'a', 'b'),)

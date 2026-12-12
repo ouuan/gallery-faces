@@ -100,6 +100,7 @@ export type Photo = {
   sources?: DetailSource[];
   earliest_source?: Source;
   members?: PhotoMember[];
+  alignments?: components['schemas']['PairAlignment'][];
 };
 export const dateLabel = (value: string | null | undefined) =>
   !value ? t("缺少日期") :

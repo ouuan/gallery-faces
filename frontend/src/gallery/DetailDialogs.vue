@@ -204,7 +204,7 @@ onUnmounted(() => {
       </div>
       <div v-else class="detail-loading loading-region" aria-busy="true"><LoadingOverlay show center label="正在加载照片详情" /></div></div
   ></n-modal>
-  <VersionComparison v-if="versionIndices && detail" v-model="versionIndices" :images="pair" :count="members.length" :sources="detail.sources ?? []"
+  <VersionComparison v-if="versionIndices && detail" v-model="versionIndices" :images="pair" :alignments="detail.alignments" :count="members.length" :sources="detail.sources ?? []"
     :urls="detailImageUrls" :failed="failedDetailImages" @failed-image="failedDetailImages.add($event)" @close="versionIndices = null" />
   <PostDetail v-if="postKey" :post-key="postKey" inline />
 </template>

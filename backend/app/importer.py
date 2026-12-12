@@ -17,7 +17,7 @@ from .db import DATA, IMPORT, connect, settings, file_hash
 from . import db as storage, thumbnails
 from .vision import phash
 from .media_cache import Unavailable, stamp
-from . import duplicate_index, duplicate_vision
+from . import duplicate_alignment, duplicate_index, duplicate_vision
 from .metadata import metadata, validate_url, source_image, save_source, in_date_range, publisher_blocked
 
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".avif"}
@@ -409,6 +409,7 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                 ).fetchone()
                 if auto:
                     db.execute(sa.update(image).where(image.group_id == groups[1]).values(group_id=groups[0]))
+                    duplicate_alignment.queue_group(db, groups[0])
             if 'distinct' in match.tags or 'burst' in match.tags:
                 if state[0] == 'pending':
                     db.execute(sa.delete(model.DuplicateDecision).where(model.DuplicateDecision.a == pair[0], model.DuplicateDecision.b == pair[1]))
@@ -428,6 +429,7 @@ def consider_pair(first, second, config, *, local=False, cached=None):
                     if state[1] is not None:
                         db.execute(sa.delete(check).where(check.a == pair[0], check.b == pair[1]))
                     return
+            duplicate_alignment.save(db, *pair, match.matrix)
             db.execute(
                 replace_on_conflict(
                     check,

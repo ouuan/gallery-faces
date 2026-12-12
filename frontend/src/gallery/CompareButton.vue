@@ -21,14 +21,14 @@ function hold(event: PointerEvent | KeyboardEvent) {
 function release() {
   if (preview.value !== 'left') return;
   preview.value = 'right';
-  timer = setTimeout(reset, 3000);
+  timer = setTimeout(reset, 1000);
 }
 watch(preview, side => { if (!side) clearTimeout(timer); });
 onMounted(() => window.addEventListener('blur', reset));
 onUnmounted(() => { window.removeEventListener('blur', reset); clearTimeout(timer); });
 </script>
 <template>
-  <n-button class="select-none touch-none" :disabled="disabled" title="按住看左图，松开看右图 3 秒" aria-label="按住对比：按住看左图，松开看右图 3 秒"
+  <n-button class="select-none touch-none" :disabled="disabled" title="按住看左图，松开看右图 1 秒" aria-label="按住对比：按住看左图，松开看右图 1 秒"
     @pointerdown="hold" @pointerup="release" @pointercancel="reset" @lostpointercapture="preview === 'left' && reset()" @blur="reset"
     @keydown.space.prevent="hold" @keyup.space.prevent="release" @keydown.enter.prevent="hold" @keyup.enter.prevent="release" @contextmenu.prevent>
     <template #icon><Layers2 aria-hidden="true" /></template>按住对比

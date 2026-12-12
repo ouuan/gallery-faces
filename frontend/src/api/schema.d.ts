@@ -2612,6 +2612,18 @@ export interface components {
             /** Score */
             score: number | null;
             /**
+             * Alignment
+             * @description SVG matrix mapping pixel edges of image a to image b.
+             */
+            alignment: [
+                number,
+                number,
+                number,
+                number,
+                number,
+                number
+            ] | null;
+            /**
              * Overlap Rects
              * @description Left, top, right, bottom (exclusive) in oriented image pixels, ordered by a then b.
              */
@@ -2860,6 +2872,8 @@ export interface components {
             matched_source: {
                 [key: string]: unknown;
             };
+            /** Alignments */
+            alignments: components["schemas"]["PairAlignment"][];
             /** Faces */
             faces: components["schemas"]["PublicFace"][];
         } & {
@@ -3529,6 +3543,25 @@ export interface components {
             error: string | null;
             /** Sources */
             sources: components["schemas"]["RestoreSource"][];
+        };
+        /** PairAlignment */
+        PairAlignment: {
+            /** A */
+            a: number;
+            /** B */
+            b: number;
+            /**
+             * Matrix
+             * @description SVG matrix mapping pixel edges of image a to image b.
+             */
+            matrix: [
+                number,
+                number,
+                number,
+                number,
+                number,
+                number
+            ];
         };
         /** PersonFromFaceInput */
         PersonFromFaceInput: {

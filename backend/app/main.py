@@ -46,7 +46,7 @@ from .vision import MODEL_VERSION, Vision, candidates, models_ready, validate_em
 from .db import schedule_detection, active_reference
 from .task_queue import Subtype, Tier
 from .trash import require_active, require_active_face
-from . import duplicate_review
+from . import duplicate_alignment, duplicate_review
 from .representatives import complete_source, public_image, representative_id, require_representative, require_representative_face
 from .archives import stream_zip
 from . import media_cache
@@ -1335,7 +1335,17 @@ def draw_history_question(reads, scope, last_group, cropped):
                 image_url=variant_url(row, variant), first_date=first, last_date=last, correct_date=answer, box=box)
 
 
+AffineMatrix = tuple[float, float, float, float, float, float]
+
+
+class PairAlignment(BaseModel):
+    a: int
+    b: int
+    matrix: AffineMatrix = Field(description='SVG matrix mapping pixel edges of image a to image b.')
+
+
 class GalleryDetail(GalleryPhoto):
+    alignments: list[PairAlignment]
     faces: list[PublicFace]
 
 
@@ -1410,7 +1420,11 @@ def detail(group_id: int, matched_post: int | None = None):
             ),
             members[0], list(labels.values()), len(post_ids),
         )
+        alignment = model.DuplicateAlignment
+        ids = [member['id'] for member in members]
         result.update(
+            alignments=[dict(row) for row in db.execute(sa.select(alignment.a, alignment.b, alignment.matrix)
+                        .where(alignment.a.in_(ids), alignment.b.in_(ids), alignment.matrix.is_not(None)))] if len(ids) > 1 else [],
             faces=faces,
             sources=sources,
             earliest_source=sources[0],
@@ -2792,6 +2806,7 @@ class DuplicateCandidate(BaseModel):
     tags: list[DetectionTag]
     ssim: float | None
     score: float | None
+    alignment: AffineMatrix | None = Field(description='SVG matrix mapping pixel edges of image a to image b.')
     overlap_rects: tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None = Field(
         description='Left, top, right, bottom (exclusive) in oriented image pixels, ordered by a then b.')
     images: list[dict]
@@ -2846,6 +2861,9 @@ def duplicates(
             items = sa.select(matching).order_by(*duplicate_review.review_order(matching.c)).limit(500)
             result = [dict(row) for row in db.execute(items)]
         if result:
+            alignment = model.DuplicateAlignment
+            matrices = {(r['a'], r['b']): r['matrix'] for r in db.execute(sa.select(alignment.a, alignment.b, alignment.matrix)
+                        .where(sa.tuple_(alignment.a, alignment.b).in_([(p['a'], p['b']) for p in result])))}
             evidence = {
                 (row['a'], row['b']): row
                 for row in db.execute(
@@ -2863,6 +2881,7 @@ def duplicates(
                 record = evidence.get((pair['a'], pair['b']))
                 pair['tags'] = record['tags'] if record else ['no_record']
                 pair['ssim'] = record['ssim'] if record else None
+                pair['alignment'] = matrices.get((pair['a'], pair['b']))
                 pair['overlap_rects'] = record['rects'] if record else None
         ids = sorted({pair[key] for pair in result for key in ('a', 'b')})
         if ids:
@@ -2916,6 +2935,7 @@ def duplicate_action(body: DuplicateInput, _: None = Depends(admin)):
             fail("图片不存在", 404)
         if body.action == "merge":
             db.execute(sa.update(model.Image).values(group_id=a[0]).where(model.Image.group_id == b[0]))
+            duplicate_alignment.queue_group(db, a[0])
         elif a[0] == b[0]:
             # Remember every separated pair, so future import cannot undo this split.
             for other in db.execute(
@@ -2931,6 +2951,8 @@ def duplicate_action(body: DuplicateInput, _: None = Depends(admin)):
                 )
             group = db.execute(sa.insert(model.DuplicateGroup).returning(model.DuplicateGroup.id)).fetchone()[0]
             db.execute(sa.update(model.Image).values(group_id=group).where(model.Image.id == body.b))
+        db.execute(pg_insert(model.DuplicateAlignment).values(a=min(body.a, body.b), b=max(body.a, body.b))
+                   .on_conflict_do_nothing())
         db.execute(
             replace_on_conflict(model.DuplicateDecision, dict(a=min(body.a, body.b), b=max(body.a, body.b), decision=body.action), key=['a', 'b'], replace=['decision']),
         )

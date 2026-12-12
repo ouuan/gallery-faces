@@ -41,6 +41,35 @@ def test_import_finds_transformed_versions(client, tmp_path, variant, decision, 
             assert (hashes[0] ^ hashes[1]).bit_count() > 10
 
 
+def test_alignment_backfill_preserves_review_and_retries(client, monkeypatch):
+    seed = import_module('app.migrations.versions.0013_duplicate_alignments').seed_alignments
+    with db.connect(True) as conn:
+        a = image(conn)
+        group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (a,)).fetchone()[0]
+        b, c = image(conn, group=group), image(conn)
+        fixture_sql(conn, """INSERT INTO duplicate_checks (a,b,version,outcome,tags,rects)
+                    VALUES (%s,%s,8,'auto',ARRAY['crop'],'[[20,10,80,90],[0,0,30,40]]')""", (a, b))
+        fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES (%s,%s,'separate',0.75)", (a, c))
+        seed(conn.connection)
+    assert duplicate_backfill.alignment_step()
+    assert client.get(f'/api/v1/gallery/{group}').json()['alignments'] == [
+        dict(a=a, b=b, matrix=[.5, 0, 0, .5, -10, -5])]
+    def unavailable(*args, **kwargs):
+        raise FileNotFoundError()
+    monkeypatch.setattr(importer, 'pair_match', unavailable)
+    assert duplicate_backfill.alignment_step()
+    assert not duplicate_backfill.alignment_step()
+    with db.connect() as conn:
+        fixture_sql(conn, 'UPDATE duplicate_alignments SET retry_at=now() WHERE a=%s AND b=%s', (a, c))
+    monkeypatch.setattr(importer, 'pair_match', lambda *args, **kwargs: duplicate_vision.Match(['no_geometry']))
+    assert duplicate_backfill.alignment_step()
+    with db.connect() as conn:
+        seed(conn.connection)
+    assert not duplicate_backfill.alignment_step()
+    item, = client.get('/api/v1/admin/duplicates?decision=separate').json()
+    assert (item['score'], item['tags'], item['alignment']) == (.75, ['no_record'], None)
+
+
 def test_unexplained_local_change_retains_legacy_review(client, tmp_path):
     photo = data.astronaut()
     changed = photo.copy()
@@ -398,6 +427,13 @@ def test_import_transform_combinations(client, tmp_path, variant, tags, reverse)
     item, = client.get('/api/v1/admin/duplicates', params={'detection': tags}).json()
     assert (item['tags'], item['decision']) == (tags, 'pending')
     assert item['ssim'] > .9
+    transform = np.array(item['alignment']).reshape(3, 2).T
+    assert np.linalg.det(transform[:, :2]) < 0 if 'flip' in tags else np.linalg.det(transform[:, :2]) > 0
+    if variant == 'quarter':
+        point, target = (120, 200), (200, 280)
+        if reverse:
+            point, target = target, point
+        np.testing.assert_allclose(transform @ [*point, 1], target, atol=1)
 
 
 def test_uncertain_match_keeps_transforms_used_for_comparison():

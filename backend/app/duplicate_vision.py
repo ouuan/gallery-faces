@@ -38,6 +38,14 @@ class Match:
     tags: list[str]
     score: float | None = None
     rects: tuple | None = None
+    # SVG matrix order, mapping first-image pixel edges to second-image pixel edges.
+    matrix: list[float] | None = None
+
+
+def rect_matrix(rects):
+    (x, y, right, bottom), (u, v, end, base) = rects
+    sx, sy = (end - u) / (right - x), (base - v) / (bottom - y)
+    return [sx, 0., 0., sy, u - sx * x, v - sy * y]
 
 
 def bounds(pixels):
@@ -601,7 +609,8 @@ def axis_match(left, right, first, second, aligned):
             if min(width, height) >= 32:
                 valid = np.zeros((height, width), bool)
                 valid[8:-8, 8:-8] = True
-        return edited_match(left, right, aligned, transforms, valid)
+        strict = edited_match(left, right, aligned, transforms, valid)
+    strict.matrix = rect_matrix(aligned)
     return strict
 
 
@@ -731,6 +740,7 @@ def oriented_match(left, right, first, second, matrix, source, flip, rotation):
             alternative = edited_match(warped, native, (bounds(warped), bounds(native)), tags, valid)
             if 'blur' in alternative.tags and 'uncertain' not in alternative.tags:
                 result = alternative
+    result.matrix = matrix.T.ravel().tolist()
     result.rects = rects
     return result
 
@@ -765,4 +775,7 @@ def verify(left, right, first, second):
             results.append(match)
     if results:
         return max(results, key=lambda r: r.score)
-    return axis_match(left, right, first, second, None)
+    result = axis_match(left, right, first, second, None)
+    if result.rects:
+        result.matrix = rect_matrix(result.rects)
+    return result
