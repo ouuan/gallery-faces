@@ -127,7 +127,7 @@ onUnmounted(() => { stopped = true; clearTimeout(timer); });
         <button :disabled="busy || loading" :aria-current="index === current ? 'true' : undefined" :aria-label="`查看回收站图片 ${image.id}`" @click="move(index)"><img :src="`/api/v1/admin/media/${image.id}?thumbnail=true`" alt="" width="72" height="48" loading="lazy" />#{{ image.id }}</button>
       </div>
     </div>
-    <div v-if="active" class="trash-detail">
+    <div v-if="active" class="grid gap-4 @container/review">
       <div class="trash-heading"><h3>图片 #{{ active.id }}</h3><div class="trash-actions"><n-button :disabled="busy || loading || current === 0" aria-keyshortcuts="ArrowLeft" @click="move(current - 1)">上一张</n-button><span>{{ current + 1 }} / {{ images.length }}</span><n-button :disabled="busy || loading || current === images.length - 1" aria-keyshortcuts="ArrowRight" @click="move(current + 1)">下一张</n-button></div></div>
       <n-alert v-if="active.cleanup_pending" type="warning">部分文件尚未清理，后台会自动重试</n-alert>
       <n-alert v-if="restoring(active)" type="info">{{ active.restore_task?.stage }} <n-button :disabled="busy" @click="cancel">取消恢复</n-button></n-alert>
@@ -153,7 +153,7 @@ onUnmounted(() => { stopped = true; clearTimeout(timer); });
 </template>
 
 <style scoped>
-.trash-actions, .trash-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.trash-actions, .trash-heading { @apply flex flex-wrap items-center gap-3; }
 .trash-heading { justify-content: space-between; }
 .trash-directory { display: grid; gap: 8px; max-width: 420px; margin: 16px 0; }
 .trash-strip { display: flex; gap: 12px; overflow-x: auto; padding: 8px 0; margin: 16px 0; }
@@ -161,13 +161,12 @@ onUnmounted(() => { stopped = true; clearTimeout(timer); });
 .trash-strip > .active { border-color: var(--accent); background: var(--selection); }
 .trash-strip button { display: grid; justify-items: center; gap: 4px; color: inherit; background: transparent; border: 0; cursor: pointer; }
 .trash-strip img { object-fit: contain; }
-.trash-detail { display: grid; gap: 16px; }
-.trash-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+.trash-columns { @apply grid grid-cols-1 gap-6; }
 .trash-preview { align-self: start; text-align: center; }
 .trash-preview img { display: block; width: auto; height: auto; max-width: 100%; max-height: 65vh; margin: 0 auto; }
 .trash-records { min-width: 0; overflow-wrap: anywhere; }
 .trash-records section + section { margin-top: 24px; }
 .trash-source { border-bottom: 1px solid var(--line); padding: 12px 0; }
-.trash-pagination { justify-content: center; margin-top: 24px; font-variant-numeric: tabular-nums; }
-@media (min-width: 1200px) { .trash-columns { grid-template-columns: minmax(0, 1fr) 336px; } }
+.trash-pagination { @apply justify-center mt-6 tabular-nums; }
+@container review (min-width: 58.5rem) { .trash-columns { grid-template-columns: minmax(0, 1fr) 336px; } }
 </style>

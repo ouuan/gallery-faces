@@ -115,7 +115,7 @@ onBeforeUnmount(reset);
           </n-upload>
           <p v-if="preview" class="filename">{{ file?.name }}</p>
         </div>
-        <div class="scope-actions">
+        <div class="mt-5 flex flex-col gap-3 sm:flex-row sm:items-start">
           <div class="scope">
             <div class="scope-label"><span>匹配范围</span><small v-if="selectedPeople.length">已选 {{ selectedPeople.length }} 位人物</small></div>
             <PeopleMultiSelect aria-label="匹配范围" placeholder="全部人物" :people="library.people" :groups="library.groups"
@@ -123,7 +123,7 @@ onBeforeUnmount(reset);
             <p v-if="peopleState === 'error'" class="scope-note" role="status">人物列表未能加载 <n-button text @click="loadPeople">重试</n-button></p>
             <p v-else-if="peopleState === 'ready' && !library.people.length" class="scope-note">图库尚未添加人物</p>
           </div>
-          <n-button v-if="preview" class="submit" type="primary" :disabled="busy" @click="submit">开始识别</n-button>
+          <n-button v-if="preview" class="sm:mt-7" type="primary" :disabled="busy" @click="submit">开始识别</n-button>
         </div>
         <p class="status" role="status">{{ message }}</p>
         <p class="privacy"><ShieldCheck :size="18" aria-hidden="true" /><span>图片和识别结果不会长期保留，但请勿上传私密图片</span></p>
@@ -151,22 +151,19 @@ onBeforeUnmount(reset);
 .recognition { width: min(100%, 800px); margin-inline: auto; padding: clamp(24px, 5vw, 64px) clamp(16px, 4vw, 48px); }
 .recognition.paired { width: min(100%, 1120px); }
 header { margin-bottom: 24px; } h1, h2, h3, p { margin: 0; }
-header p { margin-top: 6px; color: var(--muted); }
-.paired .workspace { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr); gap: 32px; align-items: start; }
-.controls.ready { display: flex; align-items: center; gap: 12px; margin-top: 16px; } .ready :deep(.n-upload) { width: auto; }
-.drop { display: grid; justify-items: center; align-content: center; gap: 12px; min-height: 280px; background: var(--panel); }
+header p { @apply mt-1.5 text-muted; }
+.paired .workspace { @apply grid grid-cols-1 items-start gap-6; }
+.controls.ready { @apply flex items-center gap-3 mt-4; } .ready :deep(.n-upload) { width: auto; }
+.drop { @apply grid justify-items-center content-center gap-3 min-h-60 md:min-h-70 bg-panel; }
 .drop svg, small { color: var(--muted); } .drop strong { font-size: 18px; } small { font-size: 13px; }
 .privacy { display: flex; gap: 8px; align-items: flex-start; margin-top: 20px; color: var(--muted); font-size: 13px; line-height: 1.6; }
-.privacy svg { flex: none; margin-top: 2px; }
+.privacy svg { @apply flex-none mt-0.5; }
 .filename, .match p { color: var(--muted); } .filename { font-size: 13px; overflow-wrap: anywhere; }
 .photo { min-width: 0; }
-.scope-actions { display: flex; align-items: flex-start; gap: 12px; margin-top: 20px; }
-.scope { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.scope { @apply flex-1 min-w-0 grid gap-1.5; }
 .scope-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; line-height: 22px; font-weight: 600; }
 .scope-label small { font-weight: 400; }
 .scope-note { color: var(--muted); font-size: 13px; }
-.submit { margin-top: 28px; }
-@media (max-width: 540px) { .scope-actions { flex-direction: column; align-items: stretch; } .submit { margin-top: 0; } }
 .status:not(:empty) { margin-top: 12px; }
 .stage { display: grid; place-items: center; overflow: hidden; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 .preview { position: relative; width: fit-content; max-width: 100%; overflow: hidden; }
@@ -174,20 +171,20 @@ header p { margin-top: 6px; color: var(--muted); }
 aside { min-width: 0; } aside h2 { font-size: 20px; }
 .results { display: grid; grid-template-columns: max-content minmax(0, max-content) max-content minmax(0, 1fr); container-type: inline-size; }
 .results > h2, .results > p { grid-column: 1 / -1; }
-.match { padding-block: 16px; border-bottom: 1px solid var(--line); } .match-title, li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.match-title { margin-bottom: 8px; } h3 { font-size: 16px; }
+.match { padding-block: 16px; border-bottom: 1px solid var(--line); } li { @apply flex items-baseline justify-between gap-3; }
+h3 { font-size: 16px; }
 ol { padding: 0; margin: 0; counter-reset: rank; } li { counter-increment: rank; padding-block: 5px; }
 li::before { content: counter(rank); font-variant-numeric: tabular-nums; color: var(--muted); } li span { flex: 1; overflow-wrap: anywhere; } li small { font-variant-numeric: tabular-nums; }
-@media (max-width: 720px) { .paired .workspace { grid-template-columns: 1fr; gap: 24px; } .drop { min-height: 240px; } }
+@screen md { .paired .workspace { grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr); gap: 32px; } }
 .waiting { padding: 20px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
-.steps { display: flex; gap: 0; }
+.steps { @apply flex gap-0; }
 .steps li { position: relative; flex: 1; display: grid; justify-items: center; gap: 6px; padding: 0; font-size: 13px; color: var(--muted); }
 .steps li::before { content: none; }
 .steps li:not(:last-child)::after { content: ''; position: absolute; top: 11px; left: calc(50% + 16px); width: calc(100% - 32px); border-top: 1px solid var(--line); }
 .steps .marker { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 50%; font-variant-numeric: tabular-nums; }
 .steps .reached { color: var(--accent); } .reached .marker { background: var(--selection); border-color: currentColor; }
 .steps [aria-current=step] { font-weight: 650; } .steps [aria-current=step] .marker { background: var(--accent); color: var(--panel); border-color: transparent; }
-.waiting-copy { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); } .waiting-copy p { margin-top: 4px; color: var(--muted); }
-.waiting-copy h2 { display: flex; align-items: center; gap: 8px; }
-@media (max-width: 720px) { .recognition:has(.waiting) .stage img { max-height: 40vh; } }
+.waiting-copy { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); } .waiting-copy p { @apply mt-1 text-muted; }
+.waiting-copy h2 { @apply flex items-center gap-2; }
+@screen lt-md { .recognition:has(.waiting) .stage img { max-height: 40vh; } }
 </style>

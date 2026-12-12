@@ -7,7 +7,7 @@ const model = defineModel<Settings>({ required: true });
 defineProps<{ history?: boolean; solo?: boolean }>();
 </script>
 <template>
-  <div class="room-settings"><h3>题图</h3>
+  <div class="room-settings grid min-w-0 self-start gap-2 sm:gap-3"><h3>题图</h3>
     <FaceDisplayMode :crop-only="history" :model-value="model" @update:model-value="value => model = { ...model, ...value }" />
     <h3>局数与时间</h3><GameRoundLimit :limit="model.round_limit" :single-life="model.single_life" :allow-life="!history" @change="(round_limit, single_life) => model = { ...model, round_limit, single_life }" />
     <div class="timing">
@@ -19,12 +19,8 @@ defineProps<{ history?: boolean; solo?: boolean }>();
   </div>
 </template>
 <style scoped>
-.room-settings { display: grid; align-self: start; gap: 12px; border: 0; padding: 0; min-width: 0; margin: 0; }
 h3 { font-size: 16px; margin: 6px 0 0; }
 .timing { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); align-items: end; gap: 12px; }
-label { display: grid; gap: 4px; }
-.display span { display: flex; align-items: center; gap: 8px; min-height: 44px; }
-@media (max-width: 599px) {
-  .room-settings { gap: 8px; }
-}
+label { @apply grid gap-1; }
+.display span { @apply flex items-center gap-2 min-h-11; }
 </style>

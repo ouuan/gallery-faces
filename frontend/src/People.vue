@@ -484,6 +484,31 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
 </template>
 
 <style scoped>
+.selected-tags {
+  @apply flex flex-wrap gap-1.5;
+}
+.reference-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 16px 0;
+}
+.reference-grid img {
+  width: 120px;
+  height: 120px;
+  object-fit: contain;
+  background: var(--bg);
+}
+.reference-grid > div {
+  @apply flex flex-col gap-2;
+}
+.reference-target {
+  @apply min-w-6 min-h-6 cursor-pointer;
+}
+.reference-target.chosen {
+  border-width: 4px;
+  background: rgba(36, 94, 199, 0.25);
+}
 .people-tab { border: 0; padding: 0; color: inherit; background: none; font: inherit; }
 .group-toggle {
   display: flex;
@@ -503,10 +528,9 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
 .group-toggle:hover { background: var(--bg); }
 .group-count { color: var(--muted); font-size: 13px; font-weight: 400; }
 
-@media (max-width: 640px) {
+@screen lt-sm {
   .person-row {
-    flex-wrap: wrap;
-    gap: 12px;
+    @apply flex-wrap gap-3;
   }
   .person-row .grow {
     flex-basis: calc(100% - 110px);
@@ -520,7 +544,7 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
   opacity: 0.4;
 }
 
-.group-color { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; }
+.group-color { @apply flex flex-wrap items-center gap-x-2.5; }
 .group-color > :deep(.v-binder-follower-container) { flex: 0 0 100%; min-width: 0; }
 .group-color :deep(.n-color-picker-panel) { max-width: 100%; }
 .group-color :deep(.n-color-picker-pallete) { height: min(180px, 28dvh); }

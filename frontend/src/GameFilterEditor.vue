@@ -33,17 +33,17 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
 
 <style scoped>
 .game-filters { min-width: 0; container-type: inline-size; }
-@media (max-width: 700px) { .game-filters { border-block-start: 1px solid var(--line); } }
+@screen lt-md { .game-filters { border-block-start: 1px solid var(--line); } }
 .filter-toggle { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 48px; padding: 4px 0; border: 0; background: none; color: var(--text); text-align: start; }
 .filter-toggle strong { flex: none; font-size: 16px; }
-.filter-toggle span { margin-inline-start: auto; color: var(--muted); text-align: end; }
-.filter-toggle svg { flex: none; color: var(--muted); }
+.filter-toggle span { @apply ms-auto text-muted text-end; }
+.filter-toggle svg { @apply flex-none text-muted; }
 .filter-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
 .game-filters :deep(.filters) { gap: 16px 32px; padding-block: 8px 20px; }
 .game-filters :deep(legend) { margin-bottom: 6px; }
 @container (min-width: 38rem) {
   .game-filters :deep(.filters) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-  .game-filters :deep(.date-bounds) { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 32px; }
+  .game-filters :deep(.date-bounds) { @apply col-span-full grid grid-cols-2 gap-y-1 gap-x-8; }
   .game-filters :deep(.date-field) { margin: 0; }
   .game-filters :deep(.date-range-hint) { grid-column: 1 / -1; }
 }

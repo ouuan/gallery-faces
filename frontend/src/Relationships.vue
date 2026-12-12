@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { breakpoint } from './breakpoints';
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch, watchPostEffect } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { NAlert, NButton, NDrawer, NDrawerContent, NSelect, useMessage } from 'naive-ui';
@@ -33,7 +34,7 @@ const camera = useGraphCamera(viewport);
 const { zoom, offset, dragging, moving } = camera;
 const motionCanvas = ref<HTMLCanvasElement>();
 const rankLimit = ref(20);
-const wideScreen = matchMedia('(min-width: 1000px)'), compact = ref(!wideScreen.matches);
+const wideScreen = matchMedia(`(width >= ${breakpoint.lg})`), compact = ref(!wideScreen.matches);
 const sheet = shallowRef<ReturnType<typeof viewportRelations> | null>(null), sheetEdge = shallowRef<Edge | null>(null);
 const backButton = ref<HTMLButtonElement>();
 let sourceRow: HTMLElement | null;
@@ -243,7 +244,7 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
           <div class="map-frame">
             <div ref="viewport" class="map-scroll" :class="{ dragging }" tabindex="0" aria-label="人物关系图画布，可拖动平移，滚轮或双指缩放"
               @pointerdown="camera.down" @pointermove="camera.pan" @pointerup="camera.up" @pointercancel="camera.up" @lostpointercapture="camera.up" @wheel.prevent="camera.wheel" @click.capture="camera.click">
-              <canvas v-show="useCanvas" ref="motionCanvas" class="motion-edges" aria-hidden="true" />
+              <canvas v-show="useCanvas" ref="motionCanvas" class="absolute inset-0 w-full h-full pointer-events-none" aria-hidden="true" />
               <svg v-if="width" width="100%" height="100%" role="group" aria-label="同框关系">
                 <g v-show="!useCanvas" :transform="useCanvas ? undefined : `translate(${offset.x} ${offset.y}) scale(${zoom})`"><g v-memo="[drawnLinks, selected, highlighted, palette, reducedMotion]">
                 <g v-for="link in drawnLinks" :key="link.edge.first + ':' + link.edge.second" class="edge" :opacity="reducedMotion ? undefined : link.boundaryOpacity" role="button" tabindex="0" :aria-label="`${name(link.edge.first)}与${name(link.edge.second)}，同框 ${link.edge.photos} 张${link.sharedNames ? `，共同分组：${link.sharedNames}` : ''}`" @click="selectEdge(link.edge)" @keydown.enter.prevent="selectEdge(link.edge)" @keydown.space.prevent="selectEdge(link.edge)">
@@ -298,12 +299,12 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
 
 <style scoped>
 .relationships { min-width: 0; }
-.heading, .map-foot, .detail-head, .zoom { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.heading-title, .heading-actions { display: flex; align-items: center; gap: 12px; }
+.heading, .map-foot, .detail-head, .zoom { @apply flex justify-between items-center gap-3; }
+.heading-title, .heading-actions { @apply flex items-center gap-3; }
 .heading-actions { gap: 6px; }.person-picker { width: 230px; margin-left: auto; }
-@media(max-width: 999px) {
+@screen lt-lg {
   .heading { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; }
-  .heading-title { grid-column: 1 / -1; flex-wrap: wrap; gap: 2px 12px; }.heading-title p { font-size: 14px; }
+  .heading-title { @apply col-span-full flex-wrap gap-y-0.5 gap-x-3; }.heading-title p { font-size: 14px; }
   .heading-actions { grid-column: 1; }.person-picker { width: min(100%, 30em); margin: 0; }
 }
 .heading, .loading-region { max-width: 1200px; }.heading { margin-bottom: 22px; }.heading p, .detail-head p { margin: 4px 0 0; }
@@ -311,25 +312,23 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
 h2 { font-size: 18px; margin: 0; }.map-frame { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; overflow: hidden; }
 .map-scroll { overflow: clip; height: 440px; touch-action: none; user-select: none; cursor: grab; }.map-scroll svg { display: block; }.node,.edge { cursor: pointer; }.map-scroll.dragging, .map-scroll.dragging * { cursor: grabbing; }.node text { font-size: 13px; fill: var(--text); font-weight: 600; stroke: var(--panel); stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; }
 .node:hover text,.node:focus text { fill: var(--accent); }.edge:hover .ink,.edge:focus .ink,.ink.chosen { stroke: var(--accent); opacity: 1; }
-.map-foot { min-height: 44px; border-top: 1px solid var(--line); padding: 0 8px 0 14px; color: var(--muted); font-size: 12px; }.zoom { font-variant-numeric: tabular-nums; gap: 0; }.zoom span { min-width: 38px; text-align: center; }
+.map-foot { min-height: 44px; border-top: 1px solid var(--line); padding: 0 8px 0 14px; color: var(--muted); font-size: 12px; }.zoom { @apply tabular-nums gap-0; }.zoom span { @apply min-w-9.5 text-center; }
 .zoom button { border: 0; background: transparent; color: var(--text); display: grid; place-items: center; min-width: 40px; height: 44px; }.zoom button:disabled { opacity: .35; cursor: default; }
 .zoom { flex-shrink: 0; }
 .pair-detail,.rank { margin-top: 16px; }.pair-detail { padding-bottom: 18px; border-bottom: 1px solid var(--line); }.rank .detail-head { margin-bottom: 8px; }.more { margin-top: 12px; }
-.sheet-heading { display: flex; align-items: center; gap: 10px; }.sheet-heading small { color: var(--muted); font-weight: 400; }.sheet-heading button { display: grid; place-items: center; min-height: 32px; min-width: 32px; }
+.sheet-heading { @apply flex items-center gap-2.5; }.sheet-heading small { @apply text-muted font-normal; }.sheet-heading button { @apply grid place-items-center min-h-8 min-w-8; }
 .sheet-body { --ranking-top: 0px; --ranking-bg: var(--panel); height: 100%; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px max(16px, env(safe-area-inset-bottom)); background: var(--panel); }
-@media(max-width: 720px) { .heading { margin-bottom: 16px; }.map-scroll { height: 400px; }.map-foot { gap: 6px; padding-left: 8px; } }
+@screen lt-md { .heading { margin-bottom: 16px; }.map-scroll { height: 400px; }.map-foot { @apply gap-1.5 pl-2; } }
 .edge line { vector-effect: non-scaling-stroke; }
 .map-scroll, .map-scroll svg { position: relative; }
-.motion-edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-@media (min-width: 1000px) {
+@screen lg {
   .relationships { height: calc(100dvh - var(--site-header-height)); min-height: 420px; display: flex; flex-direction: column; padding: 18px 24px 0; }
-  .relationships .heading { max-width: none; margin-bottom: 12px; }
-  .relationships .heading { justify-content: flex-start; }
+  .relationships .heading { max-width: none; margin-bottom: 12px; justify-content: flex-start; }
   :global(.relationships + .site-footer) { margin-top: 16px; }
   .relationships .loading-region { flex: 1; max-width: none; min-height: 0; }
   .workspace { display: grid; grid-template-columns: minmax(0, 1fr) clamp(340px, 30vw, 500px); gap: 24px; height: 100%; }
-  .map-pane, .map-frame { display: flex; flex-direction: column; min-height: 0; }
-  .map-frame, .map-scroll { flex: 1; min-height: 0; }
+  .map-pane, .map-frame { @apply flex flex-col min-h-0; }
+  .map-frame, .map-scroll { @apply flex-1 min-h-0; }
   .map-foot { flex-shrink: 0; }
   .inspector { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; border-left: 1px solid var(--line); padding: 0 8px 16px 16px; }
   .inspector > :first-child { margin-top: 0; }

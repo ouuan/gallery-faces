@@ -37,6 +37,6 @@ onMounted(async () => {
 <style>
 .site-announcements .n-notification-main { max-height: calc(100dvh - 48px); overflow-wrap: anywhere; }
 .site-announcements .n-notification-main__header { overflow: auto; max-height: 25dvh; flex-shrink: 0; }
-.site-announcements .n-notification-main__content { overflow: auto; overscroll-behavior: contain; }
-.site-announcements .n-notification-main-footer { flex-shrink: 0; gap: 8px; }
+.site-announcements .n-notification-main__content { @apply overflow-auto overscroll-contain; }
+.site-announcements .n-notification-main-footer { @apply shrink-0 gap-2; }
 </style>

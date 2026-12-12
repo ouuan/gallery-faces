@@ -29,3 +29,9 @@ const scope = defineModel<FeedScope>('scope', { required: true });
     </div>
   </fieldset>
 </template>
+
+<style scoped>
+.feed-platforms {
+  @apply flex flex-wrap gap-y-1 gap-x-6;
+}
+</style>

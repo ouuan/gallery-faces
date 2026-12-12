@@ -191,7 +191,7 @@ async function submit() {
 </template>
 
 <style scoped>
-.publisher-toolbar, .publisher-actions, .publisher-references li { display: flex; align-items: center; gap: 12px; }
+.publisher-toolbar, .publisher-actions, .publisher-references li { @apply flex items-center gap-3; }
 .publisher-toolbar { flex-wrap: wrap; margin: 16px 0; }
 .publisher-toolbar .n-input { flex: 1 1 108px; max-width: 320px; }
 .publisher-toolbar .n-radio-group { flex: none; }
@@ -201,7 +201,7 @@ async function submit() {
 .publisher-list { margin: 16px 0 0; }
 .publisher-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .publisher-list li.is-selected { background: color-mix(in srgb, var(--accent) 4%, var(--bg)); }
-.publisher-list li > .n-checkbox { min-height: 44px; align-items: center; }
+.publisher-list li > .n-checkbox { @apply min-h-11 items-center; }
 @container publisher-list (max-width: 24rem) {
   .publisher-list li { grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; }
   .publisher-list .publisher-actions { grid-column: 2; justify-self: start; }
@@ -213,10 +213,10 @@ async function submit() {
 .publisher-dialog strong, .publisher-targets { overflow-wrap: anywhere; }
 .publisher-dialog .n-alert { margin-top: 12px; }
 .publisher-rule { padding: 0; border: 0; margin: 20px 0 0; }
-.publisher-rule legend { font-weight: 600; margin-bottom: 8px; }
+.publisher-rule legend { @apply font-semibold mb-2; }
 .publisher-rule .n-checkbox { margin-right: 16px; }
 .publisher-references li { margin: 8px 0; }
-.publisher-references img { width: 48px; height: 48px; object-fit: contain; }
-@media (max-width: 640px) { .publisher-toolbar { gap: 8px; } .publisher-toolbar :deep(.n-radio-button) { padding-inline: 7px; } }
-@media (pointer: coarse) { .publisher-rule .n-checkbox { min-height: 44px; display: inline-flex; align-items: center; } }
+.publisher-references img { @apply w-12 h-12 object-contain; }
+@screen lt-sm { .publisher-toolbar { gap: 8px; } .publisher-toolbar :deep(.n-radio-button) { padding-inline: 7px; } }
+@media (pointer: coarse) { .publisher-rule .n-checkbox { @apply min-h-11 inline-flex items-center; } }
 </style>

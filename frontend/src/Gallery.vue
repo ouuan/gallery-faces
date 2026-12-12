@@ -197,10 +197,10 @@ onUnmounted(() => {
         @clear="apply(clearFilters(filter), false)"
       />
     </aside>
-    <div class="gallery-content loading-region" :aria-busy="loading">
+    <div class="gallery-content loading-region @container/gallery" :aria-busy="loading">
       <LoadingOverlay :show="loading && !cursor" label="正在加载照片" />
       <div class="gallery-toolbar">
-        <div class="gallery-heading">
+        <div>
           <h1>照片库</h1>
           <p v-if="scopeNames">{{ relationScope.required_exact ? '仅限同框' : '必须入镜' }}：{{ scopeNames }} <button class="text-button" @click="apply(filter, false)">移除</button></p>
           <p class="muted">
@@ -321,3 +321,225 @@ onUnmounted(() => {
   <DetailDialogs :photos="photos" :query="galleryQuery" @present="photoDialogPresent = $event" />
   <router-view />
 </template>
+
+<style scoped>
+.gallery-toolbar {
+  @apply mb-7 flex flex-col items-start justify-between gap-4 sm:gap-5 lg:flex-row lg:items-center;
+}
+.gallery-toolbar p {
+  margin-top: 4px;
+}
+.gallery-selection {
+  position: sticky;
+  top: 64px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  padding: 12px 0;
+  margin-bottom: 20px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.selection-summary {
+  display: flex;
+  flex: 1 1 240px;
+  flex-direction: column;
+  font-variant-numeric: tabular-nums;
+}
+.selection-summary .hint {
+  margin-top: 4px;
+}
+.selection-actions {
+  @apply flex flex-wrap gap-2;
+}
+.selection-feedback {
+  flex-basis: 100%;
+  margin: 0;
+}
+.photo-preview {
+  position: relative;
+  display: block;
+  border-radius: 4px;
+}
+.photo-selection-mark {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 2px solid var(--muted);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--panel);
+}
+.photo-selected .photo-preview {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.photo-selected .photo-selection-mark {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.toolbar-actions,
+.gallery-buttons,
+.gallery-view-controls {
+  @apply flex gap-2.5;
+}
+.toolbar-actions {
+  margin-left: auto;
+}
+.gallery-buttons {
+  flex-shrink: 0;
+}
+.gallery-download :deep(.n-button__content) {
+  gap: 6px;
+}
+.toolbar-actions :deep(.n-select) {
+  width: 116px;
+}
+.photo-grid.justified {
+  @apply flex flex-wrap gap-4;
+}
+.photo-card {
+  align-self: start;
+  padding: 0;
+  border: 0;
+  text-align: left;
+  background: none;
+  color: var(--text);
+  min-width: 0;
+  display: block;
+}
+.justified .photo-card {
+  flex: var(--ratio) 1 calc(var(--ratio) * 200px);
+  max-width: 48%;
+}
+.justified .photo-card img {
+  height: 220px;
+  object-fit: contain;
+  background: var(--panel);
+}
+.photo-card img {
+  width: 100%;
+  display: block;
+  border-radius: 4px;
+}
+.photo-meta {
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 0 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.photo-meta strong {
+  font-size: 14px;
+  color: var(--text);
+  font-weight: 550;
+}
+.photo-card:hover img {
+  filter: brightness(0.94);
+}
+.photo-card:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.photo-grid.square {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.square img {
+  aspect-ratio: 1;
+  object-fit: cover;
+  height: auto;
+}
+.photo-grid.masonry {
+  --masonry-columns: 3;
+  --masonry-gap: 16px;
+  position: relative;
+  column-gap: var(--masonry-gap);
+}
+.masonry .photo-card {
+  position: absolute;
+  width: calc((100% - (var(--masonry-columns) - 1) * var(--masonry-gap)) / var(--masonry-columns));
+  left: var(--masonry-left, 0px);
+  top: var(--masonry-top, 0px);
+}
+.masonry img {
+  height: auto;
+  aspect-ratio: var(--ratio);
+}
+.load-more {
+  @apply flex justify-center p-8;
+  min-height: 108px;
+}
+@container gallery (min-width: 71rem) {
+  .justified .photo-card {
+    flex-basis: calc(var(--ratio) * 230px);
+  }
+  .justified .photo-card img {
+    height: 250px;
+  }
+  .photo-grid.square {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .photo-grid.masonry {
+    --masonry-columns: 4;
+  }
+}
+@screen lt-sm {
+  .toolbar-actions {
+    @apply w-full flex-wrap justify-end gap-2;
+  }
+  .gallery-buttons,
+.gallery-view-controls {
+    gap: 8px;
+  }
+  .gallery-view-controls {
+    flex: 1;
+    min-width: 208px;
+  }
+  .toolbar-actions :deep(.n-select) {
+    @apply flex-1 w-auto min-w-0;
+  }
+}
+@container gallery (width < theme('breakpoint.sm')) {
+  .photo-grid.justified {
+    gap: 12px;
+  }
+  .justified .photo-card {
+    flex: 1 1 calc(50% - 12px);
+    max-width: calc(50% - 6px);
+  }
+  .justified .photo-card img {
+    height: 170px;
+  }
+  .photo-grid.square {
+    @apply grid-cols-2 gap-3;
+  }
+  .photo-grid.masonry {
+    --masonry-columns: 2;
+    --masonry-gap: 12px;
+  }
+  .photo-meta {
+    font-size: 11px;
+  }
+  .photo-meta strong {
+    font-size: 13px;
+  }
+}
+@container gallery (max-width: 28rem) {
+  .gallery-download {
+    @apply w-11 p-0;
+  }
+  .gallery-download-label {
+    display: none;
+  }
+}
+</style>

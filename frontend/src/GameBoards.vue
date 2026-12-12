@@ -62,21 +62,16 @@ const boardQuery = (board: Board) => ruleQuery(board.settings, fromQuery(board.f
   </main>
 </template>
 <style scoped>
-.boards { width: min(100%, 960px); margin-inline: auto; padding: 20px 28px 40px; display: grid; align-content: start; gap: 20px; }
-header, .board-row, .board-actions { display: flex; align-items: baseline; justify-content: space-between; gap: 0 16px; flex-wrap: wrap; }
+.boards { width: min(100%, 960px); margin-inline: auto; @apply grid content-start gap-4 px-4 pt-2 pb-7 sm:gap-5 sm:px-7 sm:pt-5 sm:pb-10; }
+header, .board-row, .board-actions { @apply flex items-baseline justify-between gap-y-0 gap-x-4 flex-wrap; }
 header, article, .scope-filter { border-bottom: 1px solid var(--line); }
 .scope-filter { padding-bottom: 16px; }
 article { padding-block: 8px 12px; }
 .board-info { flex: 1 1 24rem; min-width: 0; display: grid; gap: 8px; }
 .current-board { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 16px; }
-.current-board .share-code { margin-top: calc(4px - var(--qr-quiet-zone)); }
 .current-board .board-info > a { justify-self: start; }
-.board-actions { align-items: center; font-variant-numeric: tabular-nums; }
+.board-actions { @apply items-center tabular-nums w-full sm:w-auto; }
 .board-actions span { color: var(--muted); }
 h2 { font-size: 1.1rem; }
-a { display: inline-flex; min-height: 44px; align-items: center; }
-@media (max-width: 599px) {
-  .boards { padding: 8px 16px 28px; gap: 16px; }
-  .board-actions { width: 100%; }
-}
+a { @apply inline-flex min-h-11 items-center; }
 </style>

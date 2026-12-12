@@ -80,7 +80,7 @@ test("pagination adapts to width", async ({ page }) => {
   });
   await page.goto("/admin/review?state=all&page=10");
   const nav = page.getByRole("navigation", { name: "审核分页" });
-  for (const [width, slots] of [[320, 5], [640, 5], [641, 9], [1280, 9]]) {
+  for (const [width, slots] of [[320, 5], [639, 5], [640, 9]]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(nav.getByRole("button")).toHaveCount(slots + 2);
     const next = await nav.getByRole("button", { name: "下一页" }).boundingBox();

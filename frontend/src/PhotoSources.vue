@@ -36,9 +36,9 @@ function coauthorLabel(coauthor: { username: string; full_name?: string | null }
 }
 </script>
 <template>
-    <section class="detail-sources" aria-label="图片来源">
-      <div class="sources-heading"><h2 class="detail-sources-heading">来源 · {{ detail.source_count }}</h2>
-        <n-button v-if="compareVersion && versions.size > 1" text type="primary" class="compare-entry" aria-haspopup="dialog" @click="compareVersion()">对比来源图片（{{ versions.size }}）</n-button>
+    <section aria-label="图片来源">
+      <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1"><h2 class="detail-sources-heading">来源 · {{ detail.source_count }}</h2>
+        <n-button v-if="compareVersion && versions.size > 1" text type="primary" class="min-h-11" aria-haspopup="dialog" @click="compareVersion()">对比来源图片（{{ versions.size }}）</n-button>
       </div>
       <div v-for="source in detail.sources" :key="source.id" class="source-block">
         <header class="source-header">
@@ -52,7 +52,7 @@ function coauthorLabel(coauthor: { username: string; full_name?: string | null }
             <span v-if="source.images?.length" class="source-resolution">
               <span aria-hidden="true">·</span>
               <span><template v-for="(resolution, index) in resolutions(source)" :key="resolution.id">
-                <template v-if="index">、</template><button v-if="resolution.comparable" type="button" class="resolution-link" aria-haspopup="dialog"
+                <template v-if="index">、</template><button v-if="resolution.comparable" type="button" class="border-0 bg-transparent p-0 text-accent underline underline-offset-3" aria-haspopup="dialog"
                   :aria-label="`对比默认版本与 ${resolution.label}`" @click="compareVersion?.(resolution.id)">{{ resolution.label }}</button><template v-else>{{ resolution.label }}</template>
               </template></span>
             </span>
@@ -66,8 +66,51 @@ function coauthorLabel(coauthor: { username: string; full_name?: string | null }
       </div>
     </section>
 </template>
+
 <style scoped>
-.sources-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
-.compare-entry { min-height: 44px; }
-.resolution-link { padding: 0; border: none; background: none; color: var(--accent); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.detail-sidebar .source-title-link {
+  @apply inline-flex max-w-full items-center gap-1 min-h-11;
+}
+.detail-sidebar .source-title-link span {
+  min-width: 0;
+}
+.detail-sidebar .detail-sources-heading {
+  font-size: 16px;
+}
+.detail-sidebar .source-block {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.detail-sidebar .source-header {
+  @apply grid gap-0;
+}
+.source-header h3 { @apply flex items-center gap-1; }
+.source-header h3 .source-title-link { min-width: 0; }
+.detail-sidebar .source-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.detail-sidebar .source-resolution {
+  @apply inline-flex items-baseline gap-2 min-w-0;
+}
+.detail-sidebar .source-meta time {
+  white-space: nowrap;
+}
+.detail-sidebar .source-coauthors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.detail-sidebar .source-coauthors strong {
+  @apply text-ink font-semibold;
+}
 </style>

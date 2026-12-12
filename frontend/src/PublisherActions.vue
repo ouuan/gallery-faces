@@ -26,7 +26,7 @@ const options = [
 </template>
 
 <style scoped>
-.publisher-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.publisher-actions { @apply flex flex-wrap items-center gap-2; }
 .publisher-actions a:hover { text-decoration: none; }
 .publisher-direct { display: none; }
 @container publisher-list (min-width: 40rem) {

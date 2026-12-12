@@ -87,16 +87,11 @@ async function start() {
   <n-button :disabled="disabled || submitting || restoring || job?.status === 'building'" @click="start">
     <template #icon><Download /></template>{{ submitting ? '正在提交…' : restoring ? '正在查询导出任务…' : job?.status === 'building' ? `正在生成 ${job.done} / ${job.total}` : `导出${scope}` }}
   </n-button>
-  <span v-if="job?.status === 'ready'" role="status" class="download-ready">审核包已就绪 ·
-    <a :href="download" download target="_blank" rel="noopener" title="未开始或中断时可重试；未下载的文件保留一小时">手动下载</a>
+  <span v-if="job?.status === 'ready'" role="status" class="text-[13px] text-muted">审核包已就绪 ·
+    <a class="inline-flex min-h-11 items-center" :href="download" download target="_blank" rel="noopener" title="未开始或中断时可重试；未下载的文件保留一小时">手动下载</a>
   </span>
   <span v-if="error || job?.status === 'failed' || job?.status === 'expired'" role="alert" class="error-text">
     {{ error || job?.error || '审核包不可用，请重新导出' }}
     <n-button v-if="restoring || job?.status === 'building' || job?.status === 'ready'" @click="check">重试查询</n-button>
   </span>
 </template>
-
-<style scoped>
-.download-ready { color: var(--muted); font-size: 13px; }
-.download-ready a { display: inline-flex; min-height: 44px; align-items: center; }
-</style>

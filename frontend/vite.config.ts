@@ -1,8 +1,9 @@
 import { defineConfig } from "vitest/config";
 import vue from "@vitejs/plugin-vue";
+import UnoCSS from "unocss/vite";
 import { feedHref, fromQuery } from './src/filters.ts';
 export default defineConfig(({ mode, command }) => ({
-  plugins: [vue(), {
+  plugins: [UnoCSS(), vue(), {
     name: 'edition-html',
     transformIndexHtml: { order: "pre", async handler(html, context) {
       if (command === 'serve') {

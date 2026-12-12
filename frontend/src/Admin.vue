@@ -423,7 +423,7 @@ onUnmounted(() => {
         <TaskTable v-if="tasks.length" :tasks="tasks" :loading="tasksLoading" :pending-actions="pendingActions" @action="taskAction" />
         <nav
           v-if="taskTotal > 0"
-          class="task-pagination"
+          class="flex items-center gap-3 flex-wrap justify-between mt-5 tabular-nums"
           aria-label="任务记录分页"
         >
           <span class="muted">共 {{ taskTotal }} 条 · 每页 {{ taskPageSize }} 条</span>
@@ -496,7 +496,7 @@ onUnmounted(() => {
               @click="rematchBelowThreshold">重新匹配低于阈值的图片</n-button>
           </div>
           <p class="hint">两项操作均使用已保存的设置。应用直接采用已有候选，每次最多 200 张图片；重新匹配则用最新参考库复查低于阈值的自动认定</p>
-          <div v-if="appliedMatches" class="match-result">
+          <div v-if="appliedMatches">
             <p role="status">本次已应用 {{ appliedMatches.faces }} 张人脸，涉及 {{ appliedMatches.image_ids.length }} 张图片<span v-if="appliedMatches.has_more">。仍有达标图片，再次点击可继续应用</span></p>
             <div v-if="appliedMatches.image_ids.length" class="match-links" aria-label="本批图片审核链接">
               <router-link v-for="id in appliedMatches.image_ids" :key="id" :to="{ path: '/admin/review', query: { state: 'image', image: id } }">#{{ id }}</router-link>
@@ -553,45 +553,98 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.match-actions, .match-links { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
-.match-links { max-height: 15rem; overflow-y: auto; }
-.import-dates { display: grid; gap: 8px; margin-block: 16px; }
-.import-dates :is(.inline-form, .field-label, .hint) { margin: 0; }
-.task-filters {
+.login {
+  max-width: 440px;
+  margin: 10vh auto;
+  padding: 28px;
+}
+.login > p {
+  margin: 12px 0 24px;
+}
+.login > a {
+  @apply block mt-6;
+}
+.admin-shell {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)) auto;
-  align-items: flex-end;
+  grid-template-columns: 192px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.admin-content {
+  @apply px-4 py-6 sm:px-6 lg:px-9 lg:py-7;
+  max-width: 1400px;
+  min-width: 0;
+  width: 100%;
+}
+.admin-content > h1 {
+  margin-bottom: 24px;
+}
+.intro {
+  @apply text-muted mb-6;
+}
+.import-form {
+  margin-bottom: 32px;
+}
+.import-result {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.admin-content > :deep(h2) {
+  @apply mt-8 mb-4;
+}
+.settings-form {
+  max-width: 560px;
+}
+.settings-form :deep(h2) {
+  margin: 32px 0 12px;
+}
+.settings-form :deep(.n-input-number) {
+  max-width: 240px;
+}
+.duplicates-shell {
+  @apply flex-1 min-h-0;
+}
+.duplicates-shell .admin-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 16px 24px;
   gap: 12px;
 }
+.duplicates-shell .admin-content > h1 { margin: 0; }
+@media (width >= theme('breakpoint.md')) and (height <= theme('verticalBreakpoint.compact')) {
+  .admin-shell { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+}
+@screen lt-md {
+  .admin-shell { grid-template-columns: minmax(0, 1fr); }
+}
+@media (width < theme('breakpoint.md')), (height <= theme('verticalBreakpoint.compact')) {
+  .duplicates-shell .admin-content { padding: 8px 16px; gap: 8px; }
+  .duplicates-shell .admin-content > h1 { display: none; }
+}
+.initial-loading { @apply relative flex-1 min-h-0; }
+.match-actions, .match-links { @apply flex items-center flex-wrap gap-y-2 gap-x-3; }
+.match-links { max-height: 15rem; overflow-y: auto; }
+.import-dates { @apply grid gap-2 my-4; }
+.import-dates :is(.inline-form, .field-label, .hint) { margin: 0; }
+.task-filters {
+  @apply grid grid-cols-2 items-end gap-2 mb-3 sm:gap-3 sm:mb-0;
+}
+@screen sm { .task-filters { grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)) auto; } }
 .task-heading { display: flex; align-items: center; flex-wrap: wrap; min-height: 44px; gap: 8px; margin: 24px 0 12px; }
 .task-heading h2 { margin: 0; }
-.task-heading > span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.task-heading > span { @apply text-muted tabular-nums; }
 .task-heading > button { margin-inline-start: auto; }
-.task-filters > .n-checkbox { min-height: 44px; align-items: center; justify-self: start; }
+.task-filters > .n-checkbox { @apply min-h-11 items-center justify-self-start; }
 .task-filters :deep(.n-base-selection-tags) { flex-wrap: nowrap; }
 .task-filters :deep(.n-base-selection) { min-height: 44px; }
 .task-filters :deep(.n-tree-select .n-base-selection) { --n-height: 44px !important; }
-.task-filters :deep(.n-base-selection-tag-wrapper:first-child), .task-filters :deep(.n-tag__content) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.task-filters :deep(.n-base-selection-tag-wrapper:first-child), .task-filters :deep(.n-tag__content) { @apply min-w-0 overflow-hidden text-ellipsis; }
 .task-filters .field-label {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-}
-@media (max-width: 640px) {
-  .task-filters {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    margin-bottom: 12px;
-  }
-}
-.task-pagination {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  margin-top: 20px;
-  font-variant-numeric: tabular-nums;
+  @apply flex-1 min-w-0 m-0;
 }
 </style>

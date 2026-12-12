@@ -58,7 +58,7 @@ useReviewShortcuts({
             :disabled="disabled" :formatted-value="photo ? dayLabel(day) : null" :is-date-disabled="outsideRange" @update:formatted-value="select(dayNumber($event))" />
         </label>
         <n-button quaternary circle aria-label="后一天" title="后一天" :disabled="disabled || day >= last" @click="select(day + 1)"><ChevronRight :size="20" /></n-button></div>
-      <div class="timeline"><input type="range" aria-label="猜测日期" :aria-valuetext="photo ? dayLabel(day) : undefined" :min="first" :max="last" step="1" :value="day" :disabled="disabled || first === last" @input="select(($event.target as HTMLInputElement).valueAsNumber)" />
+      <div class="relative"><input type="range" aria-label="猜测日期" :aria-valuetext="photo ? dayLabel(day) : undefined" :min="first" :max="last" step="1" :value="day" :disabled="disabled || first === last" @input="select(($event.target as HTMLInputElement).valueAsNumber)" />
         <div v-if="correct" class="timeline-marks" aria-hidden="true"><Circle class="guess-mark" :size="12" :style="{ left: timelinePosition(day) }" /><Flag class="date-mark" :size="14" :style="{ left: timelinePosition(dayNumber(correct)) }" /></div></div>
       <div class="bounds"><span>{{ photo?.first_date }}</span><span>{{ photo?.last_date }}</span></div>
       <div v-if="correct" class="result" role="status"><strong><Flag :size="15" aria-hidden="true" /> 最早来源：{{ correct }}</strong><span><Circle :size="13" aria-hidden="true" /> {{ unanswered ? '未答（按居中日期计）' : '你的猜测' }}：{{ dayLabel(day) }} · {{ difference(dayLabel(day), correct) }}</span><slot name="result" /></div>
@@ -69,27 +69,28 @@ useReviewShortcuts({
 </template>
 
 <style scoped>
+.result svg { vertical-align: middle; }
+.key-hint { display: inline-block; margin-inline: 5px; color: var(--muted); }
 .history-board { display: grid; grid-template-columns: minmax(0, 2fr) minmax(270px, 1fr); align-items: start; gap: 28px; }
 .picture { position: sticky; top: calc(var(--site-header-height) + 12px); display: grid; grid-template: 100% / 100%; place-items: center; container-type: size; height: 64svh; }
-.photo-frame { width: 100%; height: 100%; }
-.photo-frame.cropped { position: relative; height: auto; overflow: hidden; }
+.photo-frame { @apply w-full h-full; }
+.photo-frame.cropped { @apply relative h-auto overflow-hidden; }
 .cropped img { position: absolute; max-width: none; }
-.picture img { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
+.picture img { @apply w-full h-full object-contain min-h-0; }
 .controls { min-width: 0; }
-.date-step, .bounds { display: flex; align-items: center; justify-content: space-between; font-variant-numeric: tabular-nums; }
+.date-step, .bounds { @apply flex items-center justify-between tabular-nums; }
 .date-step { margin-top: 14px; }
-.timeline { position: relative; }
 .timeline-marks { position: absolute; inset: 0 8px; pointer-events: none; color: var(--accent); }
 .timeline-marks svg { position: absolute; } .guess-mark { top: calc(50% - 6px); transform: translateX(-50%); fill: var(--panel); } .date-mark { bottom: calc(50% + 4px); }
-.date-step button { width: 44px; height: 44px; }
+.date-step button { @apply w-11 h-11; }
 .date-picker { width: 148px; max-width: calc(100% - 88px); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 output { font-size: 22px; font-weight: 600; }
 input[type=range] { display: block; width: 100%; height: 44px; margin: 0; accent-color: var(--accent); }
 .bounds { min-height: 1lh; color: var(--muted); font-size: 13px; margin-bottom: 16px; }
-.result { display: grid; gap: 4px; padding-bottom: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-@media (max-width: 768px) and (orientation: portrait), (max-width: 599px) {
-  .history-board { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.result { display: grid; gap: 4px; padding: 12px 16px; background: var(--selection); color: var(--accent); border-radius: 8px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+@media (width < theme('breakpoint.md')) and (orientation: portrait), (width < theme('breakpoint.sm')) {
+  .history-board { @apply grid-cols-1 gap-3; }
   .picture { position: relative; top: auto; width: 100%; height: clamp(9rem, calc(100svh - 24rem), 46svh); }
   .date-step { margin-top: 4px; }
 }

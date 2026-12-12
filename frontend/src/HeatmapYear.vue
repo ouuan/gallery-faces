@@ -65,29 +65,24 @@ function move(event: KeyboardEvent) {
 </script>
 
 <template>
-  <section class="heat-year" :aria-labelledby="`year-${year}`">
-    <h2 :id="`year-${year}`">{{ year }} 年</h2>
-    <div ref="calendar" class="year-scroll" @pointerover="preview = eventDate($event)" @pointerleave="preview = ''"
+  <section class="heat-year border-t border-line pt-5 pb-3" :aria-labelledby="`year-${year}`">
+    <h2 class="mb-3" :id="`year-${year}`">{{ year }} 年</h2>
+    <div ref="calendar" class="year-scroll overflow-x-auto" @pointerover="preview = eventDate($event)" @pointerleave="preview = ''"
       @focusin="focusDate = preview = eventDate($event)" @focusout="preview = ''" @click="eventDate($event) && (pinned = eventDate($event))" @keydown="move">
       <n-heatmap :data="series" :first-day-of-week="0" :minimum-color="scale[0].color" :active-colors="activeColors" :show-color-indicator="false"
         :x-gap="3" :y-gap="3" :theme-overrides="{ rectSizeMedium: 'var(--day-size)' }" />
     </div>
-    <div ref="details" class="year-details"><strong>{{ active || '全年合计' }}</strong><span>{{ counts?.new_photos ?? 0 }} 张新照片 · {{ counts?.posts ?? 0 }} 条帖子</span>
-      <router-link v-if="pinned && active === pinned" :to="{ path: '/', query: dayQuery(filter, pinned) }">查看图库<ArrowUpRight :size="15" aria-hidden="true" /></router-link>
+    <div ref="details" class="heatmap-meta min-h-11"><strong class="text-ink">{{ active || '全年合计' }}</strong><span>{{ counts?.new_photos ?? 0 }} 张新照片 · {{ counts?.posts ?? 0 }} 条帖子</span>
+      <router-link v-if="pinned && active === pinned" class="inline-flex min-h-11 items-center gap-0.5" :to="{ path: '/', query: dayQuery(filter, pinned) }">查看图库<ArrowUpRight :size="15" aria-hidden="true" /></router-link>
     </div>
   </section>
 </template>
 
 <style scoped>
-.heat-year { padding-block: 20px 12px; border-top: 1px solid var(--line); }
-.heat-year h2 { margin: 0 0 12px; }
-.year-scroll { --day-size: 14px; overflow-x: auto; scrollbar-width: thin; }
+.year-scroll { --day-size: 21px; scrollbar-width: thin; }
+@screen md { .year-scroll { --day-size: 14px; } }
 .year-scroll :deep(table) { width: max-content; }
 .year-scroll :deep(.outside) { background: transparent; border: 1px dashed var(--line); }
 .year-scroll :deep([data-date]) { cursor: pointer; }
 .year-scroll :deep([data-date]:is(:hover, :focus-visible, [aria-pressed=true])) { outline: 2px solid var(--text); outline-offset: 1px; }
-.year-details { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; min-height: 44px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.year-details strong { color: var(--text); }
-.year-details a { display: inline-flex; align-items: center; gap: 2px; min-height: 44px; }
-@media (max-width: 720px) { .year-scroll { --day-size: 21px; } }
 </style>

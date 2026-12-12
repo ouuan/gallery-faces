@@ -5,25 +5,33 @@
 .challenge-page.history-challenge { --accent: #8b4c18; --selection: #fff1de; }
 [data-theme=dark] .challenge-page { --selection: #203250; --on-action: #17191d; }
 [data-theme=dark] .challenge-page.history-challenge { --accent: #f2b575; --selection: #382b21; }
-.challenge-page .game-heading { padding-block: 8px; }
 .challenge-page .game-heading h1, .challenge-page.boards h1 { display: flex; align-items: center; gap: 12px; font-size: clamp(1.55rem, 3vw, 2.4rem); letter-spacing: -.025em; }
 .game-heading h1 svg, .challenge-page.boards h1 svg { box-sizing: content-box; width: 1em; height: 1em; flex: none; padding: 9px; background: var(--selection); color: var(--accent); border-radius: 12px; }
-.game-nav { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 8px; }
-.game-nav a { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; color: var(--text); text-decoration: none; font-weight: 650; }
-.game-nav svg { width: 18px; }
-.game-nav a[aria-current=page] { background: var(--accent); color: var(--on-action); border-color: var(--accent); }
+.game-nav {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 8px;
+
+  a {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 46px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    color: var(--text);
+    text-decoration: none;
+    font-weight: 650;
+
+    &[aria-current=page] { background: var(--accent); color: var(--on-action); border-color: var(--accent); }
+  }
+
+  svg { width: 18px; }
+}
 .challenge-page .n-button--primary-type { --n-color: var(--accent) !important; --n-color-hover: color-mix(in srgb, var(--accent) 90%, var(--text)) !important; --n-color-pressed: var(--n-color-hover) !important; --n-color-focus: var(--accent) !important; --n-text-color: var(--on-action) !important; --n-text-color-hover: var(--on-action) !important; --n-text-color-focus: var(--on-action) !important; --n-text-color-pressed: var(--on-action) !important; --n-border: 1px solid var(--accent) !important; --n-border-hover: var(--n-border) !important; --n-border-focus: var(--n-border) !important; --n-border-pressed: var(--n-border) !important; }
-.launch-row .n-button { min-height: 46px; min-width: 9rem; font-weight: 650; } .launch-row .n-button__content { gap: 8px; }
-.challenge-page .round-bar { padding-block: 8px; }
-.round-icon { display: inline-block; width: 1em; height: 1em; vertical-align: -.1em; color: var(--accent); margin-inline-end: .35em; }
-.challenge-page .round-bar [role=timer], .challenge-page .grid-progress { color: var(--accent); font-weight: 650; }
 .challenge-page .game-picture, .challenge-page .history-board .picture { border-radius: 12px; background: var(--panel); }
-.challenge-page .game-options button { border-radius: 9px; min-height: 48px; }
-.challenge-page .report .measure { color: var(--accent); }
-.challenge-page .target-face { border-color: white; outline-color: #245ec7; }
-.challenge-page .game-options button { font-weight: 600; }
-.challenge-page .result { background: var(--selection); color: var(--accent); border-radius: 8px; padding: 12px 16px; }
-.challenge-page .result svg { vertical-align: middle; }
-.key-hint { display: inline-block; margin-inline: 5px; color: var(--muted); }
 .challenge-page .own-row { background: var(--selection); }
-@media (max-width: 599px) { .game-nav { gap: 5px; } .game-nav a { gap: 4px; } }
+@screen lt-sm { .game-nav { gap: 5px; } .game-nav a { gap: 4px; } }

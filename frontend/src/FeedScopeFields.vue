@@ -19,6 +19,6 @@ const keys = computed<(keyof FeedScope)[]>(() => props.platform === 'x' ? ['retw
 
 <style scoped>
 @media (pointer: coarse) {
-  .n-checkbox { min-height: 44px; align-items: center; }
+  .n-checkbox { @apply min-h-11 items-center; }
 }
 </style>

@@ -5,6 +5,7 @@ import App from "./App.vue";
 import Gallery from "./Gallery.vue";
 import { gameQrRoutes } from './game-qr-routes';
 const Admin = () => import("./Admin.vue");
+import "virtual:uno.css";
 import "./style.css";
 const router = createRouter({
   history: createWebHistory(),

@@ -13,7 +13,7 @@ watch(
 <template>
   <img
     v-if="referenceId && !failed"
-    class="avatar large"
+    class="avatar"
     :src="`/api/v1/admin/references/${referenceId}/crop`"
     :alt="`${name}的参考人脸`"
     loading="lazy"
@@ -21,14 +21,17 @@ watch(
   />
   <span
     v-else
-    class="avatar large"
+    class="avatar"
     role="img"
     :aria-label="failed ? '参考图无法加载' : '暂无参考图'"
     ><UserRound :size="24"
   /></span>
 </template>
+
 <style scoped>
 .avatar {
-  flex-shrink: 0;
+  @apply inline-flex size-11 shrink-0 items-center justify-center rounded-full object-cover text-accent;
+  background: var(--selection);
+  font-size: 20px;
 }
 </style>

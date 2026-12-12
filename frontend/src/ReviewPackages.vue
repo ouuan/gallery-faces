@@ -246,10 +246,10 @@ function externalSource(item: Suggestion) {
             :width="items[0].width" :height="items[0].height" :alt="`图片 #${items[0].image_id}`" :boxes="positions(items)" />
           <p class="hint">{{ items[0].width }} × {{ items[0].height }} px</p>
         </div>
-        <div class="suggestions">
+        <div class="min-w-0">
           <article v-for="(item, index) in items" :key="item.id" :aria-label="`${itemLabel(item)} #${item.id}`">
             <header class="item-heading">
-              <div class="proposal-title"><h4>{{ index + 1 }}. {{ kinds[item.proposal.kind] }}</h4>
+              <div class="flex items-baseline flex-wrap gap-y-1 gap-x-3"><h4>{{ index + 1 }}. {{ kinds[item.proposal.kind] }}</h4>
                 <span v-if="item.proposal.confidence" class="confidence" :class="item.proposal.confidence" title="Agent 对这条建议的判断，不是人脸匹配分数">
                   <component :is="confidenceTiers[item.proposal.confidence].icon" :size="16" aria-hidden="true" />Agent 置信度：{{ confidenceTiers[item.proposal.confidence].label }}
                 </span>
@@ -309,40 +309,38 @@ function externalSource(item: Suggestion) {
 
 <style scoped>
 .queue { display: grid; gap: 20px; container-type: inline-size; overflow-wrap: anywhere; }
-.queue-tools, .item-heading, .item-footer, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.queue-tools, .item-heading, .item-footer, .controls { @apply flex items-center flex-wrap gap-y-2 gap-x-3; }
 .queue-tools, .item-heading, .item-footer { justify-content: space-between; }
 .queue-tools .n-select { width: 124px; }
 .queue-tools .muted, .image-group small { font-size: 13px; color: var(--muted); font-weight: 400; }
 .selection-tools { padding: 12px 16px; border-radius: 6px; background: var(--selection); }
 .image-group { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 16px 24px; border-top: 1px solid var(--line); padding-top: 20px; }
-.image-column { display: grid; gap: 8px; }
-.image-column h3 { display: flex; align-items: baseline; gap: 12px; }
-.suggestions { min-width: 0; }
-article { display: grid; gap: 12px; }
+.image-column { @apply grid gap-2; }
+.image-column h3 { @apply flex items-baseline gap-3; }
+article { @apply grid gap-3; }
 article + article { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--line); }
 .item-heading h4 { font-size: 16px; margin: 0; }
-.proposal-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 .confidence { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted); }
-.confidence.high { color: var(--accent); font-weight: 600; }
+.confidence.high { @apply text-accent font-semibold; }
 .confidence.medium { color: var(--text); }
-.item-heading .n-checkbox, .face-options .n-radio { min-height: 44px; align-items: center; }
+.item-heading .n-checkbox, .face-options .n-radio { @apply min-h-11 items-center; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .change { display: grid; grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr); align-items: start; gap: 12px; margin: 0; padding: 12px 16px; border-radius: 4px; background: var(--panel); }
 .change dt, figcaption { color: var(--muted); font-size: 13px; }
 .change dd { margin: 4px 0 0; }
 .change div:last-child dd { font-weight: 600; }
-.change svg { align-self: center; width: 16px; color: var(--muted); }
+.change svg { @apply self-center w-4 text-muted; }
 .reason { white-space: pre-wrap; max-width: 72ch; }
 .queue p { margin: 0; }
-.references { display: flex; flex-wrap: wrap; gap: 12px; }
+.references { @apply flex flex-wrap gap-3; }
 .references figure { margin: 0; }
 .references img { display: block; width: 64px; height: 64px; object-fit: contain; background: var(--panel); border-radius: 4px; }
-.attachment { display: grid; gap: 8px; }
+.attachment { @apply grid gap-2; }
 .pagination { justify-content: center; }
 .confirm-scope p { overflow-wrap: anywhere; margin: 12px 0; }
 @container (min-width: 720px) {
   .image-group { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
-  .image-column { position: sticky; top: 88px; }
+  .image-column { @apply sticky top-22; }
 }
 @container (max-width: 400px) { .queue-tools > :last-child { margin-inline-start: auto; } }
 </style>

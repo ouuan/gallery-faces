@@ -52,14 +52,14 @@ function hide() { hovering.value = pinned.value = keyboard.value = false; }
 <style scoped>
 table { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
 th, td { padding: 5px 4px; border-bottom: 1px solid var(--line); text-align: center; vertical-align: middle; }
-th { position: sticky; top: 0; z-index: 1; padding-block: 8px; background: var(--ranking-bg, var(--bg)); color: var(--muted); font-size: 13px; font-weight: 500; }
-td:first-child { color: var(--muted); }td:not(:nth-child(2)) { width: 1%; white-space: nowrap; }th { white-space: nowrap; }
+th { @apply sticky top-0; z-index: 1; @apply py-2; background: var(--ranking-bg, var(--bg)); @apply text-muted; font-size: 13px; @apply font-medium; }
+td:first-child { color: var(--muted); }td:not(:nth-child(2)) { width: 1%; white-space: nowrap; }th { @apply whitespace-nowrap; }
 button { border: 0; background: transparent; color: inherit; }
 .pair, .count-columns { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 3px; }
 th .count-columns { min-width: max-content; }
 .pair { width: 100%; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); overflow-wrap: anywhere; padding: 5px 0; min-height: 36px; }.pair span:first-child { text-align: right; }.pair span:last-child { text-align: left; }.pair:hover { text-decoration: underline; }
-.pair.single { display: block; text-align: center; }
+.pair.single { @apply block text-center; }
 .score-help { display: block; margin-inline: auto; padding: 0; font: inherit; text-decoration: underline dotted; text-underline-offset: 3px; cursor: help; }.score-help::after { content: ''; position: absolute; inset: 0; }.score-help:hover,.score-help:focus-visible { color: var(--accent); }
 .score-tip { display: block; max-height: calc(50dvh - 2.5rem); overflow: auto; white-space: normal; line-height: 1.6; }
-@media (max-width: 999px) { th { top: var(--ranking-top, var(--site-header-height)); } }
+@screen lt-lg { th { top: var(--ranking-top, var(--site-header-height)); } }
 </style>

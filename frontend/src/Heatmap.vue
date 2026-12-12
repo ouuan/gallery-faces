@@ -51,15 +51,15 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
 <template>
   <main class="gallery-shell">
     <aside class="desktop-filters"><Filters :model-value="filter" @update:model-value="apply" @clear="apply(clearFilters(filter))" /></aside>
-    <div class="gallery-content heatmap">
-      <header class="heat-heading"><h1>热力图</h1><FilterDrawer button-class="mobile-filter" :model-value="filter" @apply="apply" /></header>
-      <div class="heat-tools">
+    <div class="gallery-content">
+      <header class="mb-4 flex items-center justify-between gap-3"><h1>热力图</h1><FilterDrawer button-class="mobile-filter" :model-value="filter" @apply="apply" /></header>
+      <div class="flex max-w-[1000px] flex-wrap items-center justify-between gap-x-6 gap-y-3 pb-5">
         <n-radio-group v-model:value="metric" aria-label="统计指标" role="radiogroup"><n-radio-button value="new_photos">新照片</n-radio-button><n-radio-button value="posts">帖子</n-radio-button></n-radio-group>
-        <div v-if="!loading && !error && range" class="heat-legend" role="group" :aria-label="metric === 'posts' ? '帖子数图例' : '新照片数图例'">
-          <span v-for="band in scale" :key="band.end"><i aria-hidden="true" :style="{ backgroundColor: band.color }" />{{ band.label }}</span>
+        <div v-if="!loading && !error && range" class="heatmap-meta" role="group" :aria-label="metric === 'posts' ? '帖子数图例' : '新照片数图例'">
+          <span v-for="band in scale" :key="band.end" class="flex items-center gap-1"><i class="size-3 rounded-[2px]" aria-hidden="true" :style="{ backgroundColor: band.color }" />{{ band.label }}</span>
         </div>
       </div>
-      <div class="heat-results loading-region" :aria-busy="loading">
+      <div class="loading-region min-h-[180px] max-w-[1000px]" :aria-busy="loading">
         <LoadingOverlay v-if="loading" show center label="正在加载热力图" />
         <n-alert v-else-if="error" type="error" title="无法显示热力图">{{ error }} <button v-if="!rangeError(filter.start, filter.end)" class="text-button" @click="load">重试</button></n-alert>
         <template v-else-if="range">
@@ -71,13 +71,3 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
     </div>
   </main>
 </template>
-
-<style scoped>
-.heat-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
-.heat-tools { max-width: 1000px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; padding-bottom: 20px; }
-.heat-legend, .heat-legend span { display: flex; align-items: center; }
-.heat-legend { flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.heat-legend span { gap: 4px; }
-.heat-legend i { width: 12px; height: 12px; border-radius: 2px; }
-.heat-results { min-height: 180px; max-width: 1000px; }
-</style>

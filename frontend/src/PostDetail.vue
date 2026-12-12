@@ -83,12 +83,12 @@ watch(post, (current, _, cleanup) => {
       <router-link class="post-avatar" :to="publisherRoute(post.platform, post.author)" :aria-label="`查看 @${post.author} 发布的照片`">
         <img v-if="avatar" :src="avatar" alt="" @error="avatar = null" /><UserRound v-else :size="22" aria-hidden="true" />
       </router-link>
-      <div class="post-content">
+      <div>
       <header class="post-header">
         <h3><router-link class="post-author" :to="publisherRoute(post.platform, post.author)" :title="`查看 @${post.author} 发布的照片`">
           <strong v-if="post.author_name">{{ post.author_name }}</strong><span :class="{ handle: post.author_name }">@{{ post.author }}</span>
         </router-link></h3>
-        <span class="post-dot" aria-hidden="true">·</span><SocialTime :value="post.published_at" />
+        <span aria-hidden="true">·</span><SocialTime :value="post.published_at" />
         <a class="icon-link post-external" :href="post.url" target="_blank" rel="noopener noreferrer" :aria-label="`打开 ${platformLabel(post.platform)} 原帖`" title="打开原帖"><ExternalLink :size="18" /></a>
       </header>
       <p v-if="post.coauthors.length" class="coauthors">共同作者：{{ post.coauthors.map(person => '@' + person.username).join('、') }}</p>
@@ -122,16 +122,16 @@ watch(post, (current, _, cleanup) => {
 .post-dialog { display: flex; flex-direction: column; width: min(620px, calc(100vw - 48px)); max-height: calc(100dvh - 48px); overflow: hidden; background: var(--panel); color: var(--text); border-radius: 8px; }
 .post-toolbar { display: flex; flex: none; justify-content: space-between; align-items: center; padding: 6px 12px 6px 20px; border-bottom: 1px solid var(--line); }
 .post-toolbar h2 { margin-inline: 8px auto; font-size: 18px; }
-.post-scroll { overflow: auto; overscroll-behavior: contain; padding: 20px; }
+.post-scroll { @apply overflow-auto overscroll-contain p-5; }
 .post { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: start; gap: 10px; }
-.post-author, .post-header { display: flex; align-items: baseline; gap: 4px; }
+.post-author, .post-header { @apply flex items-baseline gap-1; }
 .post-header { position: relative; min-height: 24px; padding-inline-end: 36px; color: var(--muted); font-size: 14px; line-height: 1.4; white-space: nowrap; }
 .post-header h3 { min-width: 0; font-size: 16px; }
 .post-author { color: var(--text); }
-.post-author > strong, .post-author > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.post-author > strong, .post-author > span:last-child { @apply min-w-0 overflow-hidden text-ellipsis; }
 .post-author .handle { color: var(--muted); font-size: 14px; font-weight: 400; }
 .post-avatar { background: var(--panel); border: 1px solid var(--line); border-radius: 50%; width: 44px; height: 44px; flex: none; display: grid; place-items: center; overflow: hidden; }
-.post-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.post-avatar img { @apply w-full h-full object-cover; }
 .post-external { position: absolute; inset: -10px -8px auto auto; color: var(--muted); }
 .coauthors { color: var(--muted); font-size: 13px; margin-top: 8px; overflow-wrap: anywhere; }
 .post-copy { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; font-size: 16px; line-height: 1.5; }
@@ -143,12 +143,12 @@ watch(post, (current, _, cleanup) => {
 .triple-tail .post-tile { grid-column: span 3; }
 .triple-tail .post-tile:nth-last-child(-n + 3) { grid-column: span 2; }
 .post-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.post-pictures img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.post-pictures img { @apply w-full h-full block object-cover; }
 .post-pictures.single { grid-template-columns: minmax(0, 1fr); }
 .single .post-tile { aspect-ratio: auto; }
 .single img { height: auto; max-height: min(60dvh, 560px); object-fit: contain; }
 .post-loading { min-height: 240px; }
-@media (max-width: 768px) {
+@screen lt-md {
   .post-dialog { width: 100vw; height: 100dvh; max-height: none; border-radius: 0; }
   .post-toolbar { padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(16px, env(safe-area-inset-left)); }
   .post-scroll { padding: 16px max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }

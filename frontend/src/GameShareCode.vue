@@ -15,14 +15,18 @@ const fits = computed(() => url.value.length <= (/^[0-9A-Z $%*+./:-]+$/.test(url
 </script>
 
 <template>
-  <router-link v-if="fits" class="share-code" :to="to" :aria-label="label" :title="label">
+  <router-link v-if="fits" class="share-code inline-flex flex-none" :to="to" :aria-label="label" :title="label">
     <NQrCode :value="url" type="svg" :size="96" :padding="0" background-color="transparent" color="var(--text)" error-correction-level="M" aria-hidden="true" />
   </router-link>
 </template>
 
 <style scoped>
-.share-code { --qr-quiet-zone: 12px; display: inline-flex; flex: none; padding: var(--qr-quiet-zone); }
-@media (max-width: 599px) {
+.share-code {
+  --qr-quiet-zone: 12px;
+  padding: var(--qr-quiet-zone);
+  margin-top: calc(4px - var(--qr-quiet-zone));
+}
+@screen lt-sm {
   .share-code :deep(.n-qr-code), .share-code :deep(svg) { max-width: 80px; max-height: 80px; }
 }
 </style>

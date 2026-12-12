@@ -2,11 +2,12 @@
 import { ChevronLeft, ChevronRight } from "@lucide/vue";
 import { NButton, NPagination } from "naive-ui";
 import { onUnmounted, ref } from "vue";
+import { breakpoint } from './breakpoints';
 
 defineProps<{ page: number; pageCount: number; disabled: boolean }>();
 const emit = defineEmits<{ change: [page: number] }>();
 
-const narrowScreen = matchMedia("(max-width: 640px)");
+const narrowScreen = matchMedia(`(width < ${breakpoint.sm})`);
 const compact = ref(narrowScreen.matches);
 function updateLayout() {
   compact.value = narrowScreen.matches;
@@ -24,7 +25,7 @@ onUnmounted(() => narrowScreen.removeEventListener("change", updateLayout));
       </n-button>
     </template>
     <template #label="{ type, node, active }">
-      <button type="button" class="page-number" :disabled="disabled" :aria-current="type === 'page' && active ? 'page' : undefined"
+      <button type="button" class="size-full cursor-inherit border-0 bg-transparent p-0 text-inherit" :disabled="disabled" :aria-current="type === 'page' && active ? 'page' : undefined"
         :aria-label="type === 'page' ? `第 ${node} 页` : type === 'fast-forward' ? '向后跳页' : '向前跳页'">
         {{ type === 'page' ? node : '…' }}
       </button>
@@ -36,7 +37,3 @@ onUnmounted(() => narrowScreen.removeEventListener("change", updateLayout));
     </template>
   </n-pagination>
 </template>
-
-<style scoped>
-.page-number { width: 100%; height: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: inherit; }
-</style>

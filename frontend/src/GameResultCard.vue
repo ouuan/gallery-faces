@@ -64,10 +64,7 @@ async function copyResult() {
 
 <style scoped>
 .result-card { margin-top: 12px; padding: clamp(18px, 4vw, 36px); border: 1px solid var(--line); border-radius: 16px; background: linear-gradient(145deg, color-mix(in srgb, var(--selection) 55%, var(--panel)), var(--panel) 50%); font-variant-numeric: tabular-nums; }
-.result-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 16px 28px; }
+.result-actions { @apply grid grid-cols-2 gap-2 sm:flex sm:flex-wrap; margin-block: 16px 28px; }
 .result-actions .n-button { min-height: 44px; }
 .copy-text { box-sizing: border-box; width: 100%; min-height: 8rem; }
-@media (max-width: 600px) {
-  .result-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 </style>

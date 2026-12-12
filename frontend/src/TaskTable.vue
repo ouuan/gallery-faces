@@ -78,7 +78,7 @@ function duration(seconds: number) {
           <button type="button" class="disclosure" :aria-expanded="expanded === task.id" :aria-controls="`task-detail-${task.id}`"
             :aria-label="`${expanded === task.id ? '收起' : '展开'}任务 #${task.id} 详情：${title(task)} ${target(task) || ''}`" @click="expanded = expanded === task.id ? null : task.id">
             <ChevronRight :size="16" aria-hidden="true" />
-            <span class="identity-copy"><span class="task-name">{{ title(task) }} <small>#{{ task.id }}</small></span>
+            <span class="min-w-0"><span class="task-name">{{ title(task) }} <small>#{{ task.id }}</small></span>
               <span v-if="target(task)" class="secondary truncate">{{ target(task) }}</span>
             </span>
           </button>
@@ -137,26 +137,25 @@ th:first-child { width: 31%; }
 th:nth-child(2) { width: 17%; }
 th:nth-child(3) { width: 19%; }
 th:last-child { width: 76px; }
-.record td { padding-block: 8px; vertical-align: middle; }
+.record td { @apply py-2 align-middle; }
 .actions, th:last-child { text-align: right; }
 .disclosure { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; text-align: left; background: transparent; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
-.disclosure svg { flex: none; color: var(--muted); }
+.disclosure svg { @apply flex-none text-muted; }
 .disclosure[aria-expanded=true] svg { transform: rotate(90deg); }
 .disclosure:hover .task-name { color: var(--accent); }
-.identity-copy { min-width: 0; }
 .task-name { font-weight: 600; }
 small, .secondary { color: var(--muted); font-size: 12px; font-weight: 400; }
-small { margin-inline-start: 4px; white-space: nowrap; }
+small { @apply ms-1 whitespace-nowrap; }
 .secondary, .error-preview { display: block; }
-.truncate { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.truncate { @apply overflow-hidden whitespace-nowrap text-ellipsis; }
 .state[data-status=running] > :first-child { color: var(--accent); }
 .state[data-status=failed], .error-preview { color: var(--error); }
 .error-preview { font-size: 12px; }
 .detail-row td { background: var(--panel); padding: 12px; }
 .detail { display: grid; gap: 4px; overflow-wrap: anywhere; font-size: 13px; }
-.facts { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+.facts { @apply flex flex-wrap gap-y-1 gap-x-5; }
 .facts:empty { display: none; }
-@media (max-width: 700px) {
+@screen lt-md {
   .task-table, tbody { display: block; }
   thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   .record { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'identity state' 'runtime actions' 'summary actions'; gap: 0 12px; align-items: center; border-bottom: 1px solid var(--line); padding: 8px 0; }
@@ -167,7 +166,7 @@ small { margin-inline-start: 4px; white-space: nowrap; }
   .summary { grid-area: summary; }
   .actions { grid-area: actions; }
   .record .runtime, .record .summary { padding-inline-start: 24px; }
-  .summary { color: var(--muted); font-size: 13px; }
-  .detail-row, .detail-row td { display: block; width: auto; }
+  .summary { @apply text-muted; font-size: 13px; }
+  .detail-row, .detail-row td { @apply block w-auto; }
 }
 </style>

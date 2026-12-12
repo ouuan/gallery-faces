@@ -16,10 +16,10 @@ defineEmits<{ toggle: [checked: boolean] }>();
 </template>
 
 <style scoped>
-.list-selection, .selection-total, .batch-actions { display: flex; flex-wrap: wrap; align-items: center; }
+.list-selection, .selection-total, .batch-actions { @apply flex flex-wrap items-center; }
 .list-selection { justify-content: space-between; gap: 4px 12px; padding: 4px 12px; }
 .selection-total { gap: 8px; }
-.selection-total .n-checkbox { min-height: 44px; align-items: center; }
-.selection-total span { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.batch-actions { gap: 8px 4px; }
+.selection-total .n-checkbox { @apply min-h-11 items-center; }
+.selection-total span { @apply text-muted tabular-nums whitespace-nowrap; }
+.batch-actions { @apply gap-y-2 gap-x-1; }
 </style>

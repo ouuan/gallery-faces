@@ -30,14 +30,14 @@ const items = [
 </template>
 
 <style scoped>
-.gallery-nav, a { display: flex; align-items: center; }
+.gallery-nav, a { @apply flex items-center; }
 .gallery-nav { gap: 2px; }
 a { gap: 6px; min-height: 44px; padding: 0 8px; color: var(--muted); white-space: nowrap; border-radius: 6px; }
 a:hover { background: var(--bg); }
 a[aria-current] { color: var(--accent); background: var(--selection); }
-@media (min-width: 721px) and (max-width: 980px) { a { width: 44px; justify-content: center; } a span { display: none; } }
-@media (max-width: 720px) {
-  .gallery-nav { min-height: 100%; align-items: stretch; flex-direction: column; gap: 4px; padding: 12px; }
+@screen at-md { a { @apply w-11 justify-center; } a span { display: none; } }
+@screen lt-md {
+  .gallery-nav { @apply min-h-full items-stretch flex-col gap-1 p-3; }
   .admin-link { margin-top: auto; }
   a { gap: 10px; padding: 8px 12px; text-decoration: none; }
   a[aria-current] { font-weight: 600; }

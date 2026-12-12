@@ -171,21 +171,24 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.launch-row :deep(.n-button) { min-height: 46px; min-width: 9rem; font-weight: 650; }
+.launch-row :deep(.n-button__content) { gap: 8px; }
 .challenge-setup { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); overflow: hidden; }
-.setup-title, .launch-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px 24px; }
+.setup-title, .launch-row { @apply flex items-center justify-between flex-wrap gap-3 py-3 md:py-4; }
+.setup-title { @apply px-4 md:px-6; }
 .setup-title h2 svg { color: var(--accent); }
-[role=tablist] { display: flex; gap: 2px; }
+[role=tablist] { @apply flex gap-0.5; }
 [role=tab] { min-height: 44px; padding-inline: 10px; border: 0; border-bottom: 2px solid transparent; color: var(--muted); background: transparent; }
 [role=tab][aria-selected=true] { border-color: var(--accent); color: var(--accent); font-weight: 700; }
-h2, legend { display: flex; align-items: center; gap: 8px; margin: 0; }
-.setup-panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 30px; padding: 0 24px 24px; }
+h2, legend { @apply flex items-center gap-2 m-0; }
+.setup-panes { @apply grid grid-cols-1 gap-5 px-4 pb-4 md:grid-cols-2 md:gap-7.5 md:px-6 md:pb-6; }
 fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
 fieldset + fieldset { margin-top: 22px; }
 legend { margin-bottom: 10px; font-weight: 650; }
 .teams-heading { width: 100%; flex-wrap: wrap; overflow-wrap: anywhere; }
-.scope-actions { display: flex; gap: 8px; margin-inline-start: auto; }
+.scope-actions { @apply flex gap-2 ms-auto; }
 .scope-actions button { min-height: 24px; padding: 0 4px; }
-.round-options, .difficulty-options, .team-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.round-options, .difficulty-options, .team-options { @apply flex flex-wrap gap-2; }
 .round-counts { display: contents; }
 .round-modes { display: inline-flex; gap: inherit; white-space: nowrap; }
 .difficulty-options, .team-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
@@ -193,14 +196,27 @@ legend { margin-bottom: 10px; font-weight: 650; }
 label input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .round-options label { display: inline-flex; align-items: center; min-height: 44px; padding: 6px 13px; font-weight: 650; }
-.difficulty { display: grid; grid-template-columns: auto 1fr; gap: 4px 9px; align-content: start; align-items: center; padding: 14px; }
-.difficulty strong { font-size: 1.15rem; } .difficulty span, .difficulty small { grid-column: 1/-1; }
-.difficulty span { font-weight: 600; margin-top: 5px; } small, fieldset p { color: var(--muted); }
+.difficulty {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 9px;
+  align-content: start;
+  align-items: center;
+  padding: 14px;
+
+  strong { font-size: 1.15rem; }
+  span, small { grid-column: 1 / -1; }
+  span { font-weight: 600; margin-top: 5px; }
+}
+small, fieldset p { color: var(--muted); }
 .picked { border-color: var(--accent) !important; background: var(--selection) !important; color: var(--accent) !important; }
-.team-options button { display: flex; align-items: center; gap: 10px; text-align: start; padding: 10px 12px; min-height: 55px; }
-.team-options i { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--team-color); outline: 1px solid var(--muted); }
-.team-options span { display: grid; overflow-wrap: anywhere; } .team-options svg { flex: none; margin-left: auto; visibility: hidden; }
-.team-options [aria-pressed=true] { background: color-mix(in srgb, var(--team-color) 13%, var(--panel)); } .team-options [aria-pressed=true] svg { visibility: visible; }
-.launch-row { border-top: 1px solid var(--line); padding-inline: 0; }
-@media (max-width: 700px) { .setup-panes { grid-template-columns: 1fr; padding: 0 16px 16px; gap: 20px; } .setup-title { padding: 12px 16px; } .launch-row { padding: 12px 0; } }
+.team-options {
+  button { display: flex; align-items: center; gap: 10px; text-align: start; padding: 10px 12px; min-height: 55px; }
+  i { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--team-color); outline: 1px solid var(--muted); }
+  span { display: grid; overflow-wrap: anywhere; }
+  svg { flex: none; margin-left: auto; visibility: hidden; }
+  [aria-pressed=true] { background: color-mix(in srgb, var(--team-color) 13%, var(--panel)); }
+  [aria-pressed=true] svg { visibility: visible; }
+}
+.launch-row { border-top: 1px solid var(--line); }
 </style>

@@ -3,10 +3,11 @@ import { onUnmounted, ref, watch } from 'vue';
 import { NDrawer, NDrawerContent } from 'naive-ui';
 import { Menu } from '@lucide/vue';
 import { useRoute } from 'vue-router';
+import { breakpoint } from './breakpoints';
 
 defineProps<{ title: string; menu: string; drawerTitle: string }>();
 const route = useRoute();
-const media = matchMedia('(max-width: 720px)');
+const media = matchMedia(`(width < ${breakpoint.md})`);
 const compact = ref(media.matches);
 const open = ref(false);
 function resize() {
@@ -37,8 +38,21 @@ watch(() => route.fullPath, close);
 </template>
 
 <style scoped>
-.drawer-trigger { display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 44px; padding: 0 8px; border: 0; border-radius: 6px; color: var(--text); background: transparent; font-weight: 550; }
-.drawer-trigger:hover { background: var(--bg); }
-.drawer-trigger svg { flex: none; }
-.drawer-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text);
+  background: transparent;
+  font-weight: 550;
+
+  &:hover { background: var(--bg); }
+  svg { flex: none; }
+  span { @apply overflow-hidden text-ellipsis whitespace-nowrap; }
+}
 </style>

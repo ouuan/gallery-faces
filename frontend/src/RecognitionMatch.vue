@@ -59,7 +59,7 @@ function close() { hovered.value = false; pinned.value = false; }
             <Info :size="16" aria-hidden="true" />
           </button>
         </template>
-        <ol :id="`rank-${number}`" aria-label="完整候选排名" @pointerenter="enter" @pointerleave="leave">
+        <ol class="list-decimal" :id="`rank-${number}`" aria-label="完整候选排名" @pointerenter="enter" @pointerleave="leave">
           <li v-for="candidate in face.candidates" :key="candidate.person_id"><span>{{ candidate.name }}</span><MatchScore class="rank-score" :score="candidate.score" /></li>
         </ol>
       </n-popover>
@@ -73,7 +73,7 @@ function close() { hovered.value = false; pinned.value = false; }
 .rank-trigger { display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
 .rank-trigger:hover, .rank-trigger:focus-visible { background: var(--selection); }
 .crop { flex: none; width: 64px; height: 64px; border-radius: 6px; background: var(--panel); object-fit: cover; }
-.comparison { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.comparison { @apply flex items-center gap-2 text-muted; }
 .missing { display: grid; place-items: center; font-size: 12px; }
 .comparison, .identity { margin-inline-end: 12px; }
 .identity:has(> span:only-of-type):not(:has(.person-name)) { grid-column: 2 / -1; }
@@ -81,11 +81,10 @@ function close() { hovered.value = false; pinned.value = false; }
   .comparison, .identity { margin-inline-end: 8px; }
   .comparison { gap: 4px; }
   .crop { width: clamp(44px, 15cqi, 56px); height: auto; aspect-ratio: 1; }
-  .rank-trigger { width: 44px; height: 44px; }
+  .rank-trigger { @apply w-11 h-11; }
 }
 .identity { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
-.person-name { font-size: clamp(20px, 1.8vw, 24px); line-height: 1.25; }
-.person-name { font-weight: 700; }
+.person-name { font-size: clamp(20px, 1.8vw, 24px); line-height: 1.25; font-weight: 700; }
 .score { color: var(--muted); font-size: 13px; }
 small { color: var(--muted); font-size: 13px; }
 ol { min-width: 140px; max-width: min(280px, 65vw); margin: 0; padding-inline-start: 24px; } li { padding: 4px 0; overflow-wrap: anywhere; } .rank-score { float: right; margin-inline-start: 12px; font-size: 13px; }

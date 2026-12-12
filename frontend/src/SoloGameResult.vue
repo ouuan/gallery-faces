@@ -20,7 +20,7 @@ onMounted(() => heading.value?.focus());
 <template>
   <GameResultCard :game-name="gameName" :rules="rules" :filter="filter" :setup-route="setupRoute" labelled-by="solo-result-title"
     :lines="[gameName, `已答 ${count} 题 · ${label} ${value}${unit ?? ''}`, detail]">
-    <header class="result-heading">
+    <header class="flex justify-between items-end gap-3">
       <h1 ref="heading" tabindex="-1"><small>{{ gameName }}</small><span id="solo-result-title">本局结果</span></h1>
       <span class="answered">已答 {{ count }} 题</span>
     </header>
@@ -45,27 +45,26 @@ onMounted(() => heading.value?.focus());
 </template>
 
 <style scoped>
-.result-heading { display: flex; justify-content: space-between; align-items: end; gap: 12px; }
 h1, h3, p, dl, dd { margin: 0; }
 h1 { line-height: 1.25; font-size: clamp(1.5rem, 3vw, 2rem); }
 h1 small { display: block; margin-bottom: 6px; font-size: .875rem; color: var(--accent); }
 .answered, p, .unit { color: var(--muted); }
 .report { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: center; gap: 40px; padding-block: 28px; border-bottom: 1px solid var(--line); }
-.measure { min-width: 0; }
+.measure { min-width: 0; color: var(--accent); }
 .measure :deep(.n-statistic-value) { line-height: 1.18; overflow-wrap: anywhere; }
 .unit { font-size: 20px; font-weight: 500; }
 .measure p { margin-top: 12px; }
 .breakdown h3 { margin-bottom: 12px; font-size: 16px; }
-.row, dd { display: grid; align-items: center; gap: 12px; }
+.row, dd { @apply grid items-center gap-3; }
 .row { grid-template-columns: 3em minmax(0, 1fr); padding-block: 6px; }
 dd { grid-template-columns: minmax(0, 1fr) auto; text-align: end; }
 dd > span:last-child { min-width: 4ch; }
 .track { background: var(--line); height: 8px; border-radius: 2px; overflow: hidden; }
-.track i { display: block; height: 100%; }
+.track i { @apply block h-full; }
 .success { background: var(--success); } .error { background: var(--error); } .muted { background: var(--muted); }
 .replay { min-width: 9rem; margin-inline-start: auto; }
-@media (max-width: 600px) {
-  .report { grid-template-columns: minmax(0, 1fr); gap: 24px; padding-block: 24px; }
-  .replay { grid-column: 1 / -1; width: 100%; }
+@screen lt-sm {
+  .report { @apply grid-cols-1 gap-6 py-6; }
+  .replay { @apply col-span-full w-full; }
 }
 </style>

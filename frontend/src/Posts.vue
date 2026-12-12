@@ -64,7 +64,7 @@ onBeforeUnmount(() => { version++; controller?.abort(); });
 /* 4px spacing scale: 8px within controls, 24px between groups, 32px page inset. */
 .posts-shell {
   display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
   max-width: 1120px;
   margin-inline: auto;
@@ -72,6 +72,7 @@ onBeforeUnmount(() => { version++; controller?.abort(); });
   min-height: 0;
 }
 .posts-filters {
+  display: none;
   min-width: 0;
   padding: 32px 24px;
   background: var(--panel);
@@ -82,37 +83,34 @@ onBeforeUnmount(() => { version++; controller?.abort(); });
   flex-direction: column;
   gap: 24px;
   width: 100%;
-  max-width: 614px; /* 550px embed plus page insets. */
+  max-width: 582px;
   min-width: 0;
-  padding: 32px;
+  padding: 24px max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   justify-self: center;
 }
 .posts-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 16px;
+  @apply flex flex-col justify-between flex-wrap gap-4 sm:flex-row sm:items-center;
 }
 .posts-toolbar p { margin-top: 4px; }
-.posts-actions { display: flex; gap: 8px; }
-.posts-actions .n-select { width: 120px; }
-:deep(.posts-filter-toggle) { display: none; }
-.post-timeline { display: grid; gap: 24px; min-width: 0; }
+.posts-actions { @apply flex gap-2; }
+:deep(.posts-filter-toggle) { display: inline-flex; }
+.post-timeline { @apply grid gap-6 min-w-0; }
 .post-list-status { display: grid; place-items: center; min-height: 300px; }
 .post-load-more { justify-self: center; min-width: 160px; }
-@media (max-width: 900px) {
-  .posts-shell { grid-template-columns: minmax(0, 1fr); }
-  .posts-filters { display: none; }
-  :deep(.posts-filter-toggle) { display: inline-flex; }
+@screen lg {
+  .posts-shell { grid-template-columns: 320px minmax(0, 1fr); }
+  .posts-filters { display: block; }
+  :deep(.posts-filter-toggle) { display: none; }
 }
-@media (max-width: 640px) {
+@screen sm {
   .posts-content {
-    max-width: 582px;
-    padding: 24px max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    max-width: 614px;
+    padding: 32px;
   }
-  .posts-toolbar { align-items: stretch; flex-direction: column; }
-  .posts-actions > * { flex: 1; min-width: 0; }
+  .posts-actions .n-select { width: 120px; }
+}
+@screen lt-sm {
+  .posts-actions > * { @apply flex-1 min-w-0; }
   .posts-actions .n-select { width: auto; }
 }
 </style>

@@ -42,12 +42,12 @@ async function save() {
 
 <style scoped>
 .nickname-trigger { display: inline-flex; align-items: center; gap: 7px; max-width: 48%; min-height: 44px; padding-inline: 12px; margin-inline-start: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); }
-.nickname-trigger svg { flex: none; color: var(--accent); }
-.nickname-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nickname-trigger svg { @apply flex-none text-accent; }
+.nickname-trigger span { @apply overflow-hidden text-ellipsis whitespace-nowrap; }
 .nickname-dialog { width: min(22rem, calc(100% - 32px)); box-sizing: border-box; margin: auto; padding: 22px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); }
 .nickname-dialog::backdrop { background: rgb(0 0 0 / .4); }
-form, label { display: grid; gap: 8px; }
+form, label { @apply grid gap-2; }
 form { gap: 20px; }
 h2 { margin: 0; font-size: 1.25rem; }
-form > div { display: flex; justify-content: flex-end; gap: 8px; }
+form > div { @apply flex justify-end gap-2; }
 </style>

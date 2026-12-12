@@ -10,7 +10,7 @@ const complete = computed(() => bins.value.reduce((sum, bin) => sum + bin.count,
 
 <template>
   <figure v-if="complete" class="histogram">
-    <dl><div v-for="bin in bins" :key="bin.start" class="bin">
+    <dl><div v-for="bin in bins" :key="bin.start" class="flex flex-col text-center tabular-nums">
       <dt>{{ bin.start }}<template v-if="bin.end !== bin.start">～<wbr>{{ bin.end }}</template></dt>
       <dd :aria-label="bin.count ? undefined : '0 题'"><span v-if="bin.count">{{ bin.count }} 题</span><i aria-hidden="true" :style="{ height: `${bin.count / peak * 80}px` }" /></dd>
     </div></dl>
@@ -22,7 +22,6 @@ const complete = computed(() => bins.value.reduce((sum, bin) => sum + bin.count,
 <style scoped>
 .histogram, dl, dd, p { margin: 0; }
 dl { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
-.bin { display: flex; flex-direction: column; text-align: center; font-variant-numeric: tabular-nums; }
 dt, figcaption, p { color: var(--muted); }
 dt { order: 1; border-top: 1px solid var(--line); padding-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
 dd { height: 100px; padding-inline: 1px; display: flex; flex-direction: column; justify-content: end; font-size: 12px; }

@@ -180,7 +180,7 @@ function clear() {
   padding: 0 2px;
 }
 .face-box.ignored {
-  opacity: 1;
+  border-style: dashed;
 }
 .draft-box > span {
   display: inline-block;

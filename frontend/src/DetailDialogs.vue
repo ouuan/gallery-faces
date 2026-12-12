@@ -208,3 +208,70 @@ onUnmounted(() => {
     :urls="detailImageUrls" :failed="failedDetailImages" @failed-image="failedDetailImages.add($event)" @close="versionIndices = null" />
   <PostDetail v-if="postKey" :post-key="postKey" inline />
 </template>
+
+<style scoped>
+.lightbox-tools {
+  --tool-gap: 8px;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--tool-gap);
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.lightbox-tool-group {
+  display: flex;
+  gap: var(--tool-gap);
+}
+.lightbox-tools :deep(.n-button) {
+  @apply w-11 min-w-11 p-0 shrink-0;
+}
+.close-detail {
+  margin-left: auto;
+}
+.detail-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  flex: 1;
+  min-height: 0;
+}
+.detail-image {
+  touch-action: manipulation;
+  container-type: size;
+  background: var(--bg);
+  overflow: auto;
+  scrollbar-width: none;
+  user-select: none;
+  display: flex;
+  align-items: safe center;
+  justify-content: safe center;
+}
+.detail-image img { @apply max-w-none shrink-0 object-contain; cursor: zoom-in; }
+.detail-image.zoomed,
+.detail-image.zoomed img { cursor: grab; }
+.detail-image.dragging,
+.detail-image.dragging img { cursor: grabbing; }
+@screen lt-lg {
+  .detail-body {
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+}
+@screen lt-md {
+  .detail-body {
+    @apply block overflow-auto;
+  }
+  .detail-image {
+    height: 55dvh;
+  }
+  .lightbox-tools {
+    --tool-gap: 4px;
+    padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 8px max(8px, env(safe-area-inset-left));
+  }
+  .lightbox-tools:has([aria-label="切换图片"]) {
+    --tool-gap: clamp(0px, calc((100vw - 316px) / 6), 4px);
+    padding-left: max(4px, env(safe-area-inset-left));
+    padding-right: max(4px, env(safe-area-inset-right));
+  }
+}
+.detail-loading { @apply flex-1 min-h-0; }
+</style>

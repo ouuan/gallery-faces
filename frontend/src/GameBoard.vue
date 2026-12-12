@@ -119,7 +119,7 @@ const imageStyle = computed(() => {
         <LoadingOverlay :show="!imageReady || !!preloading" center label="正在加载照片…" />
       </div>
     </div>
-    <div v-if="photo || pendingChoices" class="game-controls" :inert="!photo">
+    <div v-if="photo || pendingChoices" class="min-w-0" :inert="!photo">
         <div class="game-prompt-row">
           <h2 id="game-prompt">{{ crop ? '这是谁？' : '框中的是谁？' }}</h2>
           <n-button v-if="revealed || (!cropped && !liveGrid)" quaternary circle :disabled="!imageReady" aria-label="按住放大人脸" title="按住放大人脸"
@@ -144,7 +144,7 @@ const imageStyle = computed(() => {
             :class="[choice.result, { fallback: choice.id === null, selected: !revealed && choice.id === selected }]"
             @click="choose(choice.id)">
             <span aria-hidden="true" class="option-index">{{ index + 1 }}</span>
-            <span class="option-label">{{ choice.name }}<template v-if="revealed && !voided && choice.id === null && correctId === null && answerName">（{{ answerName }}）</template>
+            <span class="min-w-0">{{ choice.name }}<template v-if="revealed && !voided && choice.id === null && correctId === null && answerName">（{{ answerName }}）</template>
               <small v-if="choice.tally" class="option-tally"><RoomPlayerName v-if="choice.voter" :player="choice.voter" :players="players" truncate /><template v-else>{{ choice.tally.nickname ?? `${choice.tally.count} 人` }}</template></small>
             </span>
             <Check v-if="choice.result === 'right'" :size="16" aria-hidden="true" />
@@ -164,14 +164,14 @@ const imageStyle = computed(() => {
 .preloading img, .preloading .target-face, .preloading .grid-mask { visibility: hidden; }
 .grid-mask { position: absolute; inset: -1px; display: grid; grid-template: repeat(var(--side), 1fr) / repeat(var(--side), 1fr); pointer-events: none; }
 .grid-mask .covered { background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
-.grid-progress { margin-inline-start: 8px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.grid-progress { @apply ms-2 text-muted tabular-nums; font-weight: 650; }
 .game-frame img { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; transform-origin: top left; }
 .target-face { position: absolute; border: 3px solid white; outline: 2px solid #222; pointer-events: none; }
 .grid-target { border-width: 2px; outline-width: 1px; opacity: .65; }
-.game-controls { min-width: 0; }
-.game-prompt-row { display: flex; align-items: center; flex-wrap: wrap; min-height: 44px; gap: 4px; }
-.game-prompt-row button { width: 44px; height: 44px; touch-action: none; user-select: none; }
-.game-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.game-prompt-row { @apply flex items-center flex-wrap min-h-11 gap-1; }
+.game-prompt-row button { @apply w-11 h-11 touch-none select-none; }
+.game-options { @apply grid grid-cols-2 gap-2 mt-3; }
+.game-options button { font-weight: 600; }
 .game-options button, .option-placeholder {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
   min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px;
@@ -179,23 +179,22 @@ const imageStyle = computed(() => {
 }
 .game-options .fallback, .game-options > :first-child:nth-last-child(2) { grid-column: 1 / -1; }
 .game-options .fallback { background: transparent; color: var(--muted); }
-.option-label { min-width: 0; }
 .option-index { display: inline-grid; place-items: center; min-width: 1.75rem; height: 1.75rem; border-radius: 50%; background: var(--selection); color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; }
 .game-options :is(.right, .answer-key) .option-index { color: var(--on-action); background: var(--success); }
 .game-options .wrong .option-index { color: var(--on-action); background: var(--error); }
-.option-tally { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
-.game-options button:disabled { cursor: default; color: var(--muted); }
+.option-tally { @apply block overflow-hidden text-ellipsis whitespace-nowrap text-muted tabular-nums; }
+.game-options button:disabled { @apply cursor-default text-muted; }
 @media (hover: hover) { .game-options button:enabled:hover { border-color: var(--accent); color: var(--accent); } }
 .game-options button.right, .game-options button.answer-key { border-color: var(--success); background: var(--success-bg); color: var(--success); }
 .game-options button.answer-key { border-style: dashed; }
 .game-options button.wrong { border-color: var(--error); color: var(--error); }
 .game-options button.selected { border-color: var(--accent); color: var(--accent); }
-@media (max-width: 768px) and (orientation: portrait), (max-width: 599px) {
-  .game-layout { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+@media (width < theme('breakpoint.md')) and (orientation: portrait), (width < theme('breakpoint.sm')) {
+  .game-layout { @apply grid-cols-1 gap-2; }
   .game-picture { position: relative; top: auto; height: clamp(8rem, calc(100svh - var(--game-control-reserve, 29rem) - env(safe-area-inset-bottom)), min(48svh, 75vw)); }
   .game-options { margin-top: 4px; }
 }
-@media (min-width: 600px) and (orientation: landscape) and (max-height: 540px) {
+@media (width >= theme('breakpoint.sm')) and (orientation: landscape) and (max-height: 540px) {
   .game-layout { grid-template-columns: minmax(0, 1fr) minmax(280px, 1fr); gap: 16px; }
   .game-picture { height: max(9rem, calc(100svh - var(--site-header-height) - 7rem)); }
   .game-options { margin-top: 4px; }

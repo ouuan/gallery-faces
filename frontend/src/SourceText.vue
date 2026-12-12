@@ -41,3 +41,20 @@ const parts = computed(() =>
   </div>
   <p v-else class="muted">未获取正文</p>
 </template>
+
+<style scoped>
+.detail-sidebar .post-text {
+  margin-top: 0;
+}
+.post-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-top: 14px;
+}
+.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+</style>

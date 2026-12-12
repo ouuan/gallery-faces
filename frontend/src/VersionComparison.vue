@@ -46,7 +46,7 @@ watch([indices, postKey], () => { preview.value = null; });
           <div class="version-caption">
             <div class="version-facts">
               <strong>{{ sideName(index) }}</strong>
-              <span class="version-size">{{ image.width }} × {{ image.height }}</span>
+              <span class="text-muted tabular-nums whitespace-nowrap">{{ image.width }} × {{ image.height }}</span>
             </div>
             <div v-if="count > 2" class="version-stepper" role="group" :aria-label="`切换${sideName(index)}版本`">
               <n-button quaternary :aria-label="`${sideName(index)}上一个版本`" @click="step(index, -1)"><ChevronLeft :size="18" /></n-button>
@@ -63,16 +63,15 @@ watch([indices, postKey], () => { preview.value = null; });
 </template>
 <style scoped>
 .version-dialog { --comparison-ground: var(--bg); padding: 0 clamp(10px, 2vw, 24px) max(12px, env(safe-area-inset-bottom)); }
-.version-tools, .version-caption, .version-stepper { display: flex; align-items: center; }
-.version-tools { gap: 8px; padding-block: 10px; }
+.version-tools, .version-caption, .version-stepper { @apply flex items-center; }
+.version-tools { @apply gap-2 py-2.5; }
 .version-tools h2 { margin: 0 auto 0 0; font-size: 18px; }
-.version-tools .n-button { min-height: 44px; min-width: 44px; }
-.version-caption { flex-wrap: wrap; gap: 0 4px; }
+.version-tools .n-button { @apply min-h-11 min-w-11; }
+.version-caption { @apply flex-wrap gap-y-0 gap-x-1; }
 .version-facts { flex: 1 1 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
 .version-caption strong { font-size: 15px; }
-.version-stepper { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
-.version-stepper .n-button { width: 44px; height: 44px; padding: 0; }
-.version-size { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.version-stepper { @apply ms-auto tabular-nums; }
+.version-stepper .n-button { @apply w-11 h-11 p-0; }
 .comparison-sources { margin-top: 4px; }
 @media (max-height: 500px) and (orientation: landscape) {
   .version-dialog { width: 100%; height: 100dvh; border-radius: 0; padding: 0 max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }

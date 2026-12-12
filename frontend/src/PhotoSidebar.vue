@@ -23,5 +23,27 @@ const emit = defineEmits<{ changed: [] }>();
   </aside>
 </template>
 <style scoped>
+.detail-sidebar {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 20px max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+}
+.detail-summary {
+  @apply grid justify-items-start gap-2 mb-4;
+}
+.detail-manage {
+  @apply inline-flex items-center gap-1 min-h-11;
+}
+.detail-manage-actions { @apply flex flex-wrap gap-y-0 gap-x-4; }
+.lightbox .detail-sidebar .feedback-panel {
+  margin-top: 16px;
+}
+@screen md {
+  .detail-sidebar {
+    overflow: auto;
+    border-left: 1px solid var(--line);
+    padding: 24px;
+  }
+}
 .detail-sidebar > :deep(.feedback-panel:first-child) { margin: 0 0 24px; }
 </style>

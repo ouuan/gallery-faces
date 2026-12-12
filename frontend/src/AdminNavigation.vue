@@ -48,7 +48,7 @@ defineEmits<{ logout: []; navigate: [] }>();
   background: var(--panel);
 }
 .nav-title { padding: 4px 12px 20px; font-weight: 650; }
-.nav-links { display: flex; flex-direction: column; gap: 4px; margin-bottom: 24px; }
+.nav-links { @apply flex flex-col gap-1 mb-6; }
 a, button {
   display: flex;
   align-items: center;
@@ -61,11 +61,11 @@ a, button {
   color: var(--muted);
   text-decoration: none;
 }
-button { width: 100%; margin-top: auto; }
+button { @apply w-full mt-auto; }
 a:hover, button:hover { background: var(--bg); }
 a[aria-current='page'] { background: var(--selection); color: var(--accent); font-weight: 600; }
 .drawer-nav { min-height: 100%; padding: 12px; border: none; }
-@media (min-width: 721px) and (min-height: 601px) {
+@media (width >= theme('breakpoint.md')) and (height > theme('verticalBreakpoint.compact')) {
   .admin-nav {
     position: sticky;
     top: var(--site-header-height);
@@ -73,7 +73,7 @@ a[aria-current='page'] { background: var(--selection); color: var(--accent); fon
     overflow-y: auto;
   }
 }
-@media (min-width: 721px) and (max-height: 600px) {
+@media (width >= theme('breakpoint.md')) and (height <= theme('verticalBreakpoint.compact')) {
   .admin-nav {
     flex-direction: row;
     align-items: center;
@@ -90,7 +90,7 @@ a[aria-current='page'] { background: var(--selection); color: var(--accent); fon
     overflow-x: auto;
     scrollbar-width: thin;
   }
-  a { flex: none; white-space: nowrap; }
+  a { @apply flex-none whitespace-nowrap; }
   a:focus-visible { outline-offset: -2px; }
   button { flex: 0 0 44px; justify-content: center; width: auto; margin: 0; }
 }

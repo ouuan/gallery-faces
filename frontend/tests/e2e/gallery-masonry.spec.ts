@@ -82,7 +82,7 @@ test("masonry preserves sorted reading order through append, resize, layout and 
   await checkLayout(page, 3);
   expect((await boxes(page)).slice(0, 10)).toEqual(beforeAppend);
 
-  for (const [width, columns] of [[390, 2], [1280, 3], [1440, 4]]) {
+  for (const [width, columns] of [[390, 2], [767, 3], [768, 2], [1440, 4]]) {
     await page.setViewportSize({ width, height: 900 });
     await checkLayout(page, columns);
     await page.locator(".photo-card").first().focus();

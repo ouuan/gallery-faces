@@ -103,7 +103,7 @@ watch([endpoint, refresh], async ([path], [previousPath], cleanup) => {
 .matches { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; justify-items: start; gap: 16px; overflow-wrap: anywhere; }
 .match-filters { width: 100%; display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
 .match-filters label { flex: 1 1 8em; min-width: 0; }
-.match-times, .player-result { display: flex; flex-wrap: wrap; gap: 4px 16px; font-variant-numeric: tabular-nums; }
-label { display: grid; gap: 4px; } table { width: 100%; border-collapse: collapse; }
-th, td { text-align: start; padding: 8px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; } .matches a { display: inline-flex; align-items: center; min-height: 44px; }
+.match-times, .player-result { @apply flex flex-wrap gap-y-1 gap-x-4 tabular-nums; }
+label { @apply grid gap-1; } table { @apply w-full border-collapse; }
+th, td { text-align: start; padding: 8px 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; } .matches a { @apply inline-flex items-center min-h-11; }
 </style>

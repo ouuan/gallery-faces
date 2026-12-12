@@ -30,7 +30,7 @@ const options = computed(() => actions.value.flatMap(action => action.key === 'd
     <n-button v-for="action in actions" :key="action.key" class="batch-direct" :disabled="disabled"
       :type="action.key === 'delete' ? 'error' : 'default'" :ghost="action.key === 'delete'" @click="emit('select', action.key)">{{ action.label }}</n-button>
   </template>
-  <span class="more-anchor" :class="{ 'batch-overflow': batch }">
+  <span class="inline-flex" :class="{ 'batch-overflow': batch }">
     <n-dropdown v-model:show="shown" trigger="click" placement="bottom-end" :disabled="disabled" :to="batch ? false : undefined"
       :options="options" :menu-props="() => ({ role: 'menu' })" @select="action => emit('select', action)">
       <MoreMenuButton :disabled="disabled" :aria-expanded="shown" @keydown.tab="shown = false" />
@@ -39,7 +39,6 @@ const options = computed(() => actions.value.flatMap(action => action.key === 'd
 </template>
 
 <style scoped>
-.more-anchor { display: inline-flex; }
 .batch-direct { display: none; }
 @container monitors (min-width: 43rem) {
   .batch-direct { display: inline-flex; }

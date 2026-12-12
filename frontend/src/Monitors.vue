@@ -223,14 +223,14 @@ onUnmounted(() => { clearInterval(timer); });
       </FeedSourceFields>
       <HashtagField v-model="hashtags" :disabled="busy" />
       <label class="field-label">检查间隔（分钟）<n-input-number v-model:value="interval" :disabled="busy" :min="5" :precision="0" /></label>
-      <div class="monitor-history">
+      <div class="mb-4">
         <n-checkbox v-model:checked="history" :disabled="busy">指定起始时间，补拉历史</n-checkbox>
         <label v-if="history" class="field-label">起始时间<LocalDateTime aria-label="起始时间" v-model="start" :disabled="busy" /></label>
         <p v-else class="hint">默认只收新增，以保存时刻为起点</p>
       </div>
       <FeedFormActions :busy="busy" :disabled="invalidList || !pendingAccounts.length || !interval || (history && !start)">添加监控</FeedFormActions>
       <p v-if="accounts.length" class="hint">共 {{ accounts.length }} 项监控，统一使用以上间隔和起始时间</p>
-      <div v-if="createResults.length" class="monitor-create-results" role="status">
+      <div v-if="createResults.length" class="grid gap-2 mt-4" role="status">
         <p v-for="result in createResults" :key="result.account.platform + ':' + result.account.username" :class="{ 'error-text': result.error }">{{ platformLabel(result.account.platform) }} {{ monitorLabel(result.account) }}：{{ result.error || '已添加监控' }}</p>
       </div>
     </form>
@@ -314,30 +314,28 @@ onUnmounted(() => { clearInterval(timer); });
 .monitor-manager { container: monitors / inline-size; display: grid; gap: 24px; min-width: 0; overflow-wrap: anywhere; }
 .monitor-list :where(p, dl, dd), .monitor-manager > .hint { margin: 0; }
 .monitor-manager :where(.field-label, .monitor-summary) { min-width: 0; }
-.monitor-header, .monitor-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.monitor-header, .monitor-toolbar { @apply flex items-center flex-wrap gap-3; }
 .monitor-header { justify-content: space-between; }
-.monitor-header a { display: inline-flex; align-items: center; min-height: 44px; }
+.monitor-header a { @apply inline-flex items-center min-h-11; }
 .monitor-create h2 { font-size: 19px; margin-block: 16px; }
 .monitor-create .section-heading { margin: 16px 0 8px; }
-.monitor-history { margin-bottom: 16px; }
 .monitor-manual-account { display: grid; grid-template-columns: 144px minmax(0, 1fr) auto; align-items: end; gap: 12px; }
 .monitor-manual-account .field-label { margin: 0; }
 .monitor-manual-account + .monitor-manual-account { margin-top: 8px; }
-.monitor-create-results { display: grid; gap: 8px; margin-top: 16px; }
 .monitor-list { list-style: none; margin: 0; padding: 0; min-width: 0; }
 .monitor-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 12px; padding: 16px 12px; border-top: 1px solid var(--line); }
 .monitor-list li.is-selected { background: color-mix(in srgb, var(--accent) 4%, var(--bg)); }
 .monitor-list li > .n-checkbox { grid-column: 1; grid-row: 1; min-height: 44px; align-items: flex-start; padding-block-start: 4px; }
 .monitor-list li > :not(.n-checkbox) { grid-column: 2; }
-.monitor-summary, .monitor-outcome { display: grid; align-content: start; gap: 4px; }
+.monitor-summary, .monitor-outcome { @apply grid content-start gap-1; }
 .monitor-summary strong { font-size: 1.067rem; }
 .monitor-summary a { word-break: break-all; }
 .monitor-schedule { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; align-content: start; font-size: .933rem; font-variant-numeric: tabular-nums; }
 .monitor-schedule dt { color: var(--muted); }
-.monitor-panel { display: grid; gap: 16px; min-width: 0; }
-.monitor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.monitor-panel { @apply grid gap-4 min-w-0; }
+.monitor-actions { @apply flex flex-wrap items-center gap-2; }
 .monitor-dialog { width: min(540px, calc(100vw - 32px)); max-height: 90dvh; overflow: auto; overflow-wrap: anywhere; }
-.monitor-dialog .monitor-toolbar { margin-top: 24px; justify-content: flex-end; }
+.monitor-dialog .monitor-toolbar { @apply mt-6 justify-end; }
 @container monitors (min-width: 40rem) {
   .monitor-list li { grid-template-columns: auto minmax(0, 1fr) auto; }
   .monitor-list li > .monitor-actions { grid-column: 3; grid-row: 1; }

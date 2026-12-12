@@ -6,22 +6,11 @@ defineProps<{ summary: string; shareTo?: RouteLocationRaw }>();
 </script>
 
 <template>
-  <div class="result-footer">
-    <div class="result-details">
-      <p class="result-rules"><strong>本局规则</strong> {{ summary }}</p>
+  <div class="mt-5 flex items-start gap-4">
+    <div class="grid min-w-0 flex-1 gap-4">
+      <p class="m-0 leading-[1.6] text-muted"><strong class="block mb-1 text-ink sm:inline sm:mb-0 sm:me-1">本局规则</strong> {{ summary }}</p>
       <slot />
     </div>
     <GameShareCode v-if="shareTo" :to="shareTo" label="开局链接" />
   </div>
 </template>
-
-<style scoped>
-.result-footer { display: flex; align-items: flex-start; gap: 16px; margin-top: 20px; }
-.result-details { display: grid; flex: 1; min-width: 0; gap: 16px; }
-.result-footer .share-code { margin-top: calc(4px - var(--qr-quiet-zone)); }
-.result-rules { margin: 0; color: var(--muted); line-height: 1.6; }
-.result-rules strong { margin-inline-end: 4px; color: var(--text); }
-@media (max-width: 600px) {
-  .result-rules strong { display: block; margin: 0 0 4px; }
-}
-</style>

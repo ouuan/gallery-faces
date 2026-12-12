@@ -160,10 +160,10 @@ async function act(targets: Row[], action: 'test' | 'delete') {
     <n-button type="error" secondary :disabled="busy" @click="act(selectedRows, 'delete')">批量删除</n-button>
   </ListSelectionBar>
   <article v-for="row in rows" :key="kind + row.id" class="account-row">
-    <n-checkbox class="row-select" :checked="selected.includes(row.id)" :disabled="busy" :aria-label="`选择${subject} ${row.alias} #${row.id}`"
+    <n-checkbox class="self-start px-3 min-h-11 items-center" :checked="selected.includes(row.id)" :disabled="busy" :aria-label="`选择${subject} ${row.alias} #${row.id}`"
       @update:checked="selected = $event ? [...selected, row.id] : selected.filter(id => id !== row.id)" />
     <div>
-      <h3><small v-if="'enabled' in row" class="account-number">#{{ row.id }}</small> {{ row.alias }} <small>{{ row.hint || '身份待验证' }}</small></h3>
+      <h3><small v-if="'enabled' in row" class="tabular-nums">#{{ row.id }}</small> {{ row.alias }} <small>{{ row.hint || '身份待验证' }}</small></h3>
       <p v-if="'enabled' in row"><template v-if="row.enabled && row.paused_until && Date.parse(row.paused_until) > Date.now()">暂停至 {{ dateLabel(row.paused_until) }} · </template>{{ proxyOptions.find(option => option.value === (row.proxy_id || 0))?.label }}</p>
       <p v-else>{{ row.references_count }} 个账号使用</p>
       <div role="status" class="test-status">
@@ -204,7 +204,7 @@ async function act(targets: Row[], action: 'test' | 'delete') {
       </template>
       <p v-if="formError" role="alert" class="error-text">{{ formError }}</p>
     </form>
-    <template #footer><div class="form-actions"><n-button v-if="editing" class="delete-action" type="error" secondary :disabled="busy" @click="act([editing], 'delete')">删除</n-button><n-button :disabled="busy" @click="formOpen = false">取消</n-button><n-button type="primary" attr-type="submit" form="credential-editor" :loading="busy" :disabled="busy || !alias.trim() || (!isProxy && (roundMinutes == null || limitMinutes == null)) || (!editing && !(isProxy ? url.trim() : mode === 'file' ? file : text.trim()))">保存</n-button></div></template>
+    <template #footer><div class="form-actions"><n-button v-if="editing" class="me-auto" type="error" secondary :disabled="busy" @click="act([editing], 'delete')">删除</n-button><n-button :disabled="busy" @click="formOpen = false">取消</n-button><n-button type="primary" attr-type="submit" form="credential-editor" :loading="busy" :disabled="busy || !alias.trim() || (!isProxy && (roundMinutes == null || limitMinutes == null)) || (!editing && !(isProxy ? url.trim() : mode === 'file' ? file : text.trim()))">保存</n-button></div></template>
   </n-modal>
   <n-modal v-model:show="batchOpen" preset="card" class="credential-dialog" :title="`修改 ${batchIds.length} 个账号的暂停时长`" aria-label="批量修改暂停时长"
     :mask-closable="!busy" :closable="!busy" :close-on-esc="!busy" :content-style="{ overflowY: 'auto', minHeight: 0 }">
@@ -218,7 +218,7 @@ async function act(targets: Row[], action: 'test' | 'delete') {
 </template>
 
 <style scoped>
-.account-tabs, .row-actions, .account-toolbar, .cookie-controls, .form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.account-tabs, .row-actions, .account-toolbar, .cookie-controls, .form-actions { @apply flex items-center flex-wrap gap-2; }
 .accounts-panel { container-type: inline-size; max-width: 64rem; }
 .account-tabs { border-bottom: 1px solid var(--line); gap: 4px; }
 .account-tabs a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding-inline: 12px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; }
@@ -226,19 +226,18 @@ async function act(targets: Row[], action: 'test' | 'delete') {
 .account-toolbar { justify-content: space-between; margin-block: 16px 4px; }
 .account-toolbar .hint { margin: 0; }
 .account-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); padding-block: 16px; overflow-wrap: anywhere; }
-.row-select { align-self: start; padding-inline: 12px; min-height: 44px; align-items: center; }
-.account-number { font-variant-numeric: tabular-nums; }
 @container (max-width: 32rem) { .account-row { grid-template-columns: auto minmax(0, 1fr); gap: 8px; } .row-actions { grid-column: 2; } }
 .account-row h3, .account-row p { margin: 0 0 4px; }
-.account-row small, .test-status { color: var(--muted); font-weight: 400; }
+.account-row small, .test-status { @apply text-muted font-normal; }
 .test-status { display: grid; font-size: 13px; }
 :global(.credential-dialog.n-card) { width: min(520px, calc(100vw - 32px)); max-height: 90dvh; }
-.credential-form { display: grid; gap: 16px; }
-.credential-form .field-label, .credential-form p { margin: 0; }
-.credential-form fieldset { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 6px; padding: 12px; }
-.credential-form input[type=file] { max-width: 100%; }
-.cookie-controls { gap: 4px 12px; margin-bottom: 4px; }
-.cookie-controls label, .cookie-controls :deep(button) { display: inline-flex; align-items: center; min-height: 44px; }
+.credential-form {
+  @apply grid gap-4;
+  .field-label, p { margin: 0; }
+  fieldset { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 6px; padding: 12px; }
+  input[type=file] { max-width: 100%; }
+}
+.cookie-controls { @apply gap-y-1 gap-x-3 mb-1; }
+.cookie-controls label, .cookie-controls :deep(button) { @apply inline-flex items-center min-h-11; }
 .form-actions { justify-content: flex-end; }
-.delete-action { margin-inline-end: auto; }
 </style>

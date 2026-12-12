@@ -36,6 +36,7 @@ test('inherits gallery filters, includes empty years, and opens the selected loc
   const colorOn = (date: string) => page.locator(`[data-date="${date}"]`).evaluate(cell => getComputedStyle(cell).backgroundColor);
   const legend = page.getByRole('group', { name: '新照片数图例' });
   await expect(legend.locator('span')).toHaveText(['0', '1–10', '11–20']);
+  await expect(legend.locator('i').first()).toHaveCSS('border-radius', '2px');
   expect(await colorOn('2024-02-29')).toBe(await colorOn('2026-03-07'));
   expect(await colorOn('2024-02-29')).not.toBe(await colorOn('2026-03-06'));
   expect(await colorOn('2024-02-29')).toBe(await legend.locator('i').nth(1).evaluate(cell => getComputedStyle(cell).backgroundColor));

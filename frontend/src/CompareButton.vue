@@ -28,12 +28,9 @@ onMounted(() => window.addEventListener('blur', reset));
 onUnmounted(() => { window.removeEventListener('blur', reset); clearTimeout(timer); });
 </script>
 <template>
-  <n-button class="compare-button" :disabled="disabled" title="按住看左图，松开看右图 3 秒" aria-label="按住对比：按住看左图，松开看右图 3 秒"
+  <n-button class="select-none touch-none" :disabled="disabled" title="按住看左图，松开看右图 3 秒" aria-label="按住对比：按住看左图，松开看右图 3 秒"
     @pointerdown="hold" @pointerup="release" @pointercancel="reset" @lostpointercapture="preview === 'left' && reset()" @blur="reset"
     @keydown.space.prevent="hold" @keyup.space.prevent="release" @keydown.enter.prevent="hold" @keyup.enter.prevent="release" @contextmenu.prevent>
     <template #icon><Layers2 aria-hidden="true" /></template>按住对比
   </n-button>
 </template>
-<style scoped>
-.compare-button { user-select: none; touch-action: none; }
-</style>

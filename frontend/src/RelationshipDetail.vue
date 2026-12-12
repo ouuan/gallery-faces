@@ -15,5 +15,5 @@ defineEmits<{ focus: [id: number] }>();
 
 <style scoped>
 .pair-title { margin: 12px 0; }.pair-title button { border: 0; background: transparent; color: var(--text); padding: 4px 0; }.pair-title button + button::before { content: '×'; margin: 0 10px; color: var(--muted); }.pair-title button:hover { text-decoration: underline; }
-dl { display: flex; flex-wrap: wrap; gap: 12px 32px; }dt { font-size: 13px; color: var(--muted); }dd { margin: 3px 0 0; font-size: 17px; font-weight: 600; }
+dl { @apply flex flex-wrap gap-y-3 gap-x-8; }dt { font-size: 13px; color: var(--muted); }dd { margin: 3px 0 0; font-size: 17px; font-weight: 600; }
 </style>

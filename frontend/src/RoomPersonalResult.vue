@@ -35,23 +35,12 @@ onMounted(() => {
 <template>
   <GameResultCard :game-name="gameName" :rules="rules" :filter="filter" :setup-route="setupRoute" role="group" labelled-by="my-result-title"
     :lines="[`${gameName} · 多人对战`, name, place && `${place} · 共 ${room.players.length} 位玩家`, performance.join(' · '), pending].filter(Boolean)">
-    <div class="result-identity"><span>{{ gameName }} · 多人对战</span><strong>{{ name }}</strong></div>
-    <h2 id="my-result-title" ref="heading" tabindex="-1">我的战绩</h2>
-    <div class="personal-score">
-      <div v-if="place" class="place"><strong>{{ place }}</strong><span>共 {{ room.players.length }} 位玩家</span></div>
-      <div class="measures"><strong>{{ performance[0] }}</strong><div><span v-for="metric in performance.slice(1)" :key="metric">{{ metric }}</span></div></div>
+    <div class="mb-1.5 flex flex-wrap justify-between gap-x-4 gap-y-1 wrap-anywhere text-muted"><span>{{ gameName }} · 多人对战</span><strong>{{ name }}</strong></div>
+    <h2 id="my-result-title" class="mb-3" ref="heading" tabindex="-1">我的战绩</h2>
+    <div class="flex flex-wrap items-center gap-x-12 gap-y-3 border-b border-line pb-6">
+      <div v-if="place" class="grid gap-1"><strong class="text-[2rem] leading-[1.25]">{{ place }}</strong><span class="text-muted">共 {{ room.players.length }} 位玩家</span></div>
+      <div class="grid gap-1"><strong class="text-[1.15rem]">{{ performance[0] }}</strong><div class="flex flex-wrap gap-x-4 gap-y-1 text-muted"><span v-for="metric in performance.slice(1)" :key="metric">{{ metric }}</span></div></div>
     </div>
     <p v-if="pending" role="status">{{ pending }}</p>
   </GameResultCard>
 </template>
-
-<style scoped>
-.result-identity { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 6px; color: var(--muted); overflow-wrap: anywhere; }
-h2 { margin: 0 0 12px; }
-.personal-score { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 48px; padding-bottom: 24px; border-bottom: 1px solid var(--line); }
-.place, .measures { display: grid; gap: 4px; }
-.place strong { font-size: 2rem; line-height: 1.25; }
-.place span, .measures div { color: var(--muted); }
-.measures strong { font-size: 1.15rem; }
-.measures div { display: flex; flex-wrap: wrap; gap: 4px 16px; }
-</style>

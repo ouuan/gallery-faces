@@ -175,7 +175,7 @@ async function decide(action: Action) {
 </script>
 
 <template>
-  <div class="duplicate-toolbar">
+  <div class="flex flex-wrap items-center justify-between gap-y-2 gap-x-6">
     <div v-if="scopedImage !== null" class="duplicate-scope"><strong>图片 #{{ scopedImage }} 及同组版本</strong>
       <n-button text :disabled="!!saving" @click="router.replace('/admin/duplicates')">清除范围</n-button>
     </div>
@@ -191,7 +191,7 @@ async function decide(action: Action) {
   <n-alert v-if="error" type="error">{{ error }} <n-button @click="load()">重试加载</n-button></n-alert>
   <div class="duplicate-content loading-region" :aria-busy="loading">
   <LoadingOverlay :show="loading" label="正在加载候选…" />
-  <div v-if="!row && !error" :style="{ visibility: loading ? 'hidden' : undefined }" class="duplicates-empty">
+  <div v-if="!row && !error" :style="{ visibility: loading ? 'hidden' : undefined }" class="flex-1 min-h-0 flex flex-col justify-center items-center gap-2 text-center">
     <Copy :size="40" /><h2>{{ scopedImage === null ? '当前状态下暂无重复图片候选' : status !== 'all' ? '当前状态下没有与此图相关的判断' : '此图及同组版本暂无重复判断' }}</h2>
     <n-button v-if="scopedImage !== null && status !== 'all'" @click="setStatus('all')">查看此图全部状态</n-button>
     <p v-if="scopedImage === null">导入图片后自动检测相同文件和尺寸、压缩变体</p>
@@ -232,38 +232,36 @@ async function decide(action: Action) {
 </template>
 
 <style scoped>
-.duplicate-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.duplicate-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; }
+.duplicate-content { @apply flex-1 min-h-0 flex flex-col; }
 .duplicate-scope { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; }
 .scope-label { color: var(--accent); }
-.photo-facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.photo-facts { @apply flex flex-wrap items-baseline gap-y-0 gap-x-1.5; }
 .photo-facts > * { white-space: nowrap; }
 .duplicate-summary h3 a { text-decoration: underline; text-underline-offset: 3px; }
 .duplicate-filter { flex: 1 1 240px; min-width: 0; max-width: 480px; display: flex; align-items: center; gap: 12px; }
 .duplicate-filter label { flex-shrink: 0; }
 .duplicate-filter .n-select { max-width: 560px; }
-.duplicate-review { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
-.duplicate-navigation, .duplicate-heading, .duplicate-actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
-.duplicate-navigation { justify-content: space-between; font-variant-numeric: tabular-nums; }
+.duplicate-review { @apply flex-1 min-h-0 flex flex-col gap-3; }
+.duplicate-navigation, .duplicate-heading, .duplicate-actions { @apply flex items-center gap-3 shrink-0; }
+.duplicate-navigation { @apply justify-between tabular-nums; }
 .duplicate-actions { flex-wrap: wrap; }
 .duplicate-actions > :last-child { margin-left: auto; }
 .duplicate-heading { justify-content: space-between; border-top: 1px solid var(--line); padding-top: 8px; font-size: 13px; }
-.duplicate-summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; font-variant-numeric: tabular-nums; }
-.duplicate-people { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.duplicates-empty { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 8px; text-align: center; }
-@media (max-width: 640px), (max-height: 600px) {
+.duplicate-summary { @apply flex items-baseline flex-wrap gap-y-0.5 gap-x-3 tabular-nums; }
+.duplicate-people { @apply overflow-hidden whitespace-nowrap text-ellipsis; }
+@media (width < theme('breakpoint.sm')), (height <= theme('verticalBreakpoint.compact')) {
   .duplicate-review { gap: 8px; }
 }
-@media (max-width: 640px) {
+@screen lt-sm {
   .duplicate-filter, .duplicate-navigation { flex-basis: 100%; max-width: none; }
   .duplicate-summary .muted { flex-basis: 100%; }
 }
-@media (max-height: 600px) and (min-width: 641px) {
+@media (width >= theme('breakpoint.sm')) and (height <= theme('verticalBreakpoint.compact')) {
   .duplicate-review { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(280px, 38%); gap: 8px 16px; }
   .duplicate-heading { grid-area: 1 / 2; padding: 0; border: none; align-items: flex-start; gap: 4px; }
   .duplicate-summary .muted { flex-basis: 100%; }
   .duplicate-pair { grid-area: 1 / 1 / 3; gap: 4px 8px; }
-  .duplicate-metadata { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+  .duplicate-metadata { @apply flex flex-wrap items-baseline gap-x-2; }
   .duplicate-people { flex: 1 1 4em; min-width: 0; color: var(--muted); }
   .duplicate-actions { grid-area: 2 / 2; align-content: flex-start; gap: 4px; }
   .duplicate-actions > :last-child { margin: 0; }

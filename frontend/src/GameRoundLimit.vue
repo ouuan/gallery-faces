@@ -30,6 +30,6 @@ function changeMode(mode: string) {
 
 <style scoped>
 .round-limit { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: baseline; gap: 12px; min-width: 0; }
-.controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.controls { @apply flex items-center flex-wrap gap-y-1 gap-x-2; }
 .n-input-number { width: 8rem; }
 </style>

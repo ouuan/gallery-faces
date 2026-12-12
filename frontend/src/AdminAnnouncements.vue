@@ -77,7 +77,7 @@ onMounted(load);
       <p v-if="!list.items.length" class="muted">暂无{{ list.label }}通知</p>
       <article v-for="item in list.items" :key="item.id">
         <h3>{{ item.title }}</h3>
-        <p class="announcement-content">{{ item.content }}</p>
+        <p class="whitespace-pre-wrap my-1.5">{{ item.content }}</p>
         <div class="announcement-times muted">
           <time :datetime="item.published_at">发布时间：{{ dateLabel(item.published_at) }}</time>
           <time v-if="item.archived_at" :datetime="item.archived_at">归档时间：{{ dateLabel(item.archived_at) }}</time>
@@ -96,8 +96,7 @@ onMounted(load);
 .announcement-list { margin-top: 28px; }
 .announcement-list article { padding-block: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .announcement-list h3 { margin: 0; }
-.announcement-content { white-space: pre-wrap; margin-block: 6px; }
-.announcement-actions, .announcement-times { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.announcement-actions, .announcement-times { @apply flex flex-wrap items-center gap-y-2 gap-x-4; }
 .announcement-times { font-variant-numeric: tabular-nums; }
 .announcement-times + .announcement-actions { margin-top: 8px; }
 </style>

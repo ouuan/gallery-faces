@@ -764,7 +764,7 @@ onMounted(load);
         </button>
       </div>
     </div>
-    <div v-if="active" class="review-main">
+    <div v-if="active" class="review-main @container/review">
       <div class="review-heading">
         <div class="review-title">
           <h3>图片 #{{ active.id }} <span class="muted">· 共 {{ active.member_count ?? 1 }} 个版本</span></h3>
@@ -895,7 +895,7 @@ onMounted(load);
                   />
                 </div>
               </div>
-              <div v-if="face.candidates.length" class="candidate-row">
+              <div v-if="face.candidates.length" class="flex items-center gap-3 mt-2 min-w-0">
                 <span :id="`similarity-${face.id}`" class="candidate-heading">匹配度</span>
                 <n-radio-group
                   class="candidate-options"
@@ -913,7 +913,7 @@ onMounted(load);
                     :value="candidate.person_id"
                   >
                     {{ store.people.find((p) => p.id === candidate.person_id)?.name }}
-                    <MatchScore class="candidate-score" :score="candidate.score" />
+                    <MatchScore class="ml-1" :score="candidate.score" />
                   </n-radio>
                 </n-radio-group>
               </div>
@@ -1082,81 +1082,88 @@ onMounted(load);
   </template>
 </template>
 <style scoped>
+.review-title {
+  @apply flex items-baseline flex-wrap gap-y-2 gap-x-4 min-w-0;
+}
+.duplicate-review-link {
+  @apply min-h-11 inline-flex items-center;
+}
+.review-toolbar :deep(.n-select) {
+  width: 180px;
+}
+.button-row {
+  @apply flex gap-2 flex-wrap mt-3;
+}
+.face-crop {
+  width: 88px;
+  height: 88px;
+  object-fit: contain;
+  float: right;
+  margin: 0 0 12px 16px;
+}
 .review-views { display: flex; gap: 24px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
 .review-views a { display: inline-flex; align-items: center; min-height: 44px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; }
 .review-views a[aria-current="page"] { color: var(--accent); border-color: currentColor; font-weight: 600; }
 .review-toolbar {
-  justify-content: space-between;
-  gap: 16px 24px;
+  @apply flex flex-wrap items-center justify-between gap-y-4 gap-x-6;
 }
 .review-filter,
 .review-actions,
 .review-navigation {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
+  @apply flex items-center flex-wrap gap-y-2 gap-x-3;
 }
 .review-filter > span {
   color: var(--muted);
   font-size: 13px;
 }
 .review-pagination {
-  justify-content: center;
-  font-variant-numeric: tabular-nums;
+  @apply justify-center tabular-nums;
 }
 .review-workspace {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
+  @apply mt-6 flex flex-col gap-6;
 }
 .review-strip {
   display: flex;
   gap: 8px;
-  max-height: none;
-  overflow-x: auto;
+  overflow: auto;
   padding: 4px 0 8px;
   border-bottom: 1px solid var(--line);
 }
 .review-strip > div {
+  display: flex;
+  padding: 4px;
+  border: 2px solid transparent;
   flex-shrink: 0;
   align-items: center;
-  gap: 0;
   border-radius: 6px;
 }
 .review-strip > div.active {
+  border-color: var(--accent);
   background: var(--selection);
 }
 .review-strip :deep(.n-checkbox) {
   padding: 12px 8px;
 }
 .review-strip button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
   width: 72px;
   border-radius: 4px;
   font-size: 13px;
 }
 .review-strip img {
-  display: block;
-  width: 72px;
-  height: 48px;
-  object-fit: contain;
-  margin-bottom: 4px;
+  @apply block w-18 h-12 object-contain mb-1;
 }
 .review-strip img:not([src]) {
   visibility: hidden;
 }
 .review-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  @apply min-w-0 flex flex-col gap-4;
 }
 .review-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
+  @apply flex items-center justify-between flex-wrap gap-3;
 }
 .review-navigation > span {
   font-size: 13px;
@@ -1189,9 +1196,7 @@ onMounted(load);
   margin-top: 12px;
 }
 .review-box-controls {
-  display: grid;
-  gap: 12px;
-  margin-top: 16px;
+  @apply grid gap-3 mt-4;
 }
 .review-box-controls .inline-form,
 .review-box-controls .hint {
@@ -1201,26 +1206,21 @@ onMounted(load);
   flex-wrap: wrap;
 }
 .review-details {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 24px;
+  @apply grid grid-cols-1 gap-6;
 }
 .face-review {
+  border-bottom: 1px solid var(--line);
   padding: 16px 0;
 }
 .face-batch-actions, .face-list-tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  @apply flex items-center flex-wrap gap-2;
 }
 .face-list-tools {
   justify-content: space-between;
   border-bottom: 1px solid var(--line);
 }
 .face-check, .deleted-link {
-  min-height: 44px;
-  align-items: center;
+  @apply min-h-11 items-center;
 }
 .deleted-face {
   display: grid;
@@ -1231,9 +1231,7 @@ onMounted(load);
   border-bottom: 1px solid var(--line);
 }
 .deleted-face .face-crop {
-  width: 56px;
-  height: 56px;
-  margin: 0;
+  @apply w-14 h-14 m-0;
 }
 .face-identity {
   display: grid;
@@ -1249,24 +1247,12 @@ onMounted(load);
   background: var(--panel);
 }
 .face-selection {
-  min-width: 0;
-  display: grid;
-  gap: 8px;
+  @apply min-w-0 grid gap-2;
 }
 .face-selection h4 {
   margin: 0;
   font-size: 13px;
   font-weight: 550;
-}
-.face-review .button-row {
-  margin-top: 12px;
-}
-.candidate-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 8px;
-  min-width: 0;
 }
 .candidate-heading {
   flex-shrink: 0;
@@ -1284,19 +1270,12 @@ onMounted(load);
   padding: 2px;
 }
 .candidate-options :deep(.n-radio) {
-  flex-shrink: 0;
-  align-items: center;
-  min-height: 44px;
-  margin: 0;
-  white-space: nowrap;
+  @apply shrink-0 items-center min-h-11 m-0 whitespace-nowrap;
 }
 .candidate-options :deep(.n-radio:has(input:focus-visible)) {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
   border-radius: 4px;
-}
-.candidate-score {
-  margin-left: 4px;
 }
 .review-sources .person-row {
   align-items: start;
@@ -1312,16 +1291,15 @@ onMounted(load);
   flex-basis: 100%;
   overflow-wrap: anywhere;
 }
-@media (min-width: 1200px) {
+@container review (min-width: 58.5rem) {
   .review-columns {
     grid-template-columns: minmax(0, 1fr) 336px;
   }
   .review-preview {
-    position: sticky;
-    top: 88px;
+    @apply sticky top-22;
   }
 }
-@media (max-width: 640px) {
+@screen lt-sm {
   .review-toolbar,
   .review-filter {
     align-items: stretch;
@@ -1332,17 +1310,14 @@ onMounted(load);
     justify-content: space-between;
   }
   .review-workspace {
-    gap: 16px;
-    margin-top: 16px;
+    @apply gap-4 mt-4;
   }
   .review-stage {
     padding: 8px;
   }
 }
 .new-person-preview {
-  display: flex;
-  align-items: center;
-  gap: 16px;
+  @apply flex items-center gap-4;
 }
 .new-person-preview .face-crop {
   float: none;

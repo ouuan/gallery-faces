@@ -17,7 +17,7 @@ const title = "Cookie 导出指南";
         <p class="muted guide-intro">
           在已登录平台的浏览器中导出文件，再上传到这里。浏览器可以与图库运行在不同设备上。
         </p>
-        <ol class="guide-steps">
+        <ol class="guide-steps list-decimal">
           <li>
             <h3>登录要导入的平台</h3>
             <p>

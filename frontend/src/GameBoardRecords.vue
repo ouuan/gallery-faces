@@ -19,15 +19,15 @@ defineProps<{ board: components['schemas']['BoardView']; limit?: number; nicknam
 </template>
 
 <style scoped>
-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+table { @apply w-full border-collapse tabular-nums; }
 th, td { text-align: start; border-bottom: 1px solid var(--line); padding: 10px 8px; overflow-wrap: anywhere; }
 thead th, time, .empty { color: var(--muted); }
-thead th { font-weight: 500; white-space: nowrap; }
+thead th { @apply font-medium whitespace-nowrap; }
 th:first-child, .place { width: 4em; padding-inline-start: 0; }
-td:last-child, th:last-child { text-align: end; padding-inline-end: 0; }
+td:last-child, th:last-child { @apply text-end pe-0; }
 time { font-size: .875rem; white-space: nowrap; }
-@media (max-width: 599px) {
+@screen lt-sm {
   th, td { padding-inline: 4px; }
-  time { display: inline-block; white-space: pre; }
+  time { @apply inline-block whitespace-pre; }
 }
 </style>

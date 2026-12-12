@@ -11,9 +11,5 @@ const color = computed(() => {
 </script>
 
 <template>
-  <span :style="{ color }">{{ score.toFixed(3) }}</span>
+  <span class="tabular-nums" :style="{ color }">{{ score.toFixed(3) }}</span>
 </template>
-
-<style scoped>
-span { font-variant-numeric: tabular-nums; }
-</style>

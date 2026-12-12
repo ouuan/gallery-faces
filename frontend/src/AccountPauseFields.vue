@@ -18,6 +18,6 @@ defineProps<{ batch?: boolean }>();
 </template>
 
 <style scoped>
-.pause-fields { display: grid; gap: 8px; }
+.pause-fields { @apply grid gap-2; }
 .pause-fields label, .pause-fields p { margin: 0; }
 </style>

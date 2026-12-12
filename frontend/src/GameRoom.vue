@@ -327,7 +327,7 @@ async function saveSettings() {
       <div v-if="!solo" class="room-bar" :class="{ 'lobby-bar': beforeStart }"><strong>房间 <span class="code">{{ room.code }}</span></strong>
         <n-button v-if="live?.result && preparation" ref="resumeButton" type="primary" @click="hiddenPreparation = ''">查看开局准备 · {{ seconds }} 秒</n-button>
         <n-button v-if="canInvite" quaternary @click="copyInvite"><Copy :size="15" />复制邀请链接</n-button>
-        <div class="room-exits"><n-button quaternary :disabled="busy" @click="leaveRoom">离开房间</n-button></div></div>
+        <div class="flex items-center flex-wrap gap-6 ms-auto"><n-button quaternary :disabled="busy" @click="leaveRoom">离开房间</n-button></div></div>
       <n-input v-if="showLink && canInvite" readonly :value="invite" :input-props="{ 'aria-label': '邀请链接' }" />
       <SoloGameResult v-if="solo && me && room.phase === 'finished'" :game-name="gameName" :filter="activeFilter" :count="myAnswered" :label="record ? '平均偏差' : '正确率'" :value="record ? record.settled ? (deviation(me.id) / record.settled).toFixed(1) : '—' : myAccuracy" :unit="record?.settled ? '天' : undefined"
         :rules="resultRules" :detail="record ? `累计偏差 ${deviation(me.id)} 天 · 未答 ${me.unanswered} 题` : `答对 ${me.correct} 题 · 未答 ${me.unanswered} 题${room.settings.grid ? ` · 答对时平均 ${averageCells(me.correct_cells ?? 0, me.correct)}` : ''}`"
@@ -367,43 +367,45 @@ async function saveSettings() {
       </section>
       </div>
       <GameUpload v-if="me?.eligible" :key="`${room.match_id}:${room.me}`" v-model:nickname="nickname" :room-name="livePlayer?.name" :room="room" :token="token" :game-path="gamePath" @uploaded="refresh" />
-      <router-link v-if="(room.phase === 'finished' || personalResult) && hasRuleBoard" class="result-board-link" :to="boardRoute">查看本局规则榜</router-link>
+      <router-link v-if="(room.phase === 'finished' || personalResult) && hasRuleBoard" class="inline-flex items-center min-h-11" :to="boardRoute">查看本局规则榜</router-link>
     </template>
   </main>
   <DetailDialogs v-if="postKey || route.query.photo" />
 </template>
 
 <style scoped>
+.room-page.game-start { max-width: 960px; }
+.game-heading, .round-bar { padding-block: 8px; }
+.round-icon { display: inline-block; width: 1em; height: 1em; vertical-align: -.1em; color: var(--accent); margin-inline-end: .35em; }
+.round-bar [role=timer] { color: var(--accent); font-weight: 650; }
 .room-page { width: min(100%, 1440px); margin: 0 auto; padding: 20px 28px 40px; }
-header, header a, .room-bar, .round-bar, .actions, .tabs, .my-record { display: flex; align-items: center; gap: 10px; }
+header, header a, .room-bar, .round-bar, .actions, .tabs, .my-record { @apply flex items-center gap-2.5; }
 header, .round-bar { justify-content: space-between; }
-header nav { display: flex; flex-wrap: wrap; gap: 12px; }
-.game-heading { flex-wrap: wrap; gap: 0 16px; }
-.result-board-link { display: inline-flex; align-items: center; min-height: 44px; }
-.table-scroll { overflow-x: auto; }
+header nav { @apply flex flex-wrap gap-3; }
+.game-heading { @apply flex-wrap gap-y-0 gap-x-4; }
+.table-scroll { @apply overflow-auto mt-4; }
 header a, .room-bar button, .actions button, .entry > button, .standings > button { min-height: 44px; }
 .room-bar { flex-wrap: wrap; gap: 24px 12px; margin-top: 24px; border-bottom: 1px solid var(--line); padding: 4px 0; }
-.room-exits { display: flex; align-items: center; flex-wrap: wrap; gap: 24px; margin-inline-start: auto; }
-.code { font-variant-numeric: tabular-nums; user-select: all; }
+.code { @apply tabular-nums select-all; }
 .entry, .feedback { display: grid; gap: 16px; max-width: 420px; margin: 20px 0; }
-.lobby-bar { margin-top: 4px; gap: 4px 12px; padding-block: 8px; }
+.lobby-bar { @apply mt-1 gap-y-1 gap-x-3 py-2; }
 .lobby-bar .code { color: var(--accent); letter-spacing: .06em; }
 .lobby-layout { display: grid; align-items: start; gap: 24px 40px; margin-top: 24px; }
 .lobby-layout .entry, .lobby-layout .standings { margin: 0; padding: 0; max-width: none; min-width: 0; }
 .lobby-entry h2, .lobby-entry p { margin: 0; }
-@media (min-width: 760px) {
+@screen md {
   .lobby-layout { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
 }
 .setup-entry { max-width: none; gap: 20px; }
-.setup-columns, .setup-fields { display: grid; gap: 20px; align-content: start; min-width: 0; }
-.setup-fields > label { display: grid; gap: 6px; }
-@media (min-width: 760px) {
+.setup-columns, .setup-fields { @apply grid gap-5 content-start min-w-0; }
+.setup-fields > label { @apply grid gap-1.5; }
+@screen md {
   .setup-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: start; gap: 48px; }
   .setup-columns > .game-filters { border-block: 0; }
 }
 .entry > button { justify-self: start; }
 .setup-entry > button { min-width: 8rem; }
-@media (max-width: 599px) {
+@screen lt-sm {
   .setup-entry, .setup-columns, .setup-fields { gap: 10px; }
   .setup-fields > label { grid-template-columns: 5em minmax(0, 1fr); align-items: center; column-gap: 12px; }
   .setup-entry { margin-top: 12px; }
@@ -412,21 +414,21 @@ header a, .room-bar button, .actions button, .entry > button, .standings > butto
 .tabs { border-bottom: 1px solid var(--line); }
 .tabs button { min-height: 44px; background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--muted); padding: 0 8px; }
 .tabs button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
-.round-bar { min-height: 44px; font-variant-numeric: tabular-nums; }
+.round-bar { @apply min-h-11 tabular-nums; }
 .round-bar + .my-record { margin: 0 0 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .round-actions { margin: 8px 0; }
 .grid-answer-help { display: grid; justify-items: start; gap: 8px; margin-block-start: 12px; }
-.room-bar a { display: inline-flex; align-items: center; min-height: 44px; }
+.room-bar a { @apply inline-flex items-center min-h-11; }
 .actions { flex-wrap: wrap; }
 .solo-round-footer { justify-content: space-between; gap: 24px; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
-.solo-round-footer nav { display: flex; flex-wrap: wrap; gap: 16px; }
-.solo-round-footer a { display: inline-flex; align-items: center; min-height: 44px; }
+.solo-round-footer nav { @apply flex flex-wrap gap-4; }
+.solo-round-footer a { @apply inline-flex items-center min-h-11; }
 .feedback p, .entry p, small, .rank { color: var(--muted); }
 .proposal { white-space: pre-wrap; overflow-wrap: anywhere; }
 .standings { padding-top: 20px; max-width: 960px; }
-.standings-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.standings-heading { @apply flex flex-wrap items-center justify-between gap-3; }
 .standings-heading h2 { margin: 0; }
-.my-record { flex-wrap: wrap; margin-top: 12px; font-variant-numeric: tabular-nums; }
+.my-record { @apply flex-wrap mt-3 tabular-nums; }
 .standings table { width: 100%; border-collapse: collapse; margin: 8px 0 20px; font-variant-numeric: tabular-nums; }
 .standings th, .standings td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: end; }
 .standings thead th { font-size: .875rem; color: var(--muted); white-space: nowrap; }
@@ -435,11 +437,9 @@ header a, .room-bar button, .actions button, .entry > button, .standings > butto
 .standings .own-row { background: var(--selection); }
 .standings small { display: block; font-weight: normal; }
 .round-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 12px; min-width: 0; max-width: 48%; }
-.room-identity { min-width: 0; max-width: 100%; color: var(--muted); font-weight: 600; }
-.game-heading .room-identity { max-width: 48%; }
 .standings .member-action { width: 1%; white-space: nowrap; }
 .member-action button { min-height: 44px; }
-@media (max-width: 768px) {
+@screen lt-md {
   .room-page { --game-control-reserve: 31rem; padding: 4px 16px 28px; }
   .standings th, .standings td { padding: 8px 6px; }
   .standings .place-col { width: 3em; }

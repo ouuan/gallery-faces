@@ -11,7 +11,7 @@ function resizeGrid(value: number | null) {
 </script>
 
 <template>
-  <div class="display-mode" role="group" aria-label="题图设置">
+  <div class="grid min-w-0 gap-1" role="group" aria-label="题图设置">
     <div v-if="!cropOnly" class="mode-row"><span>显示方式</span>
       <n-radio-group :value="display.grid ? 'grid' : 'direct'" name="face-display" role="radiogroup" aria-label="显示方式"
         @update:value="mode => display = { ...display, grid: mode === 'grid' }">
@@ -29,9 +29,8 @@ function resizeGrid(value: number | null) {
 </template>
 
 <style scoped>
-.display-mode { display: grid; min-width: 0; gap: 4px; }
 .mode-row { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: center; justify-items: start; gap: 12px; }
 .crop-row { min-height: 44px; width: fit-content; cursor: pointer; }
 .grid-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: 12px; padding-block: 8px; }
-.grid-settings label { display: grid; gap: 4px; }
+.grid-settings label { @apply grid gap-1; }
 </style>

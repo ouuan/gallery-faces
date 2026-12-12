@@ -27,7 +27,7 @@ function unavailable() {
 <style scoped>
 .evidence-stage { display: grid; place-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; min-height: 44px; }
 .evidence-frame { width: min(100%, calc(50dvh * var(--ratio))); position: relative; }
-.evidence-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.evidence-frame img { @apply block w-full h-full object-contain; }
 .face-outline { position: absolute; border: 2px solid white; outline: 1px solid #20242b; color: #20242b; }
 .face-outline b { display: block; width: max-content; padding: 0 4px; background: white; font-size: 12px; line-height: 16px; }
 .face-outline.active { border-color: var(--accent); }

@@ -44,26 +44,25 @@ async function upload() {
 }
 </script>
 <template>
-  <section aria-labelledby="public-score-title" class="upload">
+  <section aria-labelledby="public-score-title" class="mt-6 grid gap-3 border-t border-line pt-5">
     <h2 id="public-score-title">公开成绩</h2>
     <p v-if="room.history && player.settled_rounds < room.settings.round_limit && room.history.range_days != null">
       公开榜按全部 {{ room.settings.round_limit }} 题计算平均偏差。剩余 {{ room.settings.round_limit - player.settled_rounds }} 题，每题计 {{ room.history.range_days / 2 }} 天偏差。
     </p>
     <strong v-if="!room.history && player.public_correct !== player.correct">房内答对 {{ player.correct }} 题 · 公开成绩 {{ player.public_correct }} 题</strong>
-    <form @submit.prevent="upload"><label>上榜昵称<n-input :value="submittedName || boardName" :disabled="!!submittedName || busy" :maxlength="24" :input-props="{ autocomplete: 'nickname' }" @update:value="boardName = $event" /></label>
+    <form class="flex flex-wrap items-end gap-2" @submit.prevent="upload"><label class="grid gap-1">上榜昵称<n-input :value="submittedName || boardName" :disabled="!!submittedName || busy" :maxlength="24" :input-props="{ autocomplete: 'nickname' }" @update:value="boardName = $event" /></label>
       <n-button attr-type="submit" :disabled="!!submittedName || !boardName.trim()" :loading="busy">{{ submittedName ? '成绩已提交' : '上传个人成绩' }}</n-button></form>
-    <section v-if="submittedName" class="preview" aria-labelledby="preview-title"><h3 id="preview-title">榜单前五</h3>
+    <section v-if="submittedName" class="preview mt-2 grid gap-2" aria-labelledby="preview-title"><h3 id="preview-title">榜单前五</h3>
       <p v-if="error" role="alert">{{ error }} <n-button @click="retry++">重试</n-button></p>
       <GameBoardRecords v-else-if="board" :board="board" :limit="5" :nickname="submittedName" />
       <p v-else role="status">正在读取榜单…</p>
     </section>
   </section>
 </template>
+
 <style scoped>
-.upload { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 20px; margin-top: 24px; }
-form { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
-label, .preview { display: grid; gap: 4px; }
 label { width: min(16rem, 100%); }
-.preview { margin-top: 8px; gap: 8px; }
-@media (max-width: 599px) { label { flex: 1; min-width: min(10em, 100%); } }
+@screen lt-sm {
+  label { flex: 1; min-width: min(10em, 100%); }
+}
 </style>

@@ -102,23 +102,23 @@ watch([() => props.mode, suffix], () => load(), { immediate: true });
 .draw-page { width: min(100%, 1200px); margin-inline: auto; padding: 20px 28px 12px; }
 h1 { margin-bottom: 12px; overflow-wrap: anywhere; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); }
-.draw-tools, .draw-actions, .draw-meta, nav, nav a { display: flex; align-items: center; }
+.draw-tools, .draw-actions, .draw-meta, nav, nav a { @apply flex items-center; }
 .draw-tools { justify-content: space-between; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--line); }
 .draw-tabs { align-self: stretch; }
-nav a { gap: 6px; min-height: 44px; }
+nav a { @apply gap-1.5 min-h-11; }
 .draw-tabs a { align-self: stretch; padding-inline: 12px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; }
 .draw-tabs a:hover { color: var(--text); }
 .draw-tabs a[aria-current=page] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.draw-actions { gap: 8px; padding-bottom: 8px; }
+.draw-actions { @apply gap-2 pb-2; }
 .draw-picture { position: relative; display: grid; place-items: center; height: clamp(240px, calc(100svh - var(--site-header-height) - 220px), 1000px); margin-block: 16px 8px; }
 .draw-picture img { display: block; max-width: 100%; max-height: 100%; min-height: 0; border-radius: 4px; }
-.draw-meta { flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.draw-meta nav { flex-wrap: wrap; justify-content: flex-end; gap: 0 16px; max-width: 100%; margin-inline-start: auto; }
+.draw-meta { @apply flex-wrap gap-y-1 gap-x-4 text-muted tabular-nums; }
+.draw-meta nav { @apply flex-wrap justify-end gap-y-0 gap-x-4 max-w-full ms-auto; }
 .draw-meta a { color: inherit; }
-.draw-meta a[aria-disabled=true] { cursor: default; text-decoration: none; }
-.draw-message { text-align: center; color: var(--muted); }
+.draw-meta a[aria-disabled=true] { @apply cursor-default no-underline; }
+.draw-message { @apply text-center text-muted; }
 .draw-message button { margin-top: 12px; }
-@media (max-width: 600px) {
+@screen lt-sm {
   .draw-page { padding: 12px 16px 8px; }
   .draw-tabs a { padding-inline: 8px; }
   .draw-picture { margin-block-start: 12px; }

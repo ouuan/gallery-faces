@@ -36,16 +36,16 @@ function openSettings(event: MouseEvent) {
 </script>
 
 <template>
-  <a class="draw-direct-link" :href="href" aria-haspopup="dialog" @click="openSettings"><Link :size="17" aria-hidden="true" />图片直链</a>
+  <a class="inline-flex items-center gap-1.5 text-inherit" :href="href" aria-haspopup="dialog" @click="openSettings"><Link :size="17" aria-hidden="true" />图片直链</a>
   <n-modal v-model:show="show" preset="card" title="直链目标尺寸" aria-label="直链目标尺寸" close-focusable
     style="width: min(420px, calc(100vw - 32px)); max-height: 90dvh" :content-style="{ minHeight: 0, overflowY: 'auto' }">
-    <div class="dimensions">
-      <label>宽度（px）<n-input-number v-model:value="width" :min="1" :max="10000" :precision="0" placeholder="不限" :input-props="{ 'aria-label': '宽度（px）', inputmode: 'numeric' }" /></label>
-      <label>高度（px）<n-input-number v-model:value="height" :min="1" :max="10000" :precision="0" placeholder="不限" :input-props="{ 'aria-label': '高度（px）', inputmode: 'numeric' }" /></label>
+    <div class="dimensions grid gap-3">
+      <label class="grid min-w-0 gap-1">宽度（px）<n-input-number v-model:value="width" :min="1" :max="10000" :precision="0" placeholder="不限" :input-props="{ 'aria-label': '宽度（px）', inputmode: 'numeric' }" /></label>
+      <label class="grid min-w-0 gap-1">高度（px）<n-input-number v-model:value="height" :min="1" :max="10000" :precision="0" placeholder="不限" :input-props="{ 'aria-label': '高度（px）', inputmode: 'numeric' }" /></label>
     </div>
-    <p class="size-hint muted">{{ sizeHint }}</p>
+    <p class="size-hint mt-2 mb-4 muted">{{ sizeHint }}</p>
     <template #footer>
-      <div class="link-actions">
+      <div class="flex flex-wrap justify-end gap-2">
         <n-button tag="a" :href="url" target="_blank" rel="noopener" aria-label="打开图片直链"><template #icon><ExternalLink aria-hidden="true" /></template>打开链接</n-button>
         <n-button type="primary" @click="copy"><template #icon><Copy aria-hidden="true" /></template>复制链接</n-button>
       </div>
@@ -54,9 +54,5 @@ function openSettings(event: MouseEvent) {
 </template>
 
 <style scoped>
-.draw-direct-link { display: inline-flex; align-items: center; gap: 6px; color: inherit; }
-.dimensions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); gap: 12px; }
-.dimensions label { display: grid; min-width: 0; gap: 4px; }
-.size-hint { margin: 8px 0 16px; }
-.link-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.dimensions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); }
 </style>

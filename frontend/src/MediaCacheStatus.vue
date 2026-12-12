@@ -74,7 +74,7 @@ onMounted(refresh);
         <thead><tr><th scope="col">类型</th><th scope="col">在盘</th><th scope="col">已淘汰</th><th scope="col">已丢失</th><th scope="col">缺失</th><th v-if="status.inventory?.some(item => item.unknown)" scope="col">未核实</th></tr></thead>
         <tbody><tr v-for="item in status.inventory" :key="item.folder"><th scope="row">{{ label(item.folder) }}</th><td>{{ number.format(item.present) }}</td><td>{{ number.format(item.evicted) }}</td><td>{{ item.folder === 'originals' ? number.format(item.lost) : '—' }}</td><td>{{ number.format(item.missing) }}</td><td v-if="status.inventory.some(row => row.unknown)">{{ number.format(item.unknown) }}</td></tr></tbody>
       </table>
-      <div class="restore-action">
+      <div class="flex items-center gap-2 flex-wrap">
         <n-button size="small" :loading="submitting" :disabled="!!unavailable || loading || submitting" @click="restoreOriginals">
           <template #icon><Download :size="15" /></template>尝试恢复所有原图
         </n-button>
@@ -82,10 +82,10 @@ onMounted(refresh);
       </div>
       <p v-if="restoreError" role="alert">{{ restoreError }}</p>
       <p v-if="status.restore" class="hint" role="status">全库恢复 · {{ taskStatusLabels[status.restore.status] }} · 已恢复 {{ status.restore.restored }} 张，失败 {{ status.restore.failed }} 张，空间不足跳过 {{ status.restore.space_skipped }} 张<span v-if="status.restore.low_water"> · 原图盘已达到低水位</span><span v-if="status.restore.error"> · {{ status.restore.error }}</span></p>
-      <ul v-if="status.restore?.sources?.length" aria-label="各来源恢复进度">
+      <ul v-if="status.restore?.sources?.length" class="my-[1em] list-disc ps-10" aria-label="各来源恢复进度">
         <li v-for="item in status.restore.sources" :key="item.id">{{ restoreSourceLabel(item.source) }} #{{ item.id }} · {{ item.status === 'queued' && item.stage !== '等待处理' ? item.stage : taskStatusLabels[item.status] }} · 已恢复 {{ item.restored }} 张</li>
       </ul>
-      <div v-for="volume in status.volumes" :key="volume.folders.join('/')" class="volume">
+      <div v-for="volume in status.volumes" :key="volume.folders.join('/')" class="mt-5">
         <div class="volume-heading"><h3>{{ volume.folders.join(' · ') }}</h3><span>可用 {{ size(volume.free_bytes) }}</span></div>
         <template v-if="volume.last_cleanup">
           <p>上次清理：{{ date(volume.last_cleanup.finished_at) }} · {{ outcome[volume.last_cleanup.outcome] }}</p>
@@ -109,17 +109,15 @@ onMounted(refresh);
 
 <style scoped>
 .cache { max-width: 46rem; margin-block: 32px; font-variant-numeric: tabular-nums; }
-header, .volume-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; }
+header, .volume-heading { @apply flex items-center justify-between flex-wrap gap-y-1.5 gap-x-4; }
 h2, h3 { margin: 0; }
 p { margin: 8px 0; }
-table { border-collapse: collapse; width: 100%; margin-block: 12px; }
-caption { text-align: start; font-weight: 600; margin-bottom: 4px; }
+table { @apply border-collapse w-full my-3; }
+caption { @apply text-start font-semibold mb-1; }
 td, th { padding: 6px 4px; text-align: end; border-bottom: 1px solid var(--line); }
 th:first-child { text-align: start; }
-thead th { color: var(--muted); font-weight: 500; }
-.volume { margin-top: 20px; }
-.restore-action { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+thead th { @apply text-muted font-medium; }
 .volume-heading h3 { font-size: 1rem; }
-details { margin-top: 16px; color: var(--muted); }
+details { @apply mt-4 text-muted; }
 summary { cursor: pointer; }
 </style>

@@ -4,6 +4,7 @@ import { createRouter, createWebHistory } from "vue-router";
 import App from "./App.vue";
 import Gallery from "./Posts.vue";
 
+import "virtual:uno.css";
 import "./style.css";
 const router = createRouter({
   history: createWebHistory(),

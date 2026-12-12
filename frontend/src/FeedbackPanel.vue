@@ -161,18 +161,18 @@ watch([endpoint, () => props.group], () => { items.value = []; cursor.value = nu
   </section>
 </template>
 <style scoped>
-.feedback-panel { margin-top: 24px; min-width: 0; }
+.feedback-panel { @apply mt-6 min-w-0; }
 .selected-face-preview { flex: none; margin-inline-end: 8px; border-radius: 4px; background: var(--bg); overflow: hidden; }
 .feedback-picker { position: relative; }
-.feedback-picker img { width: 100%; height: 100%; display: block; }
+.feedback-picker img { @apply w-full h-full block; }
 .pick-box { position: absolute; cursor: pointer; padding: 0; border: 2px solid white; outline: 1px solid #111; background: transparent; }
 .pick-box span { position: absolute; left: 0; top: 0; font-size: 12px; background: #222; color: white; }
 .pick-box:focus-visible { outline: 3px solid var(--accent); }
 .feedback-list { list-style: none; padding: 0; margin: 12px 0; }
 .feedback-list li { border-bottom: 1px solid var(--line); padding: 16px 0; }
-.feedback-meta, .feedback-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.feedback-meta, .feedback-actions { @apply flex flex-wrap items-center gap-2; }
 .feedback-meta time { color: var(--muted); font-size: 13px; }
 .feedback-content { white-space: pre-wrap; overflow-wrap: anywhere; margin: 12px 0; }
-.feedback-form { margin-top: 12px; display: grid; gap: 8px; }
+.feedback-form { @apply mt-3 grid gap-2; }
 .feedback-form .hint { margin: 0; }
 </style>

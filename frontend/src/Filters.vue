@@ -88,11 +88,37 @@ function set(key: keyof Filter, value: any) {
   </div>
 </template>
 <style scoped>
-.filters-ja > .section-heading { min-height: 44px; gap: 8px; }
-.filters-ja .filter-clear { position: static; transform: none; flex-shrink: 0; }
-.filters-ja .field-label.date-field { grid-template-columns: 2em minmax(0, 1fr); gap: 8px; }
-.filters-ja .hint { overflow-wrap: anywhere; }
-.people-modes { display: grid; gap: 8px; }
+.section-heading h2 { font-size: 16px; }
+.filters {
+  @apply flex flex-col gap-6;
+
+  > .section-heading { @apply relative mb-0; }
+  .filter-clear {
+    position: absolute;
+    right: 0;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+  .date-field { margin: 0 0 12px; }
+  .date-field:last-child { margin-bottom: 0; }
+  fieldset { padding: 0; border: 0; margin: 0; min-width: 0; }
+  legend { font-weight: 650; margin-bottom: 12px; }
+}
+.people-cascader + .hint {
+  margin: 8px 0;
+}
+.field-label.date-field {
+  display: grid;
+  grid-template-columns: 1em minmax(0, 1fr);
+  align-items: center;
+}
+.filters-ja {
+  > .section-heading { @apply min-h-11 gap-2; }
+  .filter-clear { position: static; transform: none; flex-shrink: 0; }
+  .field-label.date-field { grid-template-columns: 2em minmax(0, 1fr); gap: 8px; }
+  .hint { overflow-wrap: anywhere; }
+}
+.people-modes { @apply grid gap-2; }
 .people-modes :deep(.n-radio-group) { display: flex; }
-.people-modes :deep(.n-radio-button) { flex: 1; padding-inline: 4px; text-align: center; white-space: nowrap; }
+.people-modes :deep(.n-radio-button) { @apply flex-1 px-1 text-center whitespace-nowrap; }
 </style>
