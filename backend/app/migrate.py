@@ -161,6 +161,7 @@ def import_sqlite(source, destination):
     sparse.compact_checks(destination)
     import_module('.migrations.versions.0009_score_uncertain_pairs', __package__).seed_rechecks(destination)
     import_module('.migrations.versions.0010_transform_rechecks', __package__).seed_rechecks(destination)
+    import_module('.migrations.versions.0011_local_edit_rechecks', __package__).seed_rechecks(destination)
     copied['duplicate_checks'] = destination.scalar(select(func.count()).select_from(metadata.tables['duplicate_checks']))
     with Session(bind=destination) as session:
         refresh(Database(session))

@@ -2606,7 +2606,7 @@ export interface components {
              */
             decision: "pending" | "auto" | "merge" | "separate" | "excluded";
             /** Tags */
-            tags: ("whole" | "crop" | "padding" | "rotation" | "flip" | "edge" | "overlay" | "filter" | "distinct" | "burst" | "no_geometry" | "uncertain" | "legacy_difference" | "no_record")[];
+            tags: ("whole" | "crop" | "padding" | "rotation" | "flip" | "edge" | "overlay" | "filter" | "blur" | "distinct" | "burst" | "no_geometry" | "uncertain" | "legacy_difference" | "no_record")[];
             /** Ssim */
             ssim: number | null;
             /** Score */
@@ -7930,7 +7930,7 @@ export interface operations {
             query?: {
                 decision?: ("pending" | "auto" | "merge" | "separate" | "excluded") | null;
                 /** @description Match any selected detection tag. */
-                detection?: ("whole" | "crop" | "padding" | "rotation" | "flip" | "edge" | "overlay" | "filter" | "distinct" | "burst" | "no_geometry" | "uncertain" | "legacy_difference" | "no_record")[];
+                detection?: ("whole" | "crop" | "padding" | "rotation" | "flip" | "edge" | "overlay" | "filter" | "blur" | "distinct" | "burst" | "no_geometry" | "uncertain" | "legacy_difference" | "no_record")[];
                 /** @description Limit results to the active image's current group. */
                 image_id?: number | null;
                 /** @description When paging, locate this pair if still present; otherwise use the requested page. */

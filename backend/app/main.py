@@ -2780,7 +2780,7 @@ def settings_update(body: SettingsInput, _: None = Depends(admin)):
     return {"ok": True}
 
 
-DetectionTag = Literal['whole', 'crop', 'padding', 'rotation', 'flip', 'edge', 'overlay', 'filter', 'distinct', 'burst',
+DetectionTag = Literal['whole', 'crop', 'padding', 'rotation', 'flip', 'edge', 'overlay', 'filter', 'blur', 'distinct', 'burst',
                        'no_geometry', 'uncertain', 'legacy_difference', 'no_record']
 DuplicateStatus = Literal['pending', 'auto', 'merge', 'separate', 'excluded']
 

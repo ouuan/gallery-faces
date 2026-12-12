@@ -48,7 +48,8 @@ const detectionOptions = [
     { value: 'whole', label: '无变换' }, { value: 'crop', label: '裁剪' }, { value: 'padding', label: '纯色补边' },
     { value: 'rotation', label: '旋转' }, { value: 'flip', label: '翻转' }] },
   { label: '编辑特征', value: 'edits', children: [
-    { value: 'edge', label: '边缘差异' }, { value: 'overlay', label: '疑似文字或图案覆盖' }, { value: 'filter', label: '疑似滤镜' }] },
+    { value: 'edge', label: '边缘差异' }, { value: 'overlay', label: '疑似文字或图案覆盖' }, { value: 'filter', label: '疑似滤镜' },
+    { value: 'blur', label: '疑似模糊或马赛克' }] },
   { label: '不同图证据', value: 'differences', children: [
     { value: 'distinct', label: '全图明显不同' }, { value: 'burst', label: '疑似连拍' }] },
   { label: '未确定', value: 'unknown', children: [

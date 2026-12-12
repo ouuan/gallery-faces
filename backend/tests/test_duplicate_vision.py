@@ -174,7 +174,7 @@ def test_unaligned_scored_result_enters_review(client, monkeypatch, pending):
 
 
 def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
-    seed = import_module('app.migrations.versions.0010_transform_rechecks').seed_rechecks
+    seed = import_module('app.migrations.versions.0011_local_edit_rechecks').seed_rechecks
     with db.connect(True) as conn:
         a, *others = [image(conn) for _ in range(10)]
         states = [('pending', 0, None), (None, 5, 'distinct'), (None, 1, 'no_geometry'),
@@ -423,7 +423,7 @@ def test_transformed_burst_and_historical_recheck(client, tmp_path):
     with db.connect(True) as conn:
         fixture_sql(conn, 'DELETE FROM duplicate_decisions')
         fixture_sql(conn, "UPDATE duplicate_checks SET version=5, tags=ARRAY['burst'], outcome='excluded'")
-        import_module('app.migrations.versions.0010_transform_rechecks').seed_rechecks(conn.connection)
+        import_module('app.migrations.versions.0011_local_edit_rechecks').seed_rechecks(conn.connection)
     assert duplicate_backfill.recheck_step()
     item, = client.get('/api/v1/admin/duplicates?decision=pending&detection=rotation').json()
     assert (item['a'], item['b'], item['tags']) == (a, b, ['rotation'])
@@ -443,3 +443,72 @@ def test_mirror_words_find_singleton_postings(client):
         duplicate_index.save_words(conn, b, unique)
         row = fixture_sql(conn, 'SELECT * FROM images WHERE id=%s', (a,)).fetchone()
         assert duplicate_index.candidates(conn, row, direct) == [b]
+
+
+def local_edit(photo, variant):
+    edited = photo.copy()
+    region = np.s_[33:153, 41:185]
+    if variant == 'large':
+        return cv2.GaussianBlur(photo, (0, 0), 6)
+    if variant in ('blur', 'motion', 'combined'):
+        edited[region] = cv2.GaussianBlur(photo, (0, 0), 6)[region]
+    if variant in ('mosaic', 'combined'):
+        region = np.s_[261:381, 83:227]
+        blocks = cv2.resize(photo[region], (12, 10), interpolation=cv2.INTER_AREA)
+        edited[region] = cv2.resize(blocks, (144, 120), interpolation=cv2.INTER_NEAREST)
+    if variant == 'motion':
+        edited[175:245, 175:265] = photo[180:250, 185:275]
+    return edited
+
+
+@pytest.mark.parametrize('variant', ['blur', 'mosaic', 'combined', 'tilted', 'caption', 'motion', 'edge_motion', 'large'])
+def test_local_edits_and_motion(variant):
+    photo = data.astronaut()
+    edited = local_edit(photo, variant)
+    if variant == 'combined':
+        edited = np.rot90(edited[12:-30, 5:-28, :][:, ::-1])
+    if variant == 'tilted':
+        matrix = cv2.getRotationMatrix2D((256, 256), 12, 1)
+        edited = local_edit(cv2.warpAffine(photo, matrix, (512, 512)), 'mosaic')
+    if variant == 'edge_motion':
+        edited = local_edit(photo, 'blur')
+        edited[380:480, :32] = photo[383:483, 6:38]
+    if variant == 'caption':
+        edited = np.uint8(local_edit(photo, 'blur')[12:490, 20:470] * .72 + 28)
+        cv2.putText(edited, 'STAMP', (240, 355), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 3)
+        edited = cv2.imdecode(cv2.imencode('.jpg', edited)[1], cv2.IMREAD_COLOR)
+    for left, right in ((photo, edited), (edited, photo)):
+        match = duplicate_vision.verify(left, right, duplicate_vision.extract(left), duplicate_vision.extract(right))
+        assert match.tags.count('blur') == 1
+        assert ('burst' in match.tags) == (variant in ('motion', 'edge_motion'))
+        assert ('uncertain' in match.tags) == (variant == 'large')
+        if variant == 'caption':
+            assert {'crop', 'filter', 'overlay'} <= set(match.tags)
+        if variant == 'tilted':
+            assert {'crop', 'rotation'} <= set(match.tags)
+        if variant == 'combined':
+            assert {'rotation', 'flip', 'crop'} <= set(match.tags)
+
+
+def test_review_local_edit_recheck(client, tmp_path):
+    photo = data.astronaut()
+    for i, frame in enumerate((photo, local_edit(photo, 'blur'))):
+        store(tmp_path, i, frame)
+    def review():
+        item, = client.get('/api/v1/admin/duplicates?detection=blur').json()
+        assert item['decision'] == 'pending' and item['tags'] == ['whole', 'blur']
+    review()
+    with db.connect(True) as conn:
+        fixture_sql(conn, 'DELETE FROM duplicate_decisions')
+        fixture_sql(conn, "UPDATE duplicate_checks SET version=6, tags=ARRAY['burst'], outcome='excluded'")
+        import_module('app.migrations.versions.0011_local_edit_rechecks').seed_rechecks(conn.connection)
+    assert duplicate_backfill.recheck_step()
+    review()
+
+
+def test_shared_soft_background_survives_jpeg_without_edit_tag():
+    photo = local_edit(data.astronaut(), 'blur')
+    jpeg = cv2.imdecode(cv2.imencode('.jpg', photo, [cv2.IMWRITE_JPEG_QUALITY, 87])[1], cv2.IMREAD_COLOR)
+    first, second = map(duplicate_vision.extract, (photo, jpeg))
+    assert duplicate_vision.verify(photo, jpeg, first, second).tags == ['whole']
+    assert duplicate_vision.verify(jpeg, photo, second, first).tags == ['whole']

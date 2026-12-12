@@ -6,7 +6,7 @@ from PIL import Image
 
 
 FEATURE_VERSION = 1
-VERSION = 6
+VERSION = 7
 PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
@@ -262,10 +262,13 @@ def correct_tone(left, right, valid=None):
     return left, False
 
 
-def moving_subject(gray_a, gray_b, changed):
+def moving_subject(gray_a, gray_b, changed, visible):
     # Track corners around the unexplained area. Require a returning track,
     # a better local photometric fit, and several nearby, concordant vectors.
     mask = cv2.dilate(changed.astype('uint8'), np.ones((11, 11), np.uint8))
+    coverage = cv2.boxFilter(visible.astype('uint8'), cv2.CV_16U, (9, 9), normalize=False)
+    windows = (visible & (coverage >= 60)).astype('uint8')
+    mask &= windows
     points = cv2.goodFeaturesToTrack(gray_a, 180, .012, 3, mask=mask)
     if points is None or len(points) < 3:
         return False
@@ -277,6 +280,9 @@ def moving_subject(gray_a, gray_b, changed):
              & (np.linalg.norm(vectors, axis=1) > 1.7))
     origins, motions = [], []
     for point, dest, vec in zip(points[valid, 0], forward[valid, 0], vectors[valid]):
+        x, y = np.rint(dest).astype(int)
+        if not (0 <= x < windows.shape[1] and 0 <= y < windows.shape[0] and windows[y, x]):
+            continue
         patch = cv2.getRectSubPix(gray_a, (9, 9), point)
         fixed = cv2.getRectSubPix(gray_b, (9, 9), point)
         moved = cv2.getRectSubPix(gray_b, (9, 9), dest)
@@ -308,6 +314,101 @@ def unregistered_match(first, second, score):
     return Match(['distinct'] if len(forward & reverse) <= 2 else ['no_geometry'], score)
 
 
+def grid_phases(gray, changed, axis):
+    # A pixelated region repeats sharp boundaries at the same phase across
+    # several cells. Look along each axis before constructing RGB candidates.
+    gradients = np.abs(np.diff(gray.astype(np.int16), axis=axis, prepend=np.take(gray, [0], axis=axis)))
+    weights = ((gradients > 7) & changed).sum(axis=1 - axis)
+    phases = {}
+    for width in range(3, min(33, len(weights) // 3 + 1)):
+        profile = weights[:len(weights) // width * width].reshape(-1, width).sum(axis=0)
+        phase = int(profile.argmax())
+        if profile[phase] >= max(12, .45 * profile.sum()):
+            phases[width] = phase
+    return phases
+
+
+def detail_loss_mask(left, right, changed):
+    explained = np.zeros_like(changed)
+    # Join nearby differences so adjacent strokes share convolution and
+    # grid estimates. Distant edits can have independent grid origins.
+    groups = cv2.dilate(changed.astype('uint8'), np.ones((19, 19), np.uint8))
+    contours, _ = cv2.findContours(groups, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        x, y, width, height = cv2.boundingRect(contour)
+        region = np.s_[y:y+height, x:x+width]
+        if changed[region].sum() < 32:
+            continue
+        roi = (max(0, x - 32), max(0, y - 32), x + width + 32, y + height + 32)
+        changes = np.zeros(crop(changed, roi).shape, bool)
+        top, left_edge = y - roi[1], x - roi[0]
+        offset = np.s_[top:top + height, left_edge:left_edge + width]
+        changes[offset] = changed[region]
+        explained[region] |= fit_detail_loss(crop(left, roi), crop(right, roi), changes)[offset]
+    return explained
+
+
+def fit_detail_loss(a, b, changes):
+    result = np.zeros_like(changes)
+    before = cv2.cvtColor(cv2.absdiff(a, b), cv2.COLOR_RGB2GRAY)
+    kernel = np.ones((9, 9), np.uint8)
+
+    def accept(prediction, source, target, variation, radius=15):
+        red, green, blue = cv2.split(cv2.absdiff(prediction, target))
+        error = cv2.max(red, cv2.max(green, blue))
+        # Require a neighborhood to improve together. Then admit boundary
+        # pixels only where the same model still predicts their actual color.
+        good = changes & (before >= 8) & (error < 10) & (error < .6 * before)
+        if np.count_nonzero(good) < 32:
+            return
+        votes = cv2.boxFilter(good.astype('uint8'), cv2.CV_16U, (11, 11), normalize=False)
+        core = (votes >= 32) & (cv2.blur(error, (9, 9)) < 6) & (variation > 10)
+        core = cv2.morphologyEx(core.astype('uint8'), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        density = cv2.boxFilter(core, cv2.CV_16U, (17, 17), normalize=False)
+        core &= (density >= 60)
+        if not core.any():
+            return
+        supported = cv2.dilate(core, np.ones((2 * radius + 1, 2 * radius + 1), np.uint8)).astype(bool)
+        result[:] |= changes & supported & (error <= 16)
+        # Selective edits often feather into the unmodified foreground. Near
+        # a verified patch check a blend with the original, in all channels.
+        boundary = changes & supported & ~result
+        original = source[boundary].astype(np.float32)
+        shift = prediction[boundary] - original
+        observed = target[boundary] - original
+        alpha = np.clip((shift * observed).sum(1) / np.maximum(1, (shift * shift).sum(1)), 0, 1)
+        result[boundary] |= (alpha >= .12) & (np.abs(observed - alpha[:, None] * shift).max(1) <= 10)
+
+    # Smoothing and pixelation both reduce local fine-scale variation.
+    # Use aggregate energy on changed pixels to try the sharper source first.
+    grays = [cv2.cvtColor(im, cv2.COLOR_RGB2GRAY) for im in (a, b)]
+    energy = [cv2.absdiff(g, cv2.blur(g, (5, 5))) for g in grays]
+    mask = changes.astype('uint8')
+    order = sorted((0, 1), key=lambda i: cv2.mean(energy[i], mask=mask)[0], reverse=True)
+    for i in order:
+        source, target = (a, b) if i == 0 else (b, a)
+        eligible = changes & ~result & (energy[i] > energy[1 - i])
+        if np.count_nonzero(eligible) < 32:
+            continue
+        gray = grays[1 - i]
+        variation = cv2.dilate(gray, kernel) - cv2.erode(gray, kernel)
+        for sigma in (2, 4, 6, 8):
+            accept(cv2.GaussianBlur(source, (0, 0), sigma), source, target, variation)
+        residual = changes & ~result
+        if residual.sum() < 32:
+            continue
+        rows = grid_phases(gray, residual, 0)
+        columns = grid_phases(gray, residual, 1)
+        for width in rows.keys() & columns.keys():
+            # Block means at each cell's top-left corner on the observed grid.
+            averages = cv2.blur(source, (width, width), anchor=(0, 0))
+            yy, xx = np.ogrid[:gray.shape[0], :gray.shape[1]]
+            iy = np.maximum(0, yy - (yy - rows[width]) % width)
+            ix = np.maximum(0, xx - (xx - columns[width]) % width)
+            accept(averages[iy, ix], source, target, variation, max(15, 3 * width))
+    return result
+
+
 def edited_match(left, right, rects, transforms, valid=None):
     crops = [crop(image, rect) for image, rect in zip((left, right), rects)]
     crops.sort(key=lambda im: im.size, reverse=True)
@@ -316,10 +417,9 @@ def edited_match(left, right, rects, transforms, valid=None):
     corrected, toned = correct_tone(a, b, valid)
     gray_a, gray_b = [cv2.cvtColor(im, cv2.COLOR_RGB2GRAY) for im in (corrected, b)]
     similarity = ssim_map(gray_a, gray_b)
-    if valid is None and distributed_mismatch(gray_a, gray_b, similarity):
-        return Match(['distinct', *transforms], float(np.clip(similarity.mean(), -1, 1)))
 
-    delta = cv2.absdiff(corrected, b).max(axis=2)
+    red, green, blue = cv2.split(cv2.absdiff(corrected, b))
+    delta = cv2.max(red, cv2.max(green, blue))
     changed = ((similarity < .82) & (delta > 12)) | (delta > 46)
     smooth_a, smooth_b = [cv2.GaussianBlur(gray, (5, 5), 1.25) for gray in (gray_a, gray_b)]
     coarse_similarity = ssim_map(smooth_a, smooth_b)
@@ -334,14 +434,36 @@ def edited_match(left, right, rects, transforms, valid=None):
         changed &= valid
     if np.count_nonzero(changed & coarse_change & edge) >= max(12, edge.sum() * .035):
         edits.append('edge')
-    interior = changed & ~edge
+    # Only retire a peripheral difference connected to a uniform frame.
+    neutral = np.zeros_like(edge)
+    ink_candidates = []
+    for image in (a, b):
+        spread = cv2.dilate(image, None) - cv2.erode(image, None)
+        flat = cv2.inRange(spread, (0, 0, 0), (6, 6, 6)).astype(bool)
+        extreme = (cv2.inRange(image, (237, 237, 237), (255, 255, 255))
+                   | cv2.inRange(image, (0, 0, 0), (18, 18, 18))).astype(bool)
+        neutral |= flat & extreme
+        ink_candidates.append(flat | extreme)
+    border = cv2.dilate((edge & neutral).astype('uint8'), np.ones((9, 9), np.uint8)).astype(bool)
+    if valid is not None and 'padding' in transforms:
+        # The common polygon ends at the fitted content frame. Interpolation
+        # and the 7-pixel SSIM window can straddle it on either image.
+        safe = cv2.erode(valid.astype('uint8'), np.ones((15, 15), np.uint8))
+        border |= valid & (safe == 0)
+        near_frame = cv2.dilate((edge & neutral).astype('uint8'), np.ones((31, 31), np.uint8)).astype(bool)
+        border |= near_frame & (cv2.erode(valid.astype('uint8'), np.ones((31, 31), np.uint8)) == 0)
+    interior = changed & ~border
+    lost = detail_loss_mask(corrected, b, interior & coarse_change)
+    if lost.any():
+        edits.append('blur')
+    elif valid is None and distributed_mismatch(gray_a, gray_b, similarity):
+        return Match(['distinct', *transforms], float(np.clip(similarity.mean(), -1, 1)))
+    interior &= ~lost
     # Added lettering/graphics introduce locally uniform ink over texture.
     # Mask only the changed pixels near that ink, in either direction.
     ink = np.zeros(changed.shape, bool)
-    for im in (a, b):
-        spread = (cv2.dilate(im, None) - cv2.erode(im, None)).max(axis=2)
-        extreme = (im.min(axis=2) >= 237) | (im.max(axis=2) <= 18)
-        flat = ((spread < 7) | extreme) & (delta > 30) & interior & coarse_change
+    for im, candidates in zip((a, b), ink_candidates):
+        flat = candidates & (delta > 30) & interior & coarse_change
         if flat.any():
             colors = im[flat].astype(np.int32) // 16 @ np.array([256, 16, 1])
             common = np.bincount(colors)
@@ -352,7 +474,7 @@ def edited_match(left, right, rects, transforms, valid=None):
         votes = np.bincount(labels[ink], minlength=len(stats))
         supported = votes >= np.maximum(6, stats[:, cv2.CC_STAT_AREA] * .15)
         if votes[supported].sum() >= 12:
-            overlay = supported[labels]
+            overlay = supported[labels] & cv2.dilate(ink.astype('uint8'), np.ones((9, 9), np.uint8)).astype(bool)
             edits.append('overlay')
     # Rounding the aligned crop can shift a sharp edge by a fraction of a
     # pixel. Require a difference at the coarser scale as well.
@@ -366,13 +488,28 @@ def edited_match(left, right, rects, transforms, valid=None):
         unexplained &= outside_neighborhood(smooth_a, smooth_b) | outside_neighborhood(smooth_b, smooth_a)
     components = cv2.connectedComponentsWithStats(unexplained.astype('uint8'))[2][1:]
     unresolved = np.any(components[:, cv2.CC_STAT_AREA] >= 12)
-    remaining = ~edge & ~overlay
+    remaining = ~border & ~overlay
     if valid is not None:
         remaining &= valid
     measured = (similarity + coarse_similarity) / 2 if toned else similarity
     score = float(measured[remaining].mean()) if remaining.any() else 0.
-    if interior.sum() >= 12 and moving_subject(gray_a, gray_b, interior):
-        return Match(['burst', *transforms, *edits], score, rects)
+    visible = ~border & ~lost
+    if valid is not None:
+        visible &= valid
+    # Flat ink is a tentative overlay: a moving face can expose a similarly
+    # flat patch. Let returning tracks around residuals test that hypothesis.
+    if unresolved:
+        nearby = cv2.dilate(unexplained.astype('uint8'), np.ones((21, 21), np.uint8)).astype(bool)
+        motion_region = nearby & interior
+        if (moving_subject(gray_a, gray_b, motion_region, visible)
+                or moving_subject(gray_b, gray_a, motion_region, visible)):
+            return Match(['burst', *transforms, *edits], score, rects)
+    if lost.any():
+        # Require directly matching texture outside regions whose detail is lost.
+        texture = (cv2.dilate(gray_b, None) - cv2.erode(gray_b, None)) > 12
+        clear = remaining & ~cv2.dilate(lost.astype('uint8'), np.ones((9, 9), np.uint8)).astype(bool)
+        if (clear & texture).sum() < max(32, .20 * (remaining & texture).sum()) or clear.sum() < .35 * remaining.sum():
+            return Match(['uncertain', *transforms, *edits], score, rects)
     if valid is not None and score >= .82 and not unresolved:
         return Match([*(transforms or ['whole']), *edits], score, rects)
     fraction = remaining.sum() / valid.sum() if valid is not None else remaining.mean()
@@ -408,6 +545,17 @@ def axis_match(left, right, first, second, aligned):
             padded = compare(left, right, rects, ['padding'])
             if 'uncertain' not in padded.tags:
                 return padded
+        # A large blur can remove the SIFT correspondences. Check the
+        # identity alignment only if coarse structure agrees across the frame.
+        views = [crop(image, rect) for image, rect in zip((left, right), rects)]
+        ratios = [im.shape[1] / im.shape[0] for im in views]
+        if abs(ratios[0] / ratios[1] - 1) < .02:
+            coarse = [cv2.cvtColor(cv2.resize(im, (32, 32), interpolation=cv2.INTER_AREA),
+                                   cv2.COLOR_RGB2GRAY) for im in views]
+            if min(im.std() for im in coarse) > 12 and ssim_map(*coarse).mean() >= .88:
+                candidate = edited_match(left, right, rects, ['padding'] if rects != whole else [])
+                if 'blur' in candidate.tags:
+                    return candidate
         return unregistered_match(first, second, whole_result.score)
 
     if rects != whole:
@@ -549,6 +697,15 @@ def oriented_match(left, right, first, second, matrix, source, flip, rotation):
         return None
     # Only the true intersection contributes to structural and motion evidence.
     result = edited_match(a, b, (bounds(a), bounds(b)), tags, valid=valid)
+    # Rotating a block grid away from its native axes can obscure its phase.
+    # Reuse the inverse fit when the first comparison leaves residuals.
+    if 'uncertain' in result.tags and min(abs(linear[0])) > .002 * scale:
+        reverse = aligned_previews(right, left, rects[::-1], inverse, 1 / scale, source_overlap)
+        if reverse is not None:
+            warped, native, valid = reverse
+            alternative = edited_match(warped, native, (bounds(warped), bounds(native)), tags, valid)
+            if 'blur' in alternative.tags and 'uncertain' not in alternative.tags:
+                result = alternative
     result.rects = rects
     return result
 
