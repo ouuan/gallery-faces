@@ -1634,7 +1634,11 @@ def test_detail_sources_dimensions(client):
         fixture_sql(conn, "UPDATE images SET width=200 WHERE id=%s", (second,))
         fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (hidden,))
         fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,1,'extra')", (second,))
+        fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,1,'repeat')", (second,))
+        incomplete = fixture_sql(conn, "INSERT INTO posts(platform,post_key) VALUES('x','incomplete') RETURNING id").fetchone()[0]
+        fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,%s,'1')", (first, incomplete))
     detail = client.get(f"/api/v1/gallery/{group}?matched_post=2").json()
+    assert detail["source_count"] == 3
     assert [s["id"] for s in detail["sources"]] == [1, 2]
     assert detail["sources"][0]["images"] == [
         {"image_id": first, "width": 100, "height": 100},

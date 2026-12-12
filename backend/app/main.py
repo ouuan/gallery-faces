@@ -1355,39 +1355,24 @@ def detail(group_id: int, matched_post: int | None = None):
         members = visible_members(db, group_id)
         if not members:
             fail("图片不存在", 404)
-        sources = [
-            source_record(r)
-            for r in db.execute(
-                sa.select(model.Post)
-                .select_from(model.Image)
-                .join(model.Source, model.Source.image_id == model.Image.id)
-                .join(model.Post, model.Post.id == model.Source.post_id)
-                .where(
-                    model.Image.group_id == group_id,
-                    ~model.Image.hidden,
-                    model.Image.detection == 'done',
-                    model.Post.author.is_not(None),
-                    model.Post.published_at.is_not(None),
-                    model.Post.url.is_not(None),
-                )
-                .distinct()
-                .order_by(model.Post.published_at, model.Post.id),
-            )
-        ]
-        by_post = {source['id']: source for source in sources}
-        for source in sources:
-            source['images'] = []
-        post_ids = set()
-        for link in db.execute(
-            sa.select(model.Source.post_id, model.Image.id.label('image_id'), model.Image.width, model.Image.height)
-            .join(model.Image, model.Image.id == model.Source.image_id)
-            .where(model.Image.group_id == group_id, public_image(model.Image))
-            .distinct()
-            .order_by(model.Image.id),
-        ):
-            post_ids.add(link['post_id'])
-            if source := by_post.get(link['post_id']):
-                source['images'].append({key: link[key] for key in ('image_id', 'width', 'height')})
+        dimensions = {
+            row['id']: dict(image_id=row['id'], width=row['width'], height=row['height'])
+            for row in members
+        }
+        posts = db.execute(
+            sa.select(model.Post, sa.func.array_agg(model.Source.image_id.distinct()).label('image_ids'))
+            .join(model.Source, model.Source.post_id == model.Post.id)
+            .where(model.Source.image_id.in_(dimensions))
+            .group_by(model.Post.id)
+            .order_by(model.Post.published_at, model.Post.id)
+        ).fetchall()
+        sources = []
+        for post in posts:
+            if any(post[key] is None for key in ('author', 'published_at', 'url')):
+                continue
+            source = source_record(post)
+            source['images'] = [dimensions[i] for i in sorted(source.pop('image_ids'))]
+            sources.append(source)
         matched = next((s for s in sources if s["id"] == matched_post), sources[0])
         faces, labels = [], {}
         for face in db.execute(
@@ -1418,13 +1403,12 @@ def detail(group_id: int, matched_post: int | None = None):
                 published_at=matched["published_at"],
                 url=matched["url"],
             ),
-            members[0], list(labels.values()), len(post_ids),
+            members[0], list(labels.values()), len(posts),
         )
         alignment = model.DuplicateAlignment
-        ids = [member['id'] for member in members]
         result.update(
             alignments=[dict(row) for row in db.execute(sa.select(alignment.a, alignment.b, alignment.matrix)
-                        .where(alignment.a.in_(ids), alignment.b.in_(ids), alignment.matrix.is_not(None)))] if len(ids) > 1 else [],
+                        .where(alignment.a.in_(dimensions), alignment.b.in_(dimensions), alignment.matrix.is_not(None)))] if len(members) > 1 else [],
             faces=faces,
             sources=sources,
             earliest_source=sources[0],
