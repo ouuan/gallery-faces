@@ -39,6 +39,9 @@ test('member links resolve to one group, with all sources and paginated feedback
   await expect(page).toHaveURL(/image=2/);
   await expect(page.locator('.review-strip button')).toHaveCount(2);
   await expect(page.locator('.review-main > .review-heading h3')).toHaveText('图片 #2 · 共 2 个版本');
+  const gallery = page.getByRole('link', { name: '在图库查看' });
+  await expect(gallery).toHaveAttribute('href', '/?photo=10');
+  await expect(gallery).toHaveAttribute('target', '_blank');
   await expect(page.locator('.review-sources')).toContainText('来源待补全：#1');
   await expect(page.locator('.source-members')).toHaveText('图片 #1、#2');
   await page.getByRole('button', { name: '加载更多反馈' }).click();
@@ -56,6 +59,7 @@ test('member links resolve to one group, with all sources and paginated feedback
   }
   await page.getByRole('button', { name: '下一张', exact: true }).click();
   await expect(page).toHaveURL(/image=3/);
+  await expect(gallery).toHaveAttribute('href', '/?photo=20');
   await page.getByRole('button', { name: '上一张', exact: true }).click();
   await expect(page).toHaveURL(/image=2/);
 });

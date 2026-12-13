@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LocalDateTime from "../shared/LocalDateTime.vue";
-import { ArchiveRestore, Trash2 } from '@lucide/vue';
+import { ArchiveRestore, ArrowUpRight, Trash2 } from '@lucide/vue';
 import LoadingOverlay from "../shared/LoadingOverlay.vue";
 import ListPagination from "../shared/ListPagination.vue";
 import Filters from "../filters/Filters.vue";
@@ -768,7 +768,11 @@ onMounted(load);
       <div class="review-heading">
         <div class="review-title">
           <h3>图片 #{{ active.id }} <span class="muted">· 共 {{ active.member_count ?? 1 }} 个版本</span></h3>
-          <router-link class="duplicate-review-link" :to="{ path: '/admin/duplicates', query: { image: active.id } }">
+          <router-link v-if="active.group_id != null" :to="{ path: '/', query: { photo: active.group_id } }"
+            target="_blank" rel="noopener" title="在新标签页打开图库">
+            在图库查看<ArrowUpRight :size="15" aria-hidden="true" />
+          </router-link>
+          <router-link :to="{ path: '/admin/duplicates', query: { image: active.id } }">
             审核重复图片<span v-if="active.pending_duplicate_count"> · {{ active.pending_duplicate_count }} 组待审</span>
           </router-link>
         </div>
@@ -1085,7 +1089,7 @@ onMounted(load);
 .review-title {
   @apply flex items-baseline flex-wrap gap-y-2 gap-x-4 min-w-0;
 }
-.duplicate-review-link {
+.review-title > a {
   @apply min-h-11 inline-flex items-center;
 }
 .review-toolbar :deep(.n-select) {
