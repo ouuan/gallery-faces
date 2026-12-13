@@ -1,10 +1,13 @@
 from postgres_fixture import fixture_sql
+import json
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from io import BytesIO
 
 from fastapi import HTTPException
+import pytest
 from PIL import Image
 
 from app import db, main, photo_draw
@@ -19,8 +22,44 @@ def photo(conn, **kwargs):
     identifier = image(conn, **kwargs)
     name = f'{identifier}.jpg'
     fixture_sql(conn, 'UPDATE images SET filename=%s WHERE id=%s', (name, identifier))
-    (db.DATA / 'images' / name).write_bytes(name.encode())
+    Image.new('RGB', (100, 100), (identifier, 60, 90)).save(db.DATA / 'images' / name)
     return identifier
+
+
+def relations(content):
+    output = subprocess.check_output(['exiftool', '-json', '-struct', '-XMP-dc:Relation', '-'], input=content)
+    return json.loads(output)[0]['Relation']
+
+
+def detail_url(group):
+    return f'http://testserver/?photo={group}'
+
+
+@pytest.mark.parametrize('extension,mime', [('jpg', 'jpeg'), ('png', 'png'), ('webp', 'webp'), ('avif', 'avif')])
+def test_direct_links_preserve_existing_relations(client, extension, mime):
+    with db.connect(True) as conn:
+        fixture_sql(conn, 'INSERT INTO duplicate_groups DEFAULT VALUES')
+        identifier = photo(conn)
+        group, = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (identifier,)).fetchone()
+        filename = f'{identifier}.{extension}'
+        fixture_sql(conn, 'UPDATE images SET filename=%s WHERE id=%s', (filename, identifier))
+    assert group != identifier
+    path = db.DATA / 'images' / filename
+    Image.new('RGB', (100, 100), 'blue').save(path)
+    url = detail_url(group)
+    subprocess.run(['exiftool', '-overwrite_original', '-XMP-dc:Relation=https://example.org/source',
+                    f'-XMP-dc:Relation+={url}', str(path)], check=True)
+    original = path.read_bytes()
+    for endpoint in (DAILY, RANDOM):
+        for query in ('', '?width=50'):
+            response = client.get(endpoint + '/image' + query)
+            assert response.status_code == 200
+            assert response.headers['content-type'] == 'image/' + ('jpeg' if query else mime)
+            assert sorted(relations(response.content)) == sorted(['https://example.org/source', url])
+            with Image.open(BytesIO(response.content)) as result:
+                result.load()
+                assert result.size == ((50, 50) if query else (100, 100))
+    assert path.read_bytes() == original
 
 
 def test_sized_draws_crop_selected_visible_faces_and_keep_daily_identity(client):
@@ -46,7 +85,9 @@ def test_sized_draws_crop_selected_visible_faces_and_keep_daily_identity(client)
         for query, size in [({'width': 50}, (50, 20)), ({'height': 1}, (3, 1)), ({'width': 12, 'height': 8}, (12, 8))]:
             response = client.get(link, params={'people': '1', **query})
             assert Image.open(BytesIO(response.content)).size == size
-        assert client.get(link, params=dict(people='1', width=10000)).content == path.read_bytes()
+        unchanged_size = client.get(link, params=dict(people='1', width=10000))
+        assert relations(unchanged_size.content) == [detail_url(identifier)]
+        assert Image.open(BytesIO(unchanged_size.content)).size == source.size
         assert client.get(endpoint, params=dict(people='1', width=1, height=1)).json()['group_id'] == identifier
     with db.connect() as conn:
         assert fixture_sql(conn, 'SELECT count(*) FROM daily_picks').fetchone()[0] == 2
@@ -71,6 +112,7 @@ def test_sized_draw_uses_available_thumbnail_and_scales_face_coordinates(client)
     thumbnail.save(db.DATA / 'thumbs' / name)
     response = client.get(DAILY + '/image?width=100&height=100')
     assert response.status_code == 200
+    assert relations(response.content) == [detail_url(identifier)]
     with Image.open(BytesIO(response.content)) as cropped:
         assert cropped.size == (40, 40) and cropped.getpixel((20, 20))[2] > 240
 
@@ -95,7 +137,8 @@ def test_rotation_persistence_and_bytes(client, monkeypatch):
         assert direct.status_code == meta.status_code == 200
         assert direct.headers['content-type'] == 'image/jpeg'
         assert direct.headers['cache-control'] == meta.headers['cache-control'] == 'no-store'
-        assert direct.content == client.get(meta.json()['image_url']).content == f'{expected}.jpg'.encode()
+        assert relations(direct.content) == [detail_url(expected)]
+        assert client.get(meta.json()['image_url']).content == (db.DATA / 'images' / f'{expected}.jpg').read_bytes()
         assert meta.json()['group_id'] == expected
 
 
@@ -113,7 +156,7 @@ def test_random_draws_again_for_page_and_image_without_changing_daily(client, mo
         assert response.json()['group_id'] == expected
         assert response.headers['cache-control'] == 'no-store'
     direct = client.get(RANDOM + '/image')
-    assert direct.content == f'{second}.jpg'.encode()
+    assert relations(direct.content) == [detail_url(second)]
     assert direct.headers['cache-control'] == 'no-store'
     assert client.get(DAILY).json()['group_id'] == first
 
@@ -182,7 +225,7 @@ def test_simultaneous_web_and_image_requests(client):
     assert all(response.status_code == 200 for response in responses)
     group = responses[0].json()['group_id']
     assert all(response.json()['group_id'] == group for response in responses[::2])
-    assert all(response.content == f'{group}.jpg'.encode() for response in responses[1::2])
+    assert all(relations(response.content) == [detail_url(group)] for response in responses[1::2])
 
 
 def test_day_uses_local_midnight(monkeypatch):

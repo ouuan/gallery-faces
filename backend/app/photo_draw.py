@@ -1,5 +1,6 @@
 import json
 import random
+import subprocess
 from datetime import date
 
 from fastapi import HTTPException
@@ -15,6 +16,16 @@ from .list_queries import canonical_people_match, gallery_matches
 
 def local_day():
     return date.today()
+
+
+def linked_image(path, gallery_url, rendered=None):
+    with path.open('rb') as source:
+        # The pinned source supplies the relations even when the target is a crop on stdin.
+        source_path = f'/dev/fd/{source.fileno()}'
+        return subprocess.run([
+            'exiftool', '-q', '-q', '-api', 'NoDups', f'-XMP-dc:Relation={gallery_url}',
+            '-tagsFromFile', source_path, '-+XMP-dc:Relation', '-o', '-', source_path if rendered is None else '-',
+        ], input=rendered, pass_fds=(source.fileno(),), stdout=subprocess.PIPE, check=True).stdout
 
 
 def crop_faces(image_id):

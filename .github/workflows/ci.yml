@@ -41,6 +41,7 @@ jobs:
           python-version: '3.14'
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
+      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl
       - run: uv sync --frozen
       - run: uv run --frozen pytest
 
@@ -82,6 +83,7 @@ jobs:
           python-version: '3.14'
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
+      - run: sudo apt-get update && sudo apt-get install -y libimage-exiftool-perl
       - run: uv sync --frozen
         working-directory: backend
       - run: pnpm exec playwright install --with-deps chromium

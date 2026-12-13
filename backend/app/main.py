@@ -1284,16 +1284,17 @@ def register_photo_draw(mode):
         404: {'description': 'No matching public photo is available'},
         503: {'description': 'Media temporarily unavailable; retry later'},
     })
-    def image(width: DrawDimension = None, height: DrawDimension = None, options=Depends(selection)):
+    def image(request: Request, width: DrawDimension = None, height: DrawDimension = None, options=Depends(selection)):
         pick, selected = options
-        _, _, (variant, path, row) = pick()
+        _, group, (variant, path, row) = pick()
+        content, content_type = None, media_type(row, variant)
         if width is not None or height is not None:
             result = draw_crop.render(path, width, height, (row['width'], row['height']), selected,
                                       lambda: photo_draw.crop_faces(row['id']))
             if result is not None:
                 content, content_type = result
-                return Response(content, media_type=content_type)
-        return FileResponse(path, media_type=media_type(row, variant))
+        gallery_url = str(request.base_url.replace(query=f'photo={group}'))
+        return Response(photo_draw.linked_image(path, gallery_url, content), media_type=content_type)
 
 
 register_photo_draw('daily')

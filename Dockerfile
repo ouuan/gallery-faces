@@ -7,7 +7,10 @@ COPY frontend/ ./
 EXPOSE 5173
 CMD ["pnpm", "run", "dev", "--host", "0.0.0.0"]
 
-FROM python:3.14-slim AS backend-dev
+FROM python:3.14-slim AS backend-base
+RUN apt-get update && apt-get install -y --no-install-recommends libimage-exiftool-perl && rm -rf /var/lib/apt/lists/*
+
+FROM backend-base AS backend-dev
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data IMPORT_DIR=/imports
 WORKDIR /app
 COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
@@ -31,7 +34,7 @@ COPY deploy/nginx-ja.conf.template /etc/nginx/templates/default.conf.template
 ENV BACKEND_URL=http://web:8000
 EXPOSE 80
 
-FROM python:3.14-slim AS default
+FROM backend-base AS default
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATA_DIR=/data IMPORT_DIR=/imports FRONTEND_DIR=/app/frontend
 WORKDIR /app
 COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
