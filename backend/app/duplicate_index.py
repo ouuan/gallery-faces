@@ -1,9 +1,10 @@
 import itertools
 import hashlib
+import io
 import zlib
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageCms, ImageOps
 from sqlalchemy.dialects.postgresql import insert
 
 import sqlalchemy as sa
@@ -67,7 +68,16 @@ def compress_batch():
 
 def decode(path):
     with Image.open(path) as image:
-        return np.asarray(ImageOps.exif_transpose(image).convert('RGB'))
+        oriented = ImageOps.exif_transpose(image)
+        if profile := oriented.info.get('icc_profile'):
+            try:
+                source = ImageCms.ImageCmsProfile(io.BytesIO(profile))
+                return np.asarray(ImageCms.profileToProfile(oriented, source, ImageCms.createProfile('sRGB'),
+                                                            outputMode='RGB'))
+            except (ImageCms.PyCMSError, OSError, TypeError, ValueError):
+                # Malformed profiles or unsupported modes can still have usable pixels.
+                pass
+        return np.asarray(oriented.convert('RGB'))
 
 
 def pixels(row, local):

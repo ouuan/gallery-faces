@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageCms
 from skimage import data
 
 from app import db, duplicate_backfill, duplicate_index, duplicate_vision, importer
@@ -206,9 +206,22 @@ def test_unaligned_scored_result_enters_review(client, monkeypatch, pending):
         assert (tags, ssim, outcome) == (['no_geometry'], .41, 'updated' if pending else 'pending')
 
 
-def seed_local_edit_rechecks(connection):
-    for migration in ('0011_local_edit_rechecks', '0012_blur_precision_rechecks'):
+def seed_verifier_rechecks(connection):
+    for migration in ('0011_local_edit_rechecks', '0012_blur_precision_rechecks', '0014_uncertain_rechecks'):
         import_module(f'app.migrations.versions.{migration}').seed_rechecks(connection)
+
+
+def test_uncertain_rechecks_include_pairs_without_crop(client):
+    seed = import_module('app.migrations.versions.0014_uncertain_rechecks').seed_rechecks
+    with db.connect(True) as conn:
+        a, *others = [image(conn) for _ in range(5)]
+        for b, tags in zip(others, (['uncertain'], ['uncertain', 'crop'], ['crop'], ['uncertain'])):
+            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,outcome)
+                        VALUES(%s,%s,8,%s,'pending')""", (a, b, tags))
+        fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'separate',.9)", (a, others[-1]))
+        seed(conn.connection)
+        seed(conn.connection)
+        assert [row[0] for row in fixture_sql(conn, 'SELECT b FROM duplicate_rechecks ORDER BY b')] == others[:2]
 
 
 def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
@@ -224,7 +237,7 @@ def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
                 fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,outcome)
                     VALUES(%s,%s,%s,%s,'excluded')""", (a,b,version,[tag]))
         fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (others[-1],))
-        seed_local_edit_rechecks(conn.connection)
+        seed_verifier_rechecks(conn.connection)
         assert [row[0] for row in fixture_sql(conn, 'SELECT b FROM duplicate_rechecks ORDER BY b')] == others[:4]
     unavailable = True
     def verify(first, second, *args, **kwargs):
@@ -444,6 +457,7 @@ def test_uncertain_match_keeps_transforms_used_for_comparison():
     cropped = changed[30:-40]
     for other, transforms in (
         (changed, []),
+        (cropped, ['crop']),
         (np.rot90(changed), ['rotation']),
         (changed[:, ::-1], ['flip']),
         (np.pad(cropped, ((15, 20), (20, 30), (0, 0)), constant_values=220), ['crop', 'padding']),
@@ -466,7 +480,7 @@ def test_transformed_burst_and_historical_recheck(client, tmp_path):
     with db.connect(True) as conn:
         fixture_sql(conn, 'DELETE FROM duplicate_decisions')
         fixture_sql(conn, "UPDATE duplicate_checks SET version=5, tags=ARRAY['burst'], outcome='excluded'")
-        seed_local_edit_rechecks(conn.connection)
+        seed_verifier_rechecks(conn.connection)
     assert duplicate_backfill.recheck_step()
     item, = client.get('/api/v1/admin/duplicates?decision=pending&detection=rotation').json()
     assert (item['a'], item['b'], item['tags']) == (a, b, ['rotation'])
@@ -544,7 +558,7 @@ def test_review_local_edit_recheck(client, tmp_path):
     with db.connect(True) as conn:
         fixture_sql(conn, 'DELETE FROM duplicate_decisions')
         fixture_sql(conn, "UPDATE duplicate_checks SET version=6, tags=ARRAY['burst'], outcome='excluded'")
-        seed_local_edit_rechecks(conn.connection)
+        seed_verifier_rechecks(conn.connection)
     assert duplicate_backfill.recheck_step()
     review()
 
@@ -574,12 +588,44 @@ def test_recheck_clears_historical_resampling_tag(client, tmp_path):
     for i, frame in enumerate((photo, cv2.resize(small, (512, 512)))):
         store(tmp_path, i, frame)
     url = '/api/v1/admin/duplicates?decision=pending&detection=blur'
-    seed = import_module('app.migrations.versions.0012_blur_precision_rechecks').seed_rechecks
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE duplicate_checks SET version=7, tags=ARRAY['uncertain','blur']")
-        seed(conn.connection)
-        seed(conn.connection)
+        seed_verifier_rechecks(conn.connection)
     assert len(client.get(url).json()) == 1
     assert duplicate_backfill.recheck_step()
     assert client.get(url).json() == []
     assert len(client.get('/api/v1/admin/duplicates?decision=pending').json()) == 1
+
+
+def test_profiled_pixels_use_srgb_and_invalid_profiles_fall_back(tmp_path):
+    path = tmp_path / 'photo.tif'
+    lab = ImageCms.createProfile('LAB', colorTemp=6500)
+    srgb = ImageCms.createProfile('sRGB')
+    tagged = ImageCms.profileToProfile(Image.fromarray(data.astronaut()), srgb, lab, outputMode='LAB')
+    tagged.save(path)
+    expected = ImageCms.profileToProfile(tagged, lab, srgb, outputMode='RGB')
+    # Serializing the profile rounds its coefficients.
+    np.testing.assert_allclose(duplicate_index.decode(path), np.asarray(expected), atol=1, rtol=0)
+    plain = data.astronaut()
+    Image.fromarray(plain).save(path, icc_profile=b'invalid')
+    np.testing.assert_array_equal(duplicate_index.decode(path), plain)
+
+
+def test_crop_rechecks_sampling_at_each_strict_difference():
+    source = data.astronaut()
+    photo = cv2.resize(source, (1800, 1800))
+    photo[:512, :512] = source
+    # One-pixel stripes lose contrast when sampled between pixel centers.
+    region = np.s_[150:240, 150:240]
+    photo[region] = (25 + 200 * (np.arange(90) % 2))[None, :, None]
+    shifted = cv2.warpAffine(photo, np.float32([[1, 0, .4], [0, 1, .4]]), (1800, 1800))
+    resampled = photo.copy()
+    resampled[region] = shifted[region]
+    other = resampled[30:-40, 50:-50]
+    rects = ((50, 30, 1750, 1760), duplicate_vision.bounds(other))
+    strict, cleared = duplicate_vision.compare(photo, other, rects, ['crop'])
+    assert strict.tags == ['uncertain'] and cleared
+    first = duplicate_vision.extract(photo)
+    assert duplicate_vision.verify(photo, other, first, duplicate_vision.extract(other)).tags == ['crop']
+    cv2.putText(other, 'x', (600, 600), cv2.FONT_HERSHEY_SIMPLEX, .4, (255, 255, 255), 2)
+    assert duplicate_vision.verify(photo, other, first, duplicate_vision.extract(other)).tags != ['crop']

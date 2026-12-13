@@ -6,7 +6,7 @@ from PIL import Image
 
 
 FEATURE_VERSION = 1
-VERSION = 8
+VERSION = 9
 PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
@@ -157,14 +157,28 @@ def ssim_map(left, right):
             ((squares + 6.5025) * (np.maximum(0, mean(left ** 2 + right ** 2) - squares) + 58.5225)))
 
 
+def sampling_agrees(first, second, region):
+    # A half-pixel displacement puts a smoothed sample between its value
+    # and a neighbor's. Check both directions so added strokes remain visible.
+    a, b = [cv2.GaussianBlur(im, (7, 7), 1.5) for im in (first, second)]
+    for source, target in ((a, b), (b, a)):
+        low = cv2.addWeighted(target, .5, cv2.erode(target, None), .5, 0)
+        high = cv2.addWeighted(target, .5, cv2.dilate(target, None), .5, 0)
+        outside = cv2.max(cv2.subtract(low, source), cv2.subtract(source, high))
+        if np.any(outside[region] > 6):
+            return False
+    return True
+
+
 def compare(left, right, rects, transforms):
     left, right = crop(left, rects[0]), crop(right, rects[1])
     height, width = np.minimum(left.shape[:2], right.shape[:2]).tolist()
     left, right = [cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA) for image in (left, right)]
     if np.array_equal(left, right):
-        return Match(transforms, 1., rects)
+        return Match(transforms, 1., rects), False
     total = 0.
     local_difference = False
+    resampled_crop = transforms == ['crop']
     for top in range(0, height, 384):
         for start in range(0, width, 384):
             end, bottom = min(width, start + 384), min(height, top + 384)
@@ -177,19 +191,24 @@ def compare(left, right, rects, transforms):
             color_delta = cv2.absdiff(cv2.blur(first, (5, 5)), cv2.blur(second, (5, 5))).max(axis=2)
             changed = (((fine < .72) & (coarse < .80) & (color_delta > 10)) | (color_delta > 45)).astype(np.uint8)
             if np.count_nonzero(changed) >= 30:
-                stats = cv2.connectedComponentsWithStats(changed)[2][1:]
-                local_difference |= bool(np.any(stats[:, cv2.CC_STAT_AREA] >= 30))
+                _, labels, stats, _ = cv2.connectedComponentsWithStats(changed)
+                significant = stats[:, cv2.CC_STAT_AREA] >= 30
+                significant[0] = False
+                if significant.any():
+                    local_difference = True
+                    if resampled_crop:
+                        resampled_crop = sampling_agrees(first, second, significant[labels])
             total += fine[top-area[1]:bottom-area[1], start-area[0]:end-area[0]].sum(dtype=np.float64)
     score = float(np.clip(total / (width * height), -1, 1))
     if score < .82 or local_difference:
-        return Match(['uncertain'], score, rects)
+        return Match(['uncertain'], score, rects), resampled_crop and local_difference and score >= .91
     # A mild color cast can pass the structural check at full resolution.
     size = comparison_size(left, right)
     toned = False
     if min(size) >= 32:
         previews = [cv2.resize(im, size, interpolation=cv2.INTER_AREA) for im in (left, right)]
         _, toned = correct_tone(*previews)
-    return Match(transforms + ['filter'] if toned else transforms, score, rects)
+    return Match(transforms + ['filter'] if toned else transforms, score, rects), False
 
 
 def only_border(pixels, rect):
@@ -432,7 +451,7 @@ def fit_detail_loss(a, b, changes, *, whole_frame=False):
     return result
 
 
-def edited_match(left, right, rects, transforms, valid=None):
+def edited_match(left, right, rects, transforms, valid=None, *, resampled_crop=False):
     crops = [crop(image, rect) for image, rect in zip((left, right), rects)]
     crops.sort(key=lambda im: im.size, reverse=True)
     size = comparison_size(*crops)
@@ -546,7 +565,7 @@ def edited_match(left, right, rects, transforms, valid=None):
     if valid is not None and score >= .82 and not unresolved:
         return Match([*(transforms or ['whole']), *edits], score, rects)
     fraction = remaining.sum() / valid.sum() if valid is not None else remaining.mean()
-    if not unresolved and edits and score >= .91 and fraction >= .65 and gray_b[remaining].std() > 12:
+    if not unresolved and (edits or resampled_crop) and score >= .91 and fraction >= .65 and gray_b[remaining].std() > 12:
         return Match([*(transforms or ['whole']), *edits], score, rects)
     return Match(['uncertain', *transforms, *edits], score, rects)
 
@@ -571,11 +590,11 @@ def axis_match(left, right, first, second, aligned):
     whole = (bounds(left), bounds(right))
     rects = (first.rect, second.rect)
     if aligned is None:
-        whole_result = compare(left, right, whole, ['whole'])
+        whole_result, _ = compare(left, right, whole, ['whole'])
         if 'uncertain' not in whole_result.tags:
             return whole_result
         if rects != whole:
-            padded = compare(left, right, rects, ['padding'])
+            padded, _ = compare(left, right, rects, ['padding'])
             if 'uncertain' not in padded.tags:
                 return padded
         # A large blur can remove the SIFT correspondences. Check the
@@ -600,7 +619,7 @@ def axis_match(left, right, first, second, aligned):
             transforms.append('crop')
         if any(border and rect != full for border, rect, full in zip(borders, aligned, whole)):
             transforms.append('padding')
-    strict = compare(left, right, aligned, transforms or ['whole'])
+    strict, resampled_crop = compare(left, right, aligned, transforms or ['whole'])
     if 'uncertain' in strict.tags:
         valid = None
         if 'crop' in transforms and 'padding' in transforms:
@@ -609,7 +628,7 @@ def axis_match(left, right, first, second, aligned):
             if min(width, height) >= 32:
                 valid = np.zeros((height, width), bool)
                 valid[8:-8, 8:-8] = True
-        strict = edited_match(left, right, aligned, transforms, valid)
+        strict = edited_match(left, right, aligned, transforms, valid, resampled_crop=resampled_crop)
     strict.matrix = rect_matrix(aligned)
     return strict
 
