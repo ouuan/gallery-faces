@@ -41,7 +41,7 @@ const gamePath = props.history ? '/history-quiz' : '/face-game';
 const route = useRoute(), router = useRouter(), toast = useMessage(), library = useLibrary();
 const confirm = useConfirm();
 const DetailDialogs = defineAsyncComponent(() => import('../../gallery/DetailDialogs.vue'));
-const postKey = computed(() => (props.solo || props.history) && typeof route.query.post === 'string' ? route.query.post : '');
+const postKey = computed(() => typeof route.query.post === 'string' ? route.query.post : '');
 const { code, token, room: live, busy, error, syncError, seconds, gridStarted, enter, act, refresh } = useGameRoom(props.history, props.solo);
 const room = computed(() => live.value?.result ?? live.value);
 const preparation = computed(() => live.value?.phase === 'preparing' ? `${live.value.match_id}:${live.value.stage}` : '');
@@ -291,7 +291,7 @@ async function saveSettings() {
           <p v-if="!me?.playing" role="status">{{ spectatorStatus }}</p>
           <p v-else-if="room.phase === 'answer' && me.answered" role="status">已提交，等待揭晓</p>
           <n-button v-if="room.phase === 'reveal' && me?.playing" ref="readyButton" type="primary" :disabled="busy || me.ready" @click="act('ready')">{{ readyLabel }}</n-button>
-          <GameRoomSources v-if="room.source_photo" :group-id="room.source_photo.group_id" :image-id="room.source_photo.image_id" :query="query" inline-post />
+          <GameRoomSources v-if="room.source_photo" :group-id="room.source_photo.group_id" :image-id="room.source_photo.image_id" :query="query" />
         </HistoryBoard>
         <GameBoard v-else-if="room.photo" v-slot="{ gridComplete }" :key="room.round" :photo="room.photo" :preloading="room.phase === 'loading'" :cropped="room.settings.cropped" :revealed="room.phase !== 'loading' && room.phase !== 'answer'" @loaded="me?.playing && act('image_loaded')"
           :order="room.grid?.order" :grid-size="room.settings.grid_size" :started="gridStarted" :interval="room.settings.grid_seconds" :wrong-choices="room.grid?.wrong_choices" :review-cells="room.grid?.correct_cells" :review-label="solo ? '按住查看作答时的格子' : undefined"

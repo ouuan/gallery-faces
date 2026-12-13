@@ -196,10 +196,17 @@ test('three guests share a cropped round, a correction and the final score', asy
     await expect(options.getByText('玩家乙', { exact: true })).toBeVisible();
     await expect(options.locator('.option-tally')).toHaveCount(2);
     await expect(options.getByText('0 人', { exact: true })).toHaveCount(0);
-    await expect(sources.getByRole('link', { name: 'X · alice' })).toHaveAttribute('target', '_blank');
     await expect(sources.getByText(/hello/)).toBeVisible();
     await expect(host.getByRole('button', { name: '继续', exact: true })).toBeInViewport({ ratio: 1 });
     await expect(host.getByRole('button', { name: '我要反馈' })).toBeInViewport({ ratio: 1 });
+    const roomUrl = host.url();
+    await sources.getByRole('link', { name: 'X · alice' }).click();
+    const post = host.getByRole('dialog', { name: '帖子详情' });
+    await expect(post).toContainText('hello');
+    await expect(post.getByRole('link', { name: '打开 X 原帖' })).toHaveAttribute('target', '_blank');
+    await post.getByRole('button', { name: '关闭全部弹窗' }).click();
+    await expect(host).toHaveURL(roomUrl);
+    await expect(post).toHaveCount(0);
     await host.getByRole('button', { name: '我要反馈' }).click();
     await expect(sources).toBeVisible();
     await host.getByRole('checkbox', { name: '不是人脸' }).check();

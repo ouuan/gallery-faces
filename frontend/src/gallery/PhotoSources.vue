@@ -9,7 +9,7 @@ import { useLibrary } from '../shared/store';
 import { t } from '../shared/locale';
 import SourceText from './SourceText.vue';
 
-const props = defineProps<{ detail: Photo; query: Record<string, string>; inlinePost?: boolean; newTab?: boolean; compareVersion?: (id?: number) => void }>();
+const props = defineProps<{ detail: Photo; query: Record<string, string>; inlinePost?: boolean; compareVersion?: (id?: number) => void }>();
 const store = useLibrary();
 const route = useRoute();
 const versions = computed(() => new Map(props.detail.members?.map((member, index) => [member.id, index + 1])));
@@ -43,7 +43,7 @@ function coauthorLabel(coauthor: { username: string; full_name?: string | null }
       <div v-for="source in detail.sources" :key="source.id" class="source-block">
         <header class="source-header">
           <h3>
-            <router-link class="source-title-link" :target="newTab ? '_blank' : undefined" :rel="newTab ? 'noopener noreferrer' : undefined" :to="postLink(source.key ?? `${source.platform}:record:${source.id}`)">
+            <router-link class="source-title-link" aria-haspopup="dialog" :to="postLink(source.key ?? `${source.platform}:record:${source.id}`)">
               <span>{{ platformLabel(source.platform) }} · {{ store.publisherName(source) }}</span>
             </router-link><a class="icon-link" :href="source.url" target="_blank" rel="noopener noreferrer" title="打开原帖" aria-label="打开原帖"><ExternalLink :size="16" aria-hidden="true" /></a>
           </h3>
