@@ -14,12 +14,14 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
 from app import db, duplicate_index, importer, vision
+from sqlalchemy import select
+from app.schema import Image as ImageRecord
 from postgres_fixture import fixture_sql, postgres_schema
 
 
 def add_image(connection, path, group, size, digest):
-    return fixture_sql(connection, '''INSERT INTO images(sha256,filename,width,height,group_id,phash)
-        VALUES(%s,%s,%s,%s,%s,%s) RETURNING id''', (str(path), str(path), *size, group, digest)).fetchone()[0]
+    return fixture_sql(connection, '''INSERT INTO images(sha256,width,height,group_id,phash)
+        VALUES(sha256(convert_to(%s,'UTF8')),%s,%s,%s,%s) RETURNING id''', (str(path), *size, group, digest)).fetchone()[0]
 
 
 def seed_noise(count, words_per_image):
@@ -89,7 +91,7 @@ def benchmark(directory, paths, labels, probes, noise, words_per_image):
                 identifier = add_image(connection, path, group, image.size, vision.image_phash(image))
                 by_id[identifier], ids[path] = path, identifier
     with db.connect() as connection:
-        rows = {identifier: fixture_sql(connection, 'SELECT * FROM images WHERE id=%s', (identifier,)).fetchone() for identifier in by_id}
+        rows = {identifier: connection.execute(select(ImageRecord).where(ImageRecord.id == identifier)).fetchone() for identifier in by_id}
         config = db.settings(connection)
     reads = Counter()
     pair_times = []

@@ -17,7 +17,7 @@ def test_feed_matching_images_and_complete_post(client):
         fixture_sql(conn, "UPDATE posts SET url='https://twitter.com/alice/status/1/photo/1' WHERE id=2")
         fixture_sql(conn, "UPDATE posts SET post_text='<tag> & 正文\n下一行' WHERE id=1")
         conn.executemany(sa.insert(model.Source).values(post_id=1), [dict(image_id=image_id, media_key=media_key) for image_id, media_key in [(3, '3'), (4, '4'), (5, '5')]])
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=5')
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=5')
         fixture_sql(conn, "INSERT INTO people(id,name) VALUES(1,'Alice')")
         fixture_sql(conn, 'UPDATE faces SET person_id=1 WHERE image_id=1')
     client.cookies.clear()
@@ -37,7 +37,7 @@ def test_feed_matching_images_and_complete_post(client):
     assert item.findtext('guid') in [entry.text for entry in XML.fromstring(client.get('/api/v1/gallery/rss.xml').content).findall('.//guid')]
     assert not XML.fromstring(client.get('/api/v1/gallery/rss.xml?people=2').content).findall('.//item')
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true')
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now()')
     assert client.get('/api/v1/posts/x:1').status_code == 404
 
 
@@ -47,11 +47,11 @@ def test_post_retains_only_eligible_trash_thumbnails(client):
             image(conn)
         fixture_sql(conn, "UPDATE posts SET url='https://x.com/alice/status/1/photo/2' WHERE id=2")
         conn.executemany(sa.insert(model.Source).values(post_id=1), [{'image_id': identifier, 'media_key': str(identifier)} for identifier in (3, 4, 5, 6)])
-        fixture_sql(conn, "UPDATE images SET hidden=true,filename=id::text||'.jpg' WHERE id IN (2,4,5,6)")
+        fixture_sql(conn, "UPDATE images SET trashed_at=now() WHERE id IN (2,4,5,6)")
         fixture_sql(conn, "UPDATE images SET detection='pending' WHERE id=6")
         fixture_sql(conn, 'UPDATE images SET group_id=3 WHERE id=5')
-    for name in ('2.jpg', '5.jpg', '6.jpg'):
-        (db.DATA / 'thumbs' / name).write_bytes(name.encode())
+    for identifier in (2, 5, 6):
+        (db.DATA / 'thumbs' / f'{identifier:064x}.jpg').write_bytes(f'{identifier}.jpg'.encode())
     client.cookies.clear()
     detail = '/api/v1/posts/x:1'
     pictures = client.get(detail).json()['images']
@@ -68,7 +68,7 @@ def test_post_retains_only_eligible_trash_thumbnails(client):
     entry = next(item for item in feed.findall('.//item') if item.findtext('link').endswith('/posts/x:1'))
     assert entry.findtext('description').count('<img ') == 2
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id IN (1,3)')
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id IN (1,3)')
     assert client.get(detail).status_code == client.get(url).status_code == 404
 
 
@@ -122,5 +122,5 @@ def test_avatar_refresh_lifecycle(client, monkeypatch):
     changed = client.get(endpoint).json()['image_url']
     assert changed != image_url and client.get(changed).content == b'new avatar'
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true')
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now()')
     assert client.get(changed).status_code == client.get(endpoint).status_code == 404

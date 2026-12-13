@@ -61,7 +61,7 @@ def test_filtered_source_tie_and_empty_cursor_page(client):
     assert page['items'][0]['source_count'] == 3
 
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (last,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (last,))
     after = client.get('/api/v1/gallery', params={**params, 'cursor': page['next_cursor']}).json()
     assert after == {'items': [], 'total': 1, 'next_cursor': None}
 
@@ -103,10 +103,10 @@ def test_post_identity_upgrade_and_filtered_aliases(client):
     assert listing() == [(first, 'x:1')]
     assert listing(publishers='x:selected') == [(second, 'x:1')]
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (first,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (first,))
     assert listing() == [(second, 'x:1')]
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=false WHERE id=%s', (first,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=NULL WHERE id=%s', (first,))
         fixture_sql(conn, "UPDATE posts SET platform='instagram',url='https://instagram.com/p/1/' WHERE id=%s", (second,))
     assert listing() == [(second, 'instagram:1'), (first, 'x:1')]
     with db.connect(True) as conn:
@@ -139,7 +139,7 @@ def test_admin_page_reads_are_bounded(client, monkeypatch):
             group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (first,)).fetchone()[0]
             second = image(conn, group=group)
             groups.append((first, second))
-            fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (image(conn),))
+            fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (image(conn),))
             fixture_sql(conn, 'INSERT INTO people(name) VALUES(%s)', (f'person{number}',))
         for index, (first, _) in enumerate(groups):
             fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',1)", sorted((first, groups[index - 1][1])))

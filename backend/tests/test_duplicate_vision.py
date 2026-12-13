@@ -1,3 +1,5 @@
+from sqlalchemy import select
+from app.schema import Image as ImageRecord
 from postgres_fixture import fixture_sql
 from importlib import import_module
 import logging
@@ -236,7 +238,7 @@ def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
             if version:
                 fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,outcome)
                     VALUES(%s,%s,%s,%s,'excluded')""", (a,b,version,[tag]))
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (others[-1],))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (others[-1],))
         seed_verifier_rechecks(conn.connection)
         assert [row[0] for row in fixture_sql(conn, 'SELECT b FROM duplicate_rechecks ORDER BY b')] == others[:4]
     unavailable = True
@@ -330,7 +332,7 @@ def test_backfill_defers_and_resumes_using_local_original(client, tmp_path, monk
         fixture_sql(connection, 'DELETE FROM duplicate_features')
         fixture_sql(connection, 'DELETE FROM duplicate_word_lists')
         fixture_sql(connection, 'INSERT INTO duplicate_backfill(image_id) SELECT id FROM images')
-        row = fixture_sql(connection, 'SELECT * FROM images WHERE id=%s', (second,)).fetchone()
+        row = connection.execute(select(ImageRecord).where(ImageRecord.id == second)).fetchone()
     monkeypatch.setattr(duplicate_index.media_cache, 'start_recovery', lambda *_: pytest.fail('background network fetch'))
     assert not (db.DATA / 'images' / row['filename']).exists()
     original = db.DATA / 'originals' / row['original_filename']
@@ -400,10 +402,10 @@ def test_word_frequency_cutoff_includes_hidden_documents(client):
     with db.connect(True) as connection:
         group = fixture_sql(connection, 'INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id').fetchone()[0]
         for identifier in range(1, 258):
-            fixture_sql(connection, 'INSERT INTO images(id,sha256,filename,width,height,group_id,hidden) VALUES(%s,%s,%s,1,1,%s,%s)',
-                               (identifier, str(identifier), 'test.jpg', group, identifier > 2))
+            fixture_sql(connection, 'INSERT INTO images(id,sha256,width,height,group_id,trashed_at) VALUES(%s,%s,1,1,%s,CASE WHEN %s THEN now() END)',
+                               (identifier, identifier.to_bytes(32), group, identifier > 2))
             duplicate_index.save_words(connection, identifier, [0, 10, 16] if identifier <= 2 else [0])
-        row = fixture_sql(connection, 'SELECT * FROM images WHERE id=1').fetchone()
+        row = connection.execute(select(ImageRecord).where(ImageRecord.id == 1)).fetchone()
         descriptor = SimpleNamespace(trimmed_hash=None, words=lambda *, mirrored: [] if mirrored else [0, 10, 16])
         assert duplicate_index.candidates(connection, row, descriptor) == []
         fixture_sql(connection, 'DELETE FROM images WHERE id=257')
@@ -498,7 +500,7 @@ def test_mirror_words_find_singleton_postings(client):
         fixture_sql(conn, 'UPDATE images SET phash=NULL')
         duplicate_index.save_words(conn, a, direct.words())
         duplicate_index.save_words(conn, b, unique)
-        row = fixture_sql(conn, 'SELECT * FROM images WHERE id=%s', (a,)).fetchone()
+        row = conn.execute(select(ImageRecord).where(ImageRecord.id == a)).fetchone()
         assert duplicate_index.candidates(conn, row, direct) == [b]
 
 

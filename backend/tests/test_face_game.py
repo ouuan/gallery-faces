@@ -107,7 +107,7 @@ def test_skips_unavailable_and_nonrepresentative(client):
         game_photo(conn, 2, group=target)
         other = game_photo(conn, 2)
     assert draw(people='2')['image_id'] == other
-    (db.DATA / 'images' / f'{other}.jpg').unlink()
+    (db.DATA / 'images' / f'{other:064x}.jpg').unlink()
     assert draw(last_group=target)['image_id'] == target
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE faces SET candidates='[]'")

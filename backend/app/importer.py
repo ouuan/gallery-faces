@@ -76,7 +76,7 @@ class PreparedMedia:
     height: int
     original: Path
     mode: str
-    display_hash: str
+    display_hash: str | None
     thumbnail_hash: str | None
     phash: str | None
     files: list
@@ -95,7 +95,7 @@ class PreparedMedia:
 
 @contextmanager
 def prepare_media(path, digest, *, refresh=False, thumbnail=True, calculate_phash=True, expected_display=None,
-                  display_name=None, original_hint=None):
+                  original_hint=None):
     with ExitStack() as stack:
         guard = stack.enter_context((DATA / 'prepared-media.lock').open('a'))
         fcntl.flock(guard, fcntl.LOCK_SH)
@@ -128,7 +128,7 @@ def prepare_media(path, digest, *, refresh=False, thumbnail=True, calculate_phas
             mode = 'frame' if getattr(image, 'n_frames', 1) > 1 else 'original'
             oriented = ImageOps.exif_transpose(image)
             width, height = oriented.size
-            filename = display_name or digest + '.jpg'
+            filename = digest + '.jpg'
             display = raw
 
             def derivative(folder, name, encoding, encode, expected=None):
@@ -153,7 +153,7 @@ def prepare_media(path, digest, *, refresh=False, thumbnail=True, calculate_phas
                 display = derivative('images', filename, 'jpeg', encode_display, expected_display)
             thumb = derivative('thumbs', thumbnails.filename(filename, thumbnails.WRITE_FORMAT), thumbnails.WRITE_FORMAT, thumbnails.encode) if thumbnail else None
         yield PreparedMedia(digest, raw.stat().st_size, filename, width, height, original, mode,
-                            digest if mode == 'original' else file_hash(display), file_hash(thumb) if thumb else None,
+                            None if mode == 'original' else file_hash(display), file_hash(thumb) if thumb else None,
                             phash(display) if calculate_phash else None, files)
 
 
@@ -237,7 +237,7 @@ def import_media(db, path, meta, prepared, *, tier='bulk'):
         record_location(db, image['id'], path)
         return image['id'], 'skipped_trashed'
     prepared.publish()
-    filename, original, mode = prepared.filename, prepared.original, prepared.mode
+    original, mode = prepared.original, prepared.mode
     if image:
         image_id = image['id']
         if mode == 'original' and image['display_mode'] != 'original':
@@ -250,7 +250,6 @@ def import_media(db, path, meta, prepared, *, tier='bulk'):
             sa.insert(model.Image)
             .values(
                 sha256=digest,
-                filename=filename,
                 width=prepared.width,
                 height=prepared.height,
                 phash=prepared.phash,
@@ -274,8 +273,8 @@ def import_media(db, path, meta, prepared, *, tier='bulk'):
             original_lost=False,
             image_used=sa.extract('epoch', sa.func.statement_timestamp()),
             original_used=sa.extract('epoch', sa.func.statement_timestamp()),
-            image_sha256=prepared.display_hash,
-            original_filename=original.name,
+            display_sha256=prepared.display_hash,
+            original_extension=original.suffix,
             file_size=prepared.size,
         ),
     )

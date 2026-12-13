@@ -1,3 +1,5 @@
+from sqlalchemy import select
+from app.schema import Image as ImageRecord
 from postgres_fixture import fixture_sql
 import json
 from pathlib import Path
@@ -102,7 +104,7 @@ def test_reimport_never_resurrects_and_remembers_new_source(client, tmp_path, mo
     identifier, path, raw = photo(tmp_path, monkeypatch)
     assert recycle(client, [identifier]).status_code == 200
     with db.connect() as conn:
-        before = dict(fixture_sql(conn, "SELECT * FROM images WHERE id=%s", (identifier,)).fetchone())
+        before = dict(conn.execute(select(ImageRecord).where(ImageRecord.id == identifier)).fetchone())
     assert not (db.DATA / "images" / before["filename"]).exists()
     assert not list((db.DATA / "originals").iterdir())
     assert (db.DATA / 'thumbs' / db.thumbnails.name(before)).exists()
@@ -112,7 +114,7 @@ def test_reimport_never_resurrects_and_remembers_new_source(client, tmp_path, mo
     assert counts["skipped_trashed"] == 2
     with db.connect() as conn:
         assert fixture_sql(conn, "SELECT count(*) FROM sources WHERE image_id=%s", (identifier,)).fetchone()[0] == 2
-        assert dict(fixture_sql(conn, "SELECT * FROM images WHERE id=%s", (identifier,)).fetchone()) == before
+        assert dict(conn.execute(select(ImageRecord).where(ImageRecord.id == identifier)).fetchone()) == before
     assert not (db.DATA / "images" / before["filename"]).exists()
     assert client.get(f"/api/v1/admin/media/{identifier}").status_code == 404
     assert client.get(f"/api/v1/admin/media/{identifier}?thumbnail=true").status_code == 200
@@ -124,7 +126,7 @@ def test_skip_before_media_request_and_restore_only_target(client, monkeypatch, 
     with db.connect(True) as conn:
         existing = image(conn)
         trashed = image(conn)
-        fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (trashed,))
+        fixture_sql(conn, "UPDATE images SET trashed_at=now() WHERE id=%s", (trashed,))
         fixture_sql(conn, "UPDATE posts SET platform=%s", ("x" if platform == "twitter" else platform,))
     calls = []
     monkeypatch.setattr(DownloadJob, "handle_url", lambda self, url, raw: calls.append(raw["num"]))
@@ -169,7 +171,7 @@ def test_restore_local_retains_identity_reviews_and_references(client, tmp_path,
     assert result["status"] == "done", result
     assert client.get("/api/v1/people").json()[0]["reference_count"] == 1
     with db.connect() as conn:
-        restored = fixture_sql(conn, "SELECT * FROM images WHERE id=%s", (identifier,)).fetchone()
+        restored = conn.execute(select(ImageRecord).where(ImageRecord.id == identifier)).fetchone()
         assert not restored["hidden"] and restored["trashed_at"] is None
         assert fixture_sql(conn, "SELECT hidden FROM images WHERE id=%s", (other,)).fetchone()[0] == 1
         assert fixture_sql(conn, "SELECT person_id,locked FROM faces WHERE id=%s", (face,)).fetchone()[:] == (person, 1)
@@ -234,7 +236,7 @@ def test_hidden_members_recover_and_cleanup_idempotently(client, tmp_path, monke
     second, _, _ = photo(tmp_path, monkeypatch, "2", "blue")
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE images SET group_id=(SELECT group_id FROM images WHERE id=%s) WHERE id=%s", (first, second))
-        fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (first,))
+        fixture_sql(conn, "UPDATE images SET trashed_at=now() WHERE id=%s", (first,))
         fixture_sql(conn, 'INSERT INTO pending_restore_checks VALUES (%s)', (first,))
     db.init()
     db.cleanup_deleted_files()
@@ -314,7 +316,7 @@ def test_cleanup_serializes_with_restore_commit(client, tmp_path, monkeypatch):
         restoring.result(timeout=10)
         assert removing.result(timeout=10) == 0
     with db.connect() as conn:
-        row = fixture_sql(conn, "SELECT * FROM images WHERE id=%s", (identifier,)).fetchone()
+        row = conn.execute(select(ImageRecord).where(ImageRecord.id == identifier)).fetchone()
         assert not row["hidden"]
     assert (db.DATA / "originals" / row["original_filename"]).read_bytes() == path.read_bytes()
     assert not (db.DATA / "images" / row["filename"]).exists()
@@ -328,7 +330,7 @@ def test_startup_only_checks_registered_restores_once(client, tmp_path, monkeypa
     with db.connect(True) as conn:
         assert not fixture_sql(conn, 'SELECT 1 FROM pending_restore_checks').fetchone()
         fixture_sql(conn, 'INSERT INTO pending_restore_checks VALUES (%s)', (identifier,))
-        row = fixture_sql(conn, "SELECT * FROM images WHERE id=%s", (identifier,)).fetchone()
+        row = conn.execute(select(ImageRecord).where(ImageRecord.id == identifier)).fetchone()
     # Simulate a process exit after writing files but before committing activation.
     with importer.prepare_media(path, row['sha256']) as prepared, db.connect(True):
         prepared.publish()
@@ -368,14 +370,14 @@ def test_recovery_leaves_new_checks_for_next_startup(client, monkeypatch):
         first, second = image(conn), image(conn)
         fixture_sql(conn, 'INSERT INTO pending_restore_checks VALUES (%s)', (first,))
         version = fixture_sql(
-            conn, 'UPDATE images SET hidden=true, trashed_at=now() WHERE id=%s RETURNING xmin::text', (first,)
+            conn, 'UPDATE images SET trashed_at=now() WHERE id=%s RETURNING xmin::text', (first,)
         ).fetchone()[0]
 
     existing = db.existing_originals
 
     def hide_second_during_check(row):
         with db.connect(True) as conn:
-            fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (second,))
+            fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (second,))
             fixture_sql(conn, 'INSERT INTO pending_restore_checks VALUES (%s)', (second,))
         return existing(row)
 
@@ -397,8 +399,9 @@ def test_missing_group_member_prevents_automatic_merge(client, monkeypatch):
         second = image(conn)
         missing = image(conn, group=second)
         fixture_sql(conn, "UPDATE images SET phash='0'")
-        fixture_sql(conn, "UPDATE images SET hidden=true,filename='missing.jpg' WHERE id=%s", (missing,))
-    Image.new('RGB', (100, 100), 'red').save(db.DATA / 'images' / 'fixture.jpg')
+        fixture_sql(conn, "UPDATE images SET trashed_at=now() WHERE id=%s", (missing,))
+    for identifier in (first, second):
+        Image.new('RGB', (100, 100), 'red').save(db.DATA / 'images' / f'{identifier:064x}.jpg')
     importer.deduplicate(first)
     with db.connect() as conn:
         assert fixture_sql(conn, "SELECT count(DISTINCT group_id) FROM images").fetchone()[0] == 2

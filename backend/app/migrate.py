@@ -48,6 +48,19 @@ def unpack_words(packed):
     return octets.view('<u4').ravel().cumsum().tolist()
 
 
+def compact_image(record):
+    digest = record['sha256']
+    display = record.pop('filename')
+    original = record.pop('original_filename', None)
+    if display != digest + '.jpg' or (original is not None and not original.startswith(digest)):
+        raise ValueError(f"Unexpected filename for image {record['id']}")
+    record['original_extension'] = original[len(digest):] if original else None
+    display_hash = record.pop('image_sha256', None)
+    record['display_sha256'] = None if record.get('display_mode') == 'original' else display_hash
+    hidden = record.pop('hidden', False)
+    record['trashed_at'] = (record.get('trashed_at') or datetime.now(timezone.utc)) if hidden else None
+
+
 def import_sqlite(source, destination):
     versions = source.execute('SELECT version FROM schema_version').fetchall()
     if versions != [(26,)]:
@@ -75,6 +88,8 @@ def import_sqlite(source, destination):
             continue
         sqlite_columns = {row[1] for row in source.execute(f'PRAGMA table_info({quote(name)})')}
         columns = [column.name for column in table.columns if column.name in sqlite_columns]
+        if name == 'pending_file_deletions':
+            sqlite_columns.discard('filename')
         if name == 'duplicate_checks' and 'kind' in sqlite_columns:
             columns.append('kind')
         if name == 'duplicate_word_lists' and 'packed' in sqlite_columns:
@@ -124,6 +139,9 @@ def import_sqlite(source, destination):
                     for record in records:
                         if isinstance(record[column.name], str):
                             record[column.name] = json.loads(record[column.name])
+            if name == 'images':
+                for record in records:
+                    compact_image(record)
             if name == 'duplicate_word_lists':
                 for record in records:
                     record['words'] = unpack_words(record.pop('packed'))

@@ -89,7 +89,7 @@ def recycle_rows(db, rows):
             .where(model.Task.image_id == row['id'], model.Task.status == 'queued')
         )
     for row in changed:
-        db.execute(sa.update(model.Image).values(hidden=True, trashed_at=sa.func.statement_timestamp()).where(model.Image.id == row['id']))
+        db.execute(sa.update(model.Image).values(trashed_at=sa.func.statement_timestamp()).where(model.Image.id == row['id']))
         storage.queue_image_cleanup(db, row)
     if references_changed:
         storage.schedule_rematch(db)
@@ -163,7 +163,6 @@ def restore_file(task, path):
             sa.update(model.Image)
             .where(model.Image.id == row['id'])
             .values(
-                hidden=False,
                 trashed_at=None,
                 display_mode=mode,
                 image_evicted=False,
@@ -173,11 +172,10 @@ def restore_file(task, path):
                 original_lost=False,
                 image_used=sa.extract('epoch', sa.func.statement_timestamp()),
                 original_used=sa.extract('epoch', sa.func.statement_timestamp()),
-                filename=filename,
                 width=media.width,
                 height=media.height,
-                original_filename=original.name,
-                image_sha256=media.display_hash,
+                original_extension=original.suffix,
+                display_sha256=media.display_hash,
                 file_size=media.size,
             ),
         )

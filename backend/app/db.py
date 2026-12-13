@@ -116,22 +116,11 @@ def recover_hidden_files(db):
     if not pending:
         return
     checked = sa.any_(sa.bindparam('checked', pending, type_=sa.ARRAY(sa.BigInteger)))
-    hidden = {
-        row['sha256']: row
-        for row in db.execute(
-            sa.select(model.Image.id, model.Image.sha256, model.Image.filename, model.Image.original_filename,
-                      model.Image.trashed_at.is_(None).label('missing_time'))
-            .where(model.Image.id == checked, model.Image.hidden)
-        )
-    }
-    missing_times = [row['id'] for row in hidden.values() if row['missing_time']]
-    if missing_times:
-        db.execute(
-            sa.update(model.Image).values(trashed_at=sa.func.statement_timestamp())
-            .where(model.Image.id == sa.any_(sa.bindparam('ids', missing_times, type_=sa.ARRAY(sa.BigInteger))),
-                   model.Image.hidden, model.Image.trashed_at.is_(None))
-        )
-    for row in hidden.values():
+    hidden = db.execute(
+        sa.select(model.Image.sha256, model.Image.filename, model.Image.original_filename)
+        .where(model.Image.id == checked, model.Image.hidden)
+    )
+    for row in hidden:
         paths = list(existing_originals(row))
         if paths or (DATA / 'images' / row['filename']).exists():
             queue_image_cleanup(db, row, paths)
@@ -166,12 +155,12 @@ def backfill_media_hashes(batch_size=100):
             rows = db.execute(
                 sa.select(model.Image)
                 .where(
-                    model.Image.hidden.is_(False),
+                    model.Image.trashed_at.is_(None),
                     model.Image.id > last_id,
                     sa.or_(
-                        model.Image.image_sha256.is_(None),
+                        sa.and_(model.Image.display_mode != 'original', model.Image.display_sha256.is_(None)),
                         model.Image.thumbnail_sha256.is_(None),
-                        model.Image.original_filename.is_(None),
+                        model.Image.original_extension.is_(None),
                     ),
                 )
                 .order_by(model.Image.id)
@@ -187,11 +176,12 @@ def backfill_media_hashes(batch_size=100):
                         except OSError:
                             logging.getLogger(__name__).warning("%s unavailable for image %s", folder, row["id"])
                         else:
-                            db.execute(sa.update(model.Image).where(model.Image.id == row['id']).values({column: digest}))
+                            target = 'display_sha256' if column == 'image_sha256' else column
+                            db.execute(sa.update(model.Image).where(model.Image.id == row['id']).values({target: digest}))
                 if row["original_filename"] is None:
                     original = next(existing_originals(row), None)
                     if original:
-                        db.execute(sa.update(model.Image).values(original_filename=original.name).where(model.Image.id == row['id']))
+                        db.execute(sa.update(model.Image).values(original_extension=original.suffix).where(model.Image.id == row['id']))
                     else:
                         logging.getLogger(__name__).warning("Original unavailable for image %s", row["id"])
             last_id = rows[-1]["id"]
@@ -211,7 +201,7 @@ def cleanup_deleted_files():
             if path.parent == DATA / 'thumbs':
                 owners = db.execute(
                     sa.select(model.Image.filename, model.Image.thumbnail_format).where(
-                        sa.or_(model.Image.sha256 == row['sha256'], model.Image.filename == row['filename'])
+                        model.Image.sha256 == row['sha256']
                     )
                 )
                 owned = any(thumbnails.name(owner) == path.name for owner in owners)
@@ -220,7 +210,7 @@ def cleanup_deleted_files():
                     sa.select(sa.literal(1))
                     .select_from(model.Image)
                     .where(
-                        model.Image.filename == path.name,
+                        model.Image.sha256 == row['sha256'],
                         model.Image.hidden.is_(False),
                         model.Image.display_mode != 'original',
                     )
@@ -231,7 +221,7 @@ def cleanup_deleted_files():
                     .select_from(model.Image)
                     .where(
                         model.Image.hidden.is_(False),
-                        model.Image.sha256 == path.stem,
+                        model.Image.sha256 == row['sha256'],
                         sa.or_(model.Image.original_filename == path.name, model.Image.original_filename.is_(None)),
                     )
                 ).fetchone()
@@ -258,7 +248,7 @@ def queue_image_cleanup(db, image, originals=None, *, thumbnail=False):
 def queue_file_cleanup(db, image, paths):
     db.executemany(
         pg_insert(model.PendingFileDeletion).on_conflict_do_nothing(),
-        [dict(path=str(path.relative_to(DATA)), sha256=image['sha256'], filename=image['filename']) for path in paths],
+        [dict(path=str(path.relative_to(DATA)), sha256=image['sha256']) for path in paths],
     )
 
 

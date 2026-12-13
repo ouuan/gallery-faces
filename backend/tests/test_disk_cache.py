@@ -341,7 +341,7 @@ def test_admin_cache_inventory_and_cleanup_history(client, tmp_path, monkeypatch
     assert result['volumes'][0]['last_cleanup'] == history
     assert result['inventory'][0]['present'] == result['inventory'][1]['missing'] == 1
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true')
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now()')
     assert all(not any(item[key] for key in ('present', 'missing', 'evicted', 'unknown')) for item in client.get(endpoint).json()['inventory'])
     client.cookies.clear()
     assert client.get(endpoint).status_code == 401
@@ -584,7 +584,7 @@ def test_evicted_image_urls_and_local_dedup(client, tmp_path, monkeypatch):
     assert partial.status_code == 206 and partial.content == expected
     assert not path.exists()
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (other['id'],))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (other['id'],))
     assert client.head(before['image_url'], headers={'If-None-Match': '*'}).status_code == 304
     assert path.exists()
     with db.connect(True) as conn:

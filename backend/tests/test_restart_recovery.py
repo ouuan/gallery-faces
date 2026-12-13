@@ -1,4 +1,6 @@
 """Crash subprocesses so finally blocks cannot mask restart bugs."""
+from sqlalchemy import select
+from app.schema import Image as ImageRecord
 from postgres_fixture import fixture_sql
 import os
 from pathlib import Path
@@ -74,7 +76,7 @@ with importer.prepare_media(Path({str(path)!r}), {digest!r}, refresh={refresh!r}
     identifier = importer.import_file(path, RAW)
     assert not list((tmp_path / folder).glob('.prepared-*'))
     with db.connect() as conn:
-        row = fixture_sql(conn, 'SELECT * FROM images WHERE id=%s', (identifier,)).fetchone()
+        row = conn.execute(select(ImageRecord).where(ImageRecord.id == identifier)).fetchone()
     assert db.file_hash(tmp_path / 'originals' / row['original_filename']) == digest
     for directory, column in (('images', 'image_sha256'), ('thumbs', 'thumbnail_sha256')):
         asset = tmp_path / directory / (db.thumbnails.name(row) if directory == 'thumbs' else row['filename'])

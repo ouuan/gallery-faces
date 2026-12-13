@@ -211,7 +211,7 @@ def publish(row, variant, before, *, temporary=None, digest=None, original_stamp
                 .where(model.Image.id == row['id'])
             )
         else:
-            db.execute(sa.update(model.Image).values(image_evicted=False, image_used=time.time(), image_sha256=digest).where(model.Image.id == row['id']))
+            db.execute(sa.update(model.Image).values(image_evicted=False, image_used=time.time(), display_sha256=digest).where(model.Image.id == row['id']))
         if temporary is not None:
             count_activity(db, time.time(), variant, recoveries=1)
         if round_task and '_restore_batch' in round_task:

@@ -42,8 +42,8 @@ def test_incremental_indexes_follow_members_sources_faces_and_feedback(client):
         ("UPDATE posts SET url='https://x.com/a/status/1',published_at='2000-01-01' WHERE id=%s", (third,)),
         ('DELETE FROM people WHERE id=1', ()),
         ('UPDATE images SET group_id=%s WHERE id=%s', (first, third)),
-        ('UPDATE images SET hidden=true', ()),
-        ('UPDATE images SET hidden=false', ()),
+        ('UPDATE images SET trashed_at=now()', ()),
+        ('UPDATE images SET trashed_at=NULL', ()),
         ('DELETE FROM sources WHERE image_id=%s', (third,)),
     ):
         with db.connect(True) as conn:
@@ -74,9 +74,9 @@ def test_refresh_is_atomic_for_readers_and_savepoints(client, monkeypatch):
         assert len(contents(reader)['public_groups']) == 2
         with db.connect(True) as writer:
             fixture_sql(writer, 'SAVEPOINT edit')
-            fixture_sql(writer, 'UPDATE images SET hidden=true WHERE id=%s', (second,))
+            fixture_sql(writer, 'UPDATE images SET trashed_at=now() WHERE id=%s', (second,))
             fixture_sql(writer, 'ROLLBACK TO edit')
-            fixture_sql(writer, 'UPDATE images SET hidden=true WHERE id=%s', (first,))
+            fixture_sql(writer, 'UPDATE images SET trashed_at=now() WHERE id=%s', (first,))
             assert [row[0] for row in fixture_sql(writer, 'SELECT * FROM dirty_groups')] == [first]
         assert len(contents(reader)['public_groups']) == 2
     with db.connect() as conn:
@@ -90,7 +90,7 @@ def test_refresh_is_atomic_for_readers_and_savepoints(client, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(group_index, 'refresh', fail_after_refresh)
         with pytest.raises(RuntimeError, match='before commit'), db.connect(True) as conn:
-            fixture_sql(conn, 'UPDATE images SET hidden=false WHERE id=%s', (first,))
+            fixture_sql(conn, 'UPDATE images SET trashed_at=NULL WHERE id=%s', (first,))
     with db.connect() as conn:
         assert fixture_sql(conn, 'SELECT hidden FROM images WHERE id=%s', (first,)).fetchone()[0] == 1
     assert_matches_rebuild()
@@ -150,7 +150,7 @@ def test_bulk_rematch_preserves_running_and_queued_work(client):
         locked = image(conn)
         ignored = image(conn)
         empty = image(conn)
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (hidden,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (hidden,))
         fixture_sql(conn, 'UPDATE faces SET locked=true WHERE image_id=%s', (locked,))
         fixture_sql(conn, 'UPDATE faces SET ignored=true WHERE image_id=%s', (ignored,))
         fixture_sql(conn, "UPDATE faces SET embedding=decode('','hex') WHERE image_id=%s", (empty,))

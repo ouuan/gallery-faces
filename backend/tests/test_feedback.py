@@ -70,10 +70,10 @@ def test_groups_visibility_pagination_delete(client):
     assert client.get(f'/api/v1/admin/images/{target}/feedback').json()['items'] == [first]
     assert client.get(f'/api/v1/admin/images/{other}/feedback').json()['items'] == [second]
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (other,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (other,))
     assert client.get(f'/api/v1/gallery/{group}').json()['pending_feedback_count'] == 1
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=false WHERE id=%s', (other,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=NULL WHERE id=%s', (other,))
     client.post('/api/v1/admin/duplicates', json={'a': target, 'b': other, 'action': 'separate'})
     assert client.get(f'/api/v1/gallery/{group}').json()['pending_feedback_count'] == 1
     recycle(client, [target])

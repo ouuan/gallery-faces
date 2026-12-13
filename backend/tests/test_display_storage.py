@@ -97,7 +97,7 @@ def test_migrate_only_after_verified_original(client, tmp_path, monkeypatch):
         importer.encode_display(image, display)
     old_hash = db.file_hash(display)
     with db.connect(True) as conn:
-        fixture_sql(conn, "UPDATE images SET display_mode='legacy',image_sha256=%s", (old_hash,))
+        fixture_sql(conn, "UPDATE images SET display_mode='legacy',display_sha256=%s", (bytes.fromhex(old_hash),))
     original = media_cache.asset_path(row, 'original')
     original.unlink()
     offline = source.rename(tmp_path / 'offline')

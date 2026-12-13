@@ -52,12 +52,12 @@ def test_purge_preserves_shared_images_and_other_group_members(client, tmp_path)
     path = source(tmp_path)
     exclusive = importer.import_file(path, RAW)
     with db.connect(True) as conn:
-        group, digest, filename = fixture_sql(conn, 'SELECT group_id,sha256,filename FROM images WHERE id=%s', (exclusive,)).fetchone()
+        group, digest, filename = fixture_sql(conn, "SELECT group_id,encode(sha256,'hex'),filename FROM images WHERE id=%s", (exclusive,)).fetchone()
         shared = image(conn, author='Other', group=group)
         fixture_sql(conn, 'INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,1,%s)', (shared, 'shared'))
         fixture_sql(conn, "INSERT INTO people(id,name) VALUES(1,'共享图参考')")
         fixture_sql(conn, 'INSERT INTO reference_images(person_id,image_id,embedding,model_version) VALUES(1,%s,%s,%s)', (shared, b'feature', worker.MODEL_VERSION))
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (exclusive,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (exclusive,))
         fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s, 'different',0.1)", (exclusive, shared))
     assets = [tmp_path / 'images' / filename, tmp_path / 'thumbs' / (digest + '.webp')]
     assert all(path.exists() for path in assets)
@@ -103,7 +103,7 @@ def test_reference_scope_and_task_conflict_roll_back_rule(client):
         fixture_sql(conn, "INSERT INTO people(id,name) VALUES(1,'参考人物')")
     original = preview(client)
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (identifier,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (identifier,))
         fixture_sql(conn, 'INSERT INTO reference_images(person_id,image_id,face_id,embedding,model_version) VALUES(1,%s,1,%s,%s)', (identifier, b'feature', worker.MODEL_VERSION))
     occupied = preview(client)
     assert occupied['references'] == [{'image_id': identifier, 'person': '参考人物', 'reference_id': 1}]

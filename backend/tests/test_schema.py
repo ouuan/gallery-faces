@@ -17,6 +17,36 @@ def test_upgraded_schema_matches_models():
         command.check(config(connection))
 
 
+def test_compact_image_upgrade_and_downgrade():
+    with postgres_schema(), engine().begin() as connection:
+        cfg = config(connection)
+        command.downgrade(cfg, '0014')
+        sql = connection.exec_driver_sql
+        sql('INSERT INTO duplicate_groups(id) VALUES (1)')
+        sql("""INSERT INTO images(id,group_id,width,height,sha256,filename,original_filename,
+                   display_mode,image_sha256,thumbnail_sha256)
+               SELECT id,1,10,10,digest,digest||'.jpg',digest||ext,mode,display,repeat('f',64)
+               FROM (VALUES (1,repeat('a',64),'.jpeg','original',repeat('a',64)),
+                            (2,repeat('b',64),'.webp','frame',repeat('c',64)),
+                            (3,repeat('d',64),NULL,'legacy',NULL)) v(id,digest,ext,mode,display)""")
+        sql('UPDATE images SET hidden=true WHERE id=3')
+        sql("""INSERT INTO pending_file_deletions(path,sha256,filename)
+               SELECT 'images/'||filename,sha256,filename FROM images WHERE id=3""")
+        projection = 'SELECT sha256,filename,original_filename,image_sha256,thumbnail_sha256,hidden FROM images ORDER BY id'
+        before = sql(projection).all()
+        command.upgrade(cfg, 'head')
+        assert sql("""SELECT octet_length(sha256),original_extension,display_sha256,hidden,
+                             trashed_at IS NOT NULL FROM images ORDER BY id""").all() == [
+            (32, '.jpeg', None, False, False), (32, '.webp', bytes.fromhex('c' * 64), False, False),
+            (32, None, None, True, True)]
+        assert sql('SELECT image_id FROM pending_restore_checks').all() == [(3,)]
+        assert sql("SELECT filename,original_filename FROM images ORDER BY id").all() == [row[1:3] for row in before]
+        assert sql("SELECT encode(image_sha256,'hex') FROM images ORDER BY id").scalars().all() == [row[3] for row in before]
+        command.downgrade(cfg, '0014')
+        assert sql(projection).all() == before
+        assert sql('SELECT filename FROM pending_file_deletions').scalar_one() == before[2].filename
+
+
 def test_sparse_check_upgrade_preserves_reviews_and_recheck_progress():
     with postgres_schema(), engine().begin() as connection:
         cfg = config(connection)
@@ -24,7 +54,7 @@ def test_sparse_check_upgrade_preserves_reviews_and_recheck_progress():
         sql = connection.exec_driver_sql
         sql('INSERT INTO duplicate_groups(id) SELECT i FROM generate_series(1,10) i')
         sql("""INSERT INTO images(id,sha256,filename,width,height,group_id,phash)
-               SELECT i,i::text,'file',100,100,i,hash FROM unnest(
+               SELECT i,lpad(i::text,64,'0'),lpad(i::text,64,'0') || '.jpg',100,100,i,hash FROM unnest(
                    ARRAY['0','3ff','7ff',NULL,'ffff','ffff','7ff','7ff','3ff',NULL]) WITH ORDINALITY AS h(hash,i)""")
         sql("""INSERT INTO duplicate_checks(a,b,version,kind,tags,outcome)
                SELECT 1,i,2,'distinct',ARRAY['distinct'],outcome FROM
@@ -51,7 +81,7 @@ def test_visual_words_upgrade_and_downgrade():
         sql = connection.exec_driver_sql
         sql('INSERT INTO duplicate_groups(id) VALUES (1)')
         sql("""INSERT INTO images(id,sha256,filename,width,height,group_id)
-               VALUES (1,'a','a',1,1,1),(2,'b','b',1,1,1)""")
+               VALUES (1,repeat('a',64),repeat('a',64)||'.jpg',1,1,1),(2,repeat('b',64),repeat('b',64)||'.jpg',1,1,1)""")
         sql("""INSERT INTO duplicate_word_lists(image_id,words,packed)
                VALUES (1,ARRAY[0,3145727],'unused'),(2,'{}','unused')""")
         command.upgrade(cfg, 'head')
@@ -112,8 +142,8 @@ def test_sqlite_import_preserves_json_values():
             CREATE TABLE duplicate_groups(id);
             INSERT INTO duplicate_groups VALUES (1);
             CREATE TABLE images(id,sha256,filename,width,height,group_id);
-            INSERT INTO images VALUES (1,'a','file',1,1,1);
-            INSERT INTO images VALUES (2,'b','file',1,1,1), (3,'c','file',1,1,1);
+            INSERT INTO images VALUES (1,printf('%064x',1),printf('%064x.jpg',1),1,1,1);
+            INSERT INTO images VALUES (2,printf('%064x',2),printf('%064x.jpg',2),1,1,1), (3,printf('%064x',3),printf('%064x.jpg',3),1,1,1);
             CREATE TABLE duplicate_checks(a,b,version,kind,outcome);
             INSERT INTO duplicate_checks VALUES (1,2,1,'whole','pending'), (1,3,1,'different','excluded');
             CREATE TABLE duplicate_word_lists(image_id,packed);

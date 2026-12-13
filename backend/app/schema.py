@@ -2,7 +2,7 @@ from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Computed, Date, DateTime, Double, ForeignKey, ForeignKeyConstraint, Identity,
-    Index, Integer, JSON, LargeBinary, Text, UniqueConstraint, text,
+    Index, Integer, JSON, LargeBinary, Text, TypeDecorator, UniqueConstraint, text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import JSONB
@@ -365,6 +365,17 @@ class Group(Base):
     color: Mapped[str | None] = mapped_column(Text)
 
 
+class SHA256(TypeDecorator):
+    impl = LargeBinary
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        return bytes.fromhex(value) if value is not None else None
+
+    def process_result_value(self, value, dialect):
+        return value.hex() if value is not None else None
+
+
 class Image(Base):
     __tablename__ = 'images'
     __table_args__ = (
@@ -372,15 +383,15 @@ class Image(Base):
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
-    sha256: Mapped[str] = mapped_column(Text)
-    filename: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(SHA256)
+    filename: Mapped[str] = mapped_column(Text, Computed("encode(sha256, 'hex') || '.jpg'", persisted=False))
     width: Mapped[int] = mapped_column(BigInteger)
     height: Mapped[int] = mapped_column(BigInteger)
     phash: Mapped[str | None] = mapped_column(Text)
     group_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('duplicate_groups.id'))
     detection: Mapped[str] = mapped_column(Text, server_default=text("'pending'"))
     error: Mapped[str | None] = mapped_column(Text)
-    hidden: Mapped[bool] = mapped_column(Boolean, server_default=text('false'))
+    hidden: Mapped[bool] = mapped_column(Boolean, Computed('trashed_at IS NOT NULL', persisted=False))
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=text(NOW))
     file_size: Mapped[int] = mapped_column(BigInteger, server_default=text('0'))
     image_used: Mapped[float | None] = mapped_column(Double)
@@ -390,9 +401,13 @@ class Image(Base):
     cache_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     original_failures: Mapped[int] = mapped_column(BigInteger, server_default=text('0'))
     original_lost: Mapped[bool] = mapped_column(Boolean, server_default=text('false'))
-    image_sha256: Mapped[str | None] = mapped_column(Text)
-    thumbnail_sha256: Mapped[str | None] = mapped_column(Text)
-    original_filename: Mapped[str | None] = mapped_column(Text)
+    display_sha256: Mapped[str | None] = mapped_column(SHA256)
+    image_sha256: Mapped[str | None] = mapped_column(SHA256, Computed(
+        "CASE WHEN display_mode='original' THEN sha256 ELSE display_sha256 END", persisted=False))
+    thumbnail_sha256: Mapped[str | None] = mapped_column(SHA256)
+    original_extension: Mapped[str | None] = mapped_column(Text)
+    original_filename: Mapped[str | None] = mapped_column(Text, Computed(
+        "encode(sha256, 'hex') || original_extension", persisted=False))
     trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     thumbnail_format: Mapped[str] = mapped_column(Text, server_default=text("'jpeg'"))
     display_mode: Mapped[str] = mapped_column(Text, server_default=text("'legacy'"))
@@ -448,8 +463,7 @@ class PendingFileDeletion(Base):
     __tablename__ = 'pending_file_deletions'
 
     path: Mapped[str] = mapped_column(Text, primary_key=True)
-    sha256: Mapped[str] = mapped_column(Text)
-    filename: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(SHA256)
 
 
 class PendingRestoreCheck(Base):
@@ -830,16 +844,17 @@ Index('feedback_submission_time', FeedbackSubmission.submitted_at, _table=Feedba
 Index('game_board_scope', GameBoard.game, GameBoard.filters, _table=GameBoard.__table__)
 Index('game_match_activity', text('touched DESC'), _table=GameMatch.__table__)
 Index('game_room_current', GameMatch.code, _table=GameMatch.__table__)
-Index('image_filename', Image.filename, _table=Image.__table__)
 Index('image_group', Image.group_id, _table=Image.__table__)
-Index('image_image_sha256', Image.image_sha256, _table=Image.__table__)
+Index('image_display_sha256', Image.display_sha256, postgresql_where=text('display_sha256 IS NOT NULL'), _table=Image.__table__)
 Index('image_jpeg_thumbnail', Image.id, postgresql_where=text("thumbnail_format='jpeg'"), _table=Image.__table__)
-Index('image_pending_backfill', Image.id, postgresql_where=text('hidden=false AND (image_sha256 IS NULL OR thumbnail_sha256 IS NULL OR original_filename IS NULL)'), _table=Image.__table__)
-Index('image_public_group', Image.group_id, text('file_size DESC'), Image.id, postgresql_where=text("hidden=false AND detection='done'"), _table=Image.__table__)
-Index('image_review_group', Image.group_id, text('file_size DESC'), Image.id, postgresql_where=text('hidden=false'), _table=Image.__table__)
+Index('image_pending_backfill', Image.id, postgresql_where=text("""trashed_at IS NULL AND
+    ((display_mode <> 'original' AND display_sha256 IS NULL) OR thumbnail_sha256 IS NULL
+     OR original_extension IS NULL)"""), _table=Image.__table__)
+Index('image_public_group', Image.group_id, text('file_size DESC'), Image.id, postgresql_where=text("trashed_at IS NULL AND detection='done'"), _table=Image.__table__)
+Index('image_review_group', Image.group_id, text('file_size DESC'), Image.id, postgresql_where=text('trashed_at IS NULL'), _table=Image.__table__)
 Index('image_thumbnail_sha256', Image.thumbnail_sha256, _table=Image.__table__)
-Index('image_trash', Image.hidden, Image.trashed_at, Image.id, _table=Image.__table__)
-Index('legacy_display', Image.id, postgresql_where=text("display_mode='legacy' AND hidden=false"), _table=Image.__table__)
+Index('image_trash', Image.trashed_at, Image.id, postgresql_where=text('trashed_at IS NOT NULL'), _table=Image.__table__)
+Index('legacy_display', Image.id, postgresql_where=text("display_mode='legacy' AND trashed_at IS NULL"), _table=Image.__table__)
 Index('one_active_monitor', text("((payload->>'monitor_id')::bigint)"), unique=True, postgresql_where=text("kind='monitor' AND status IN ('queued','running')"), _table=Task.__table__)
 Index('one_active_rematch', Task.image_id, unique=True, postgresql_where=text("kind='rematch' AND status IN ('queued','running')"), _table=Task.__table__)
 Index('one_active_restore', Task.image_id, unique=True, postgresql_where=text("kind='restore' AND status IN ('queued','running')"), _table=Task.__table__)

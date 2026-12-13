@@ -1,3 +1,5 @@
+from sqlalchemy import select
+from app.schema import Image as ImageRecord
 from postgres_fixture import fixture_sql
 import hashlib
 from io import BytesIO
@@ -15,17 +17,18 @@ from test_workflows import client, image
 
 def get_row(identifier):
     with db.connect() as conn:
-        return fixture_sql(conn, 'SELECT * FROM images WHERE id=%s', (identifier,)).fetchone()
+        return conn.execute(select(ImageRecord).where(ImageRecord.id == identifier)).fetchone()
 
 
-def legacy(hidden=False):
+def legacy(hidden=False, digest=None):
     with db.connect(True) as conn:
         identifier = image(conn, faces=False)
-        name = f'legacy-{identifier}.jpg'
+        digest = digest or f'{identifier:064x}'
+        name = digest + '.jpg'
         path = db.DATA / 'thumbs' / name
         Image.new('RGB', (40, 30), 'red').save(path)
-        fixture_sql(conn, 'UPDATE images SET filename=%s,thumbnail_sha256=%s,hidden=%s WHERE id=%s',
-                     (name, db.file_hash(path), hidden, identifier))
+        fixture_sql(conn, 'UPDATE images SET sha256=%s,thumbnail_sha256=%s,trashed_at=CASE WHEN %s THEN now() END WHERE id=%s',
+                     (bytes.fromhex(digest), bytes.fromhex(db.file_hash(path)), hidden, identifier))
     return get_row(identifier), path
 
 
@@ -82,24 +85,23 @@ os._exit(73)
 
 @pytest.mark.parametrize('source', ['original', 'mounted', 'display', 'thumbnail'])
 def test_source_priority_and_hidden_previews(client, tmp_path, monkeypatch, source):
-    row, old = legacy(hidden=True)
-    original = db.DATA / 'originals' / 'original.png'
     mounted = tmp_path / 'mounted.png'
-    display = db.DATA / 'images' / row['filename']
     geometry = {'original': (320, 640), 'mounted': (80, 20), 'display': (20, 80), 'thumbnail': (40, 30)}
+    Image.new('RGB', geometry['mounted']).save(mounted)
+    row, old = legacy(hidden=True, digest=db.file_hash(mounted) if source == 'mounted' else None)
+    original = db.DATA / 'originals' / (row['sha256'] + '.png')
+    display = db.DATA / 'images' / row['filename']
     exif = Image.Exif()
     exif[274] = 6
     if source == 'original':
         Image.new('RGB', (1280, 640)).save(original, exif=exif)
     else:
         original.write_bytes(b'broken')
-    Image.new('RGB', geometry['mounted']).save(mounted)
     if source != 'thumbnail':
         Image.new('RGB', geometry['display']).save(display)
     monkeypatch.setattr(importer, 'IMPORT', tmp_path)
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET original_filename=%s,sha256=%s WHERE id=%s',
-                     (original.name, db.file_hash(mounted) if source == 'mounted' else 'other', row['id']))
+        fixture_sql(conn, "UPDATE images SET original_extension='.png' WHERE id=%s", (row['id'],))
         fixture_sql(conn, 'INSERT INTO import_locations VALUES(%s,%s)', (row['id'], mounted.name))
         public = image(conn, faces=False)
         fixture_sql(conn, 'INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,%s,%s)', (row['id'], public, 'hidden'))
@@ -144,11 +146,9 @@ def test_import_writes_webp_without_worker(client, tmp_path):
 
 @pytest.mark.parametrize('action', ['restore', 'purge'])
 def test_concurrent_change_wins_over_migration(client, tmp_path, monkeypatch, action):
-    row, old = legacy(hidden=True)
     source = tmp_path / 'source.png'
     Image.new('RGB', (12, 22)).save(source)
-    with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET sha256=%s WHERE id=%s', (db.file_hash(source), row['id']))
+    row, old = legacy(hidden=True, digest=db.file_hash(source))
     monkeypatch.setattr(importer, 'IMPORT', tmp_path)
     encoded, resume = threading.Event(), threading.Event()
     encode = thumbnails.encode
@@ -173,7 +173,9 @@ def test_concurrent_change_wins_over_migration(client, tmp_path, monkeypatch, ac
         migration.join(10)
     assert not migration.is_alive()
     assert db.cleanup_deleted_files() == 0
-    assert not old.exists() and not old.with_suffix('.webp').exists()
+    assert not old.exists()
+    if action == 'purge':
+        assert not old.with_suffix('.webp').exists()
     if action == 'restore':
         current = get_row(row['id'])
         restored = old.parent / thumbnails.name(current)

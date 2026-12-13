@@ -30,10 +30,9 @@ def image(dbh, faces=True, date="2026-01-01T00:00:00Z", author="alice", group=No
         group or fixture_sql(dbh, "INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id").fetchone()[0]
     )
     i = fixture_sql(dbh,
-        "INSERT INTO images(sha256,filename,width,height,group_id,detection) VALUES(%s,%s,%s,%s,%s,%s) RETURNING id",
+        "INSERT INTO images(sha256,width,height,group_id,detection) VALUES(%s,%s,%s,%s,%s) RETURNING id",
         (
-            str(fixture_sql(dbh, "SELECT count(*) FROM images").fetchone()[0]),
-            "fixture.jpg",
+            fixture_sql(dbh, "SELECT coalesce(max(id),0)+1 FROM images").fetchone()[0].to_bytes(32),
             100,
             100,
             group,
@@ -75,7 +74,7 @@ def recycle(client, ids):
 
 
 def test_detection_tracks_image_speed_even_without_faces(client, monkeypatch):
-    (db.DATA / 'images' / 'fixture.jpg').touch()
+    (db.DATA / 'images' / f'{1:064x}.jpg').touch()
     clock = SimpleNamespace(monotonic=lambda: 10.0)
     monkeypatch.setattr(worker, "time", clock)
     with db.connect(True) as conn:
@@ -158,7 +157,7 @@ def test_rematch_tracks_face_progress_and_speed(client, monkeypatch, face_count)
 def test_redetect_refreshes_candidates_and_reconsiders_unlocked_labels(
     client, monkeypatch, scores, expected_match
 ):
-    (db.DATA / 'images' / 'fixture.jpg').touch()
+    (db.DATA / 'images' / f'{1:064x}.jpg').touch()
     embedding = np.array([1, 0] + [0] * 510, dtype="float32").tobytes()
     with db.connect(True) as conn:
         target = image(conn, faces=False)
@@ -688,7 +687,7 @@ def test_rematch_below_saved_threshold(client):
             fixture_sql(conn, 'UPDATE faces SET person_id=%s,candidates=%s,locked=%s,ignored=%s WHERE image_id=%s',
                         (person, jsonb([{'person_id': person, 'score': score}]), locked, ignored, target))
             if hidden:
-                fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (target,))
+                fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (target,))
         fixture_sql(conn, "INSERT INTO tasks(kind,image_id) VALUES('rematch',%s)", (targets[0],))
     running = worker.claim(('rematch',))
     assert client.post(endpoint).json() == {'images': 1}
@@ -749,7 +748,7 @@ def test_apply_matches_in_image_batches(client):
         for column in ['locked', 'ignored']:
             fixture_sql(conn, f'INSERT INTO faces(image_id,box,embedding,{column}) SELECT image_id,box,embedding,true FROM faces WHERE image_id=%s LIMIT 1', (targets[0],))
         hidden = image(conn)
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (hidden,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (hidden,))
         fixture_sql(conn, 'UPDATE faces SET candidates=%s', (jsonb([{'person_id': person, 'score': 0.5}]),))
     assert client.post(endpoint).json() == {'faces': 201, 'image_ids': targets[:200], 'has_more': True}
     assert client.post(endpoint).json() == {'faces': 1, 'image_ids': targets[200:], 'has_more': False}
@@ -896,7 +895,7 @@ def test_duplicate_split_memory_and_hidden_member(client):
     client.post("/api/v1/admin/duplicates", json={"a": a, "b": b, "action": "merge"})
     # A partially restored group may have both visible and trashed members.
     with db.connect(True) as conn:
-        fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (b,))
+        fixture_sql(conn, "UPDATE images SET trashed_at=now() WHERE id=%s", (b,))
     detail = client.get(f"/api/v1/gallery/{a}").json()
     assert len(detail["sources"]) == 1 and detail["source_count"] == 1
 
@@ -1139,7 +1138,7 @@ def test_reference_avatars_crop_selected_face_and_recover_legacy_uploads(client,
     assert client.get('/api/v1/people').json()[0]['avatar_reference_id'] is None
     photo = Image.new('RGB', (100, 100), 'blue')
     photo.paste('red', (50, 10, 70, 40))
-    photo.save(db.DATA / 'images' / 'fixture.jpg', quality=100)
+    photo.save(db.DATA / 'images' / f'{1:064x}.jpg', quality=100)
     with db.connect(True) as conn:
         image(conn)
         face = fixture_sql(conn, 'SELECT id FROM faces').fetchone()[0]
@@ -1188,23 +1187,22 @@ def test_recycle_preserves_records_and_other_groups(client):
         first = image(conn)
         second = image(conn, group=first)
         third = image(conn)
-        fixture_sql(conn, "UPDATE images SET filename='deleted.jpg' WHERE id=%s", (first,))
         fixture_sql(conn, 'INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,%s,%s)', (second, first, 'shared'))
         face = fixture_sql(conn, 'SELECT id FROM faces WHERE image_id=%s', (first,)).fetchone()[0]
         fixture_sql(conn, 'INSERT INTO duplicate_decisions(a,b,decision) VALUES(%s,%s,%s)', (first, second, 'separate'))
         fixture_sql(conn, "INSERT INTO tasks(kind,image_id) VALUES('detect',%s)", (first,))
     client.put(f'/api/v1/admin/faces/{face}', json={'person_id': person, 'revision': 0})
     client.post(f'/api/v1/admin/people/{person}/references', json={'face_id': face})
-    for relative in ('images/deleted.jpg', 'thumbs/deleted.jpg', 'originals/0.png'):
+    for relative in (f'images/{first:064x}.jpg', f'thumbs/{first:064x}.jpg', f'originals/{first:064x}.png'):
         (db.DATA / relative).write_bytes(b'delete me')
-    keep = db.DATA / 'images' / 'fixture.jpg'
+    keep = db.DATA / 'images' / f'{third:064x}.jpg'
     keep.write_bytes(b'keep me')
     response = recycle(client, [first, first])
     assert response.status_code == 200 and response.json()['deleted'] == 2
     assert set(response.json()['ids']) == {first, second}
     assert client.get('/api/v1/people').json()[0]['reference_count'] == 0
-    assert (db.DATA / 'thumbs/deleted.jpg').exists()
-    for relative in ('images/deleted.jpg', 'originals/0.png'):
+    assert (db.DATA / f'thumbs/{first:064x}.jpg').exists()
+    for relative in (f'images/{first:064x}.jpg', f'originals/{first:064x}.png'):
         assert not (db.DATA / relative).exists()
     assert keep.read_bytes() == b'keep me'
     with db.connect() as conn:
@@ -1281,7 +1279,7 @@ def test_image_delete_rolls_back_on_reference_update_failure(client, monkeypatch
         i = image(conn)
         face = fixture_sql(conn, 'SELECT id FROM faces').fetchone()[0]
     client.post(f'/api/v1/admin/people/{person}/references', json={'face_id':face})
-    asset = db.DATA/'images'/'fixture.jpg'
+    asset = db.DATA/'images'/f'{1:064x}.jpg'
     asset.write_bytes(b'original')
     def fail_schedule(conn):
         raise RuntimeError('simulate transaction failure')
@@ -1315,7 +1313,7 @@ def test_default_review_includes_all_unresolved_categories(client):
         fixture_sql(conn, 'UPDATE faces SET person_id=%s,locked=true WHERE image_id IN (%s,%s)', (person, confirmed, incomplete))
         fixture_sql(conn, 'UPDATE faces SET locked=true WHERE image_id=%s', (skipped,))
         fixture_sql(conn, 'UPDATE faces SET ignored=true,locked=true WHERE image_id=%s', (ignored,))
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (hidden,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (hidden,))
     expected = {unknown, automatic, no_faces, failed, pending, incomplete}
     assert {row['id'] for row in client.get('/api/v1/admin/images').json()} == expected
     assert {row['id'] for row in client.get('/api/v1/admin/images?state=review').json()} == expected
@@ -1507,7 +1505,7 @@ def test_worker_parallel_slots_and_order(client, monkeypatch):
 
 
 def test_cancel_detection_before_write(client, monkeypatch):
-    (db.DATA / 'images' / 'fixture.jpg').touch()
+    (db.DATA / 'images' / f'{1:064x}.jpg').touch()
     with db.connect(True) as conn:
         target = image(conn)
         task_id = db.schedule_detection(conn, target)
@@ -1597,7 +1595,7 @@ def test_representative_original_size(client):
         hidden = image(conn, group=group)
         fixture_sql(conn, "UPDATE images SET width=2000,file_size=10 WHERE id=%s", (first,))
         fixture_sql(conn, "UPDATE images SET file_size=20 WHERE id=%s", (second,))
-        fixture_sql(conn, "UPDATE images SET file_size=100,hidden=true WHERE id=%s", (hidden,))
+        fixture_sql(conn, "UPDATE images SET file_size=100,trashed_at=now() WHERE id=%s", (hidden,))
     assert client.get(f"/api/v1/gallery/{group}").json()["image_id"] == second
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE images SET file_size=20 WHERE id=%s", (first,))
@@ -1632,7 +1630,7 @@ def test_detail_sources_dimensions(client):
         second = image(conn, group=group)
         hidden = image(conn, group=group)
         fixture_sql(conn, "UPDATE images SET width=200 WHERE id=%s", (second,))
-        fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (hidden,))
+        fixture_sql(conn, "UPDATE images SET trashed_at=now() WHERE id=%s", (hidden,))
         fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,1,'extra')", (second,))
         fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,1,'repeat')", (second,))
         incomplete = fixture_sql(conn, "INSERT INTO posts(platform,post_key) VALUES('x','incomplete') RETURNING id").fetchone()[0]
@@ -1679,7 +1677,8 @@ def test_duplicate_review_follows_current_groups(client, monkeypatch, separate_f
         decide(left, other, 'separate')
         assert pending() == [(other, copy)]
     if automatic:
-        (db.DATA / 'images' / 'fixture.jpg').touch()
+        for identifier in (left, copy, other):
+            (db.DATA / 'images' / f'{identifier:064x}.jpg').touch()
         monkeypatch.setattr(importer, 'pair_match', lambda *_: importer.duplicate_vision.Match(['whole'], 1))
         importer.consider_pair(left, copy, config)
     else:
@@ -1704,7 +1703,7 @@ def test_duplicate_review_ranks_eligible_pairs_only(client):
     url = '/api/v1/admin/duplicates?decision=pending'
     assert [(row['a'], row['b']) for row in client.get(url).json()] == [(first, fourth)]
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (fourth,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (fourth,))
     assert [(row['a'], row['b']) for row in client.get(url).json()] == [(second, third)]
     assert client.post('/api/v1/admin/duplicates', json={'a': second, 'b': third, 'action': 'merge'}).status_code == 200
     assert client.get(url).json() == []
@@ -1796,7 +1795,8 @@ def test_duplicate_review_score_order_and_status_filters(client):
 ])
 def test_duplicate_threshold_classification(client, monkeypatch, score, phash, width, decision):
     from PIL import Image
-    Image.new('RGB', (100, 100), 'red').save(db.DATA / 'images' / 'fixture.jpg')
+    for identifier in (1, 2):
+        Image.new('RGB', (100, 100), 'red').save(db.DATA / 'images' / f'{identifier:064x}.jpg')
     with db.connect(True) as conn:
         a, b = image(conn), image(conn)
         fixture_sql(conn, "UPDATE images SET phash='0' WHERE id=%s", (a,))

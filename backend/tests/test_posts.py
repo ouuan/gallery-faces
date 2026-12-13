@@ -45,5 +45,5 @@ def test_same_photo_matching_and_visibility(client):
     assert client.get('/api/v1/posts?people=1,2&match=all').json()['items'] == []
     assert len(client.get('/api/v1/posts?people=1').json()['items']) == 1
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true')
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now()')
     assert client.get('/api/v1/posts').json()['items'] == []

@@ -20,8 +20,9 @@ def seed(size):
         fixture_sql(conn, 'CREATE TEMP TABLE samples(id BIGINT PRIMARY KEY) ON COMMIT DROP')
         fixture_sql(conn, 'INSERT INTO samples SELECT generate_series(1,%s)', (size,))
         fixture_sql(conn, 'INSERT INTO duplicate_groups SELECT id FROM samples WHERE id%%5<>0')
-        fixture_sql(conn, """INSERT INTO images(id,sha256,filename,width,height,group_id,detection,hidden,file_size)
-            SELECT id,lpad(to_hex(id),64,'0'),'sample.jpg',1200,800,id-(id%%5=0)::int,'done',(id%%20=1),id FROM samples""")
+        fixture_sql(conn, """INSERT INTO images(id,sha256,width,height,group_id,detection,trashed_at,file_size)
+            SELECT id,decode(lpad(to_hex(id),64,'0'),'hex'),1200,800,id-(id%%5=0)::int,'done',
+                   CASE WHEN id%%20=1 THEN now() END,id FROM samples""")
         fixture_sql(conn, """INSERT INTO posts(id,platform,post_key,author,url,published_at)
             SELECT id,'x',id::text,'u'||(id%%400),'https://x.com/u/status/'||id,
             timestamptz '2024-01-01 00:00+00' + (id%%800)*interval '1 day' FROM samples""")

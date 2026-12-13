@@ -19,9 +19,11 @@ BASE = '/api/v1/admin/review-packages'
 
 
 def seed(count=1):
-    Image.new('RGB', (100, 100)).save(db.DATA / 'images' / 'fixture.jpg')
     with db.connect(True) as conn:
-        return [image(conn) for _ in range(count)]
+        ids = [image(conn) for _ in range(count)]
+    for identifier in ids:
+        Image.new('RGB', (100, 100)).save(db.DATA / 'images' / f'{identifier:064x}.jpg')
+    return ids
 
 
 def completed_job(client, path):
@@ -110,6 +112,7 @@ def test_scope_rules_and_download_once(client):
     ids = seed(52)
     with db.connect(True) as conn:
         excluded = image(conn, author='different')
+    Image.new('RGB', (100, 100)).save(db.DATA / 'images' / f'{excluded:064x}.jpg')
     endpoint = '/api/v1/admin/settings'
     config = client.get(endpoint).json()
     assert client.put(endpoint, json={**config, 'agent_review_rules': '仅确认有视觉证据的人物'}).status_code == 200
@@ -156,8 +159,8 @@ def test_export_waits_for_references_and_concurrent_display_recovery(client, mon
         for identifier in (first, second, reference):
             source = sources[identifier] = tmp_path / f'input-{identifier}.png'
             Image.new('RGB', (100, 100), (identifier, 0, 0)).save(source)
-            fixture_sql(conn, '''UPDATE images SET filename=%s, original_filename=%s, sha256=%s, image_evicted=true,
-                original_evicted=true WHERE id=%s''', (f'{identifier}.jpg', source.name, db.file_hash(source), identifier))
+            fixture_sql(conn, '''UPDATE images SET original_extension='.png', sha256=%s, image_evicted=true,
+                original_evicted=true WHERE id=%s''', (bytes.fromhex(db.file_hash(source)), identifier))
         person = fixture_sql(conn, "INSERT INTO people(name) VALUES('Alice') RETURNING id").fetchone()[0]
         fixture_sql(conn, '''INSERT INTO reference_images(person_id,face_id,image_id,embedding,model_version)
             SELECT %s,id,image_id,embedding,model_version FROM faces WHERE image_id=%s''', (person, reference))
@@ -184,7 +187,8 @@ def test_export_waits_for_references_and_concurrent_display_recovery(client, mon
 def test_export_fails_if_required_display_cannot_be_recovered(client):
     identifier, = seed()
     with db.connect(True) as conn:
-        fixture_sql(conn, "UPDATE images SET filename='missing.jpg', image_evicted=true, original_lost=true WHERE id=%s", (identifier,))
+        (db.DATA / 'images' / f'{identifier:064x}.jpg').unlink()
+        fixture_sql(conn, "UPDATE images SET image_evicted=true, original_lost=true WHERE id=%s", (identifier,))
     batch = export(client, expected_status='failed')
     assert not list(packages.directory().glob(batch + '.*'))
 
@@ -298,13 +302,12 @@ def test_create_person_does_not_use_replacement_group(client):
 @pytest.mark.parametrize('encoding,extension', [('jpeg', '.jpg'), ('webp', '.webp')])
 def test_export_includes_group_review_evidence(client, encoding, extension):
     (identifier,) = seed()
-    Image.new('RGB', (32, 20)).save(db.DATA / 'thumbs' / ('fixture' + extension))
+    Image.new('RGB', (32, 20)).save(db.DATA / 'thumbs' / (f'{identifier + 1:064x}' + extension))
     with db.connect(True) as conn:
         group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (identifier,)).fetchone()[0]
         member = image(conn, author=None, group=group)
         fixture_sql(conn, 'UPDATE images SET thumbnail_format=%s WHERE id=%s', (encoding, member))
         missing = image(conn, group=group)
-        fixture_sql(conn, "UPDATE images SET filename='missing.jpg' WHERE id=%s", (missing,))
         fixture_sql(conn, "UPDATE images SET detection='failed',error='无法解码' WHERE id=%s", (identifier,))
         fixture_sql(conn, "INSERT INTO feedback(image_id,content) VALUES(%s, '请检查发布账号')", (member,))
         fixture_sql(conn, "INSERT INTO feedback(image_id,content,status) VALUES(%s, '旧反馈','resolved')", (member,))
@@ -575,7 +578,7 @@ def test_library_reference_conflicts_and_recycle(client):
     assert decide(client, recycle, scope_token=recycle['scope_token'])['applied']
     with db.connect(True) as conn:
         assert fixture_sql(conn, 'SELECT count(*) FILTER (WHERE hidden) FROM images').fetchone()[0] == 2
-        fixture_sql(conn, 'UPDATE images SET hidden=false WHERE id=%s', (identifier,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=NULL WHERE id=%s', (identifier,))
         image(conn, group=group)
     history = next(item for item in queue(client, 'accepted') if item['id'] == recycle['id'])
     assert history['member_ids'] == [identifier, member] and history['scope_token'] is None

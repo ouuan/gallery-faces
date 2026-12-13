@@ -107,7 +107,7 @@ def test_sources_feedback_grouped_without_changing_ownership(client):
     with db.connect(True) as conn:
         fixture_sql(conn, 'UPDATE faces SET locked=true')
         hidden = image(conn, group=group)
-        fixture_sql(conn, 'UPDATE images SET hidden=true,file_size=999 WHERE id=%s', (hidden,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now(),file_size=999 WHERE id=%s', (hidden,))
         post = fixture_sql(conn, 'SELECT post_id FROM sources WHERE image_id=%s', (small,)).fetchone()[0]
         fixture_sql(conn, 'INSERT INTO sources(image_id,post_id,media_key) VALUES(%s,%s,%s)', (large, post, 'shared'))
         fixture_sql(conn, 'UPDATE posts SET author=NULL WHERE id=%s', (post,))
@@ -280,7 +280,7 @@ def test_review_dates_match_active_member_sources_and_same_post(client):
         fixture_sql(conn, "UPDATE settings SET value='Asia/Shanghai' WHERE key='timezone'")
         fixture_sql(conn, "UPDATE posts SET published_at='2026-01-01T16:00:00Z' WHERE id IN (SELECT post_id FROM sources WHERE image_id=%s)", (small,))
         hidden = image(conn, date="2026-02-01T00:00:00Z", group=group)
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (hidden,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (hidden,))
         missing = image(conn, date=None)
     assert [row['id'] for row in listing(client, start='2026-01-02T00:00:00+08:00', end='2026-01-03T00:00:00+08:00')] == [large]
     assert listing(client, image_id=small, start='2026-01-02T00:00:00+08:00')[0]['id'] == large

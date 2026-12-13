@@ -20,8 +20,7 @@ RANDOM = '/api/v1/gallery/random'
 
 def photo(conn, **kwargs):
     identifier = image(conn, **kwargs)
-    name = f'{identifier}.jpg'
-    fixture_sql(conn, 'UPDATE images SET filename=%s WHERE id=%s', (name, identifier))
+    name = f'{identifier:064x}.jpg'
     Image.new('RGB', (100, 100), (identifier, 60, 90)).save(db.DATA / 'images' / name)
     return identifier
 
@@ -41,10 +40,10 @@ def test_direct_links_preserve_existing_relations(client, extension, mime):
         fixture_sql(conn, 'INSERT INTO duplicate_groups DEFAULT VALUES')
         identifier = photo(conn)
         group, = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (identifier,)).fetchone()
-        filename = f'{identifier}.{extension}'
-        fixture_sql(conn, 'UPDATE images SET filename=%s WHERE id=%s', (filename, identifier))
+        filename = f'{identifier:064x}.{extension}'
+        fixture_sql(conn, "UPDATE images SET display_mode='original', original_extension=%s WHERE id=%s", ('.' + extension, identifier))
     assert group != identifier
-    path = db.DATA / 'images' / filename
+    path = db.DATA / 'originals' / filename
     Image.new('RGB', (100, 100), 'blue').save(path)
     url = detail_url(group)
     subprocess.run(['exiftool', '-overwrite_original', '-XMP-dc:Relation=https://example.org/source',
@@ -65,14 +64,14 @@ def test_direct_links_preserve_existing_relations(client, extension, mime):
 def test_sized_draws_crop_selected_visible_faces_and_keep_daily_identity(client):
     with db.connect(True) as conn:
         identifier = photo(conn)
-        filename = f'{identifier}.png'
-        fixture_sql(conn, 'UPDATE images SET width=100, height=40, filename=%s', (filename,))
+        filename = f'{identifier:064x}.png'
+        fixture_sql(conn, "UPDATE images SET width=100, height=40, display_mode='original', original_extension='.png'")
         fixture_sql(conn, "INSERT INTO people(name) VALUES ('Alice'), ('Bob')")
         fixture_sql(conn, 'UPDATE faces SET person_id=1, box=ARRAY[75,10,10,10]')
         fixture_sql(conn, 'INSERT INTO faces(image_id,person_id,box,ignored) VALUES (%s,2,ARRAY[5,10,20,20],false), (%s,1,ARRAY[5,5,30,30],true)', (identifier, identifier))
     source = Image.new('RGBA', (100, 40), (200, 0, 0, 255))
     source.paste((0, 100, 200, 128), (50, 0, 100, 40))
-    path = db.DATA / 'images' / filename
+    path = db.DATA / 'originals' / filename
     source.save(path)
     for endpoint in (DAILY, RANDOM):
         link = endpoint + '/image'
@@ -105,7 +104,7 @@ def test_sized_draw_uses_available_thumbnail_and_scales_face_coordinates(client)
         identifier = photo(conn)
         fixture_sql(conn, 'UPDATE images SET width=1000, height=400, original_lost=true')
         fixture_sql(conn, 'UPDATE faces SET box=ARRAY[820,120,50,50]')
-    name = f'{identifier}.jpg'
+    name = f'{identifier:064x}.jpg'
     (db.DATA / 'images' / name).unlink()
     thumbnail = Image.new('RGB', (100, 40), 'red')
     thumbnail.paste('blue', (55, 0, 100, 40))
@@ -138,7 +137,7 @@ def test_rotation_persistence_and_bytes(client, monkeypatch):
         assert direct.headers['content-type'] == 'image/jpeg'
         assert direct.headers['cache-control'] == meta.headers['cache-control'] == 'no-store'
         assert relations(direct.content) == [detail_url(expected)]
-        assert client.get(meta.json()['image_url']).content == (db.DATA / 'images' / f'{expected}.jpg').read_bytes()
+        assert client.get(meta.json()['image_url']).content == (db.DATA / 'images' / f'{expected:064x}.jpg').read_bytes()
         assert meta.json()['group_id'] == expected
 
 
@@ -209,10 +208,10 @@ def test_unavailable_and_missing_media(client, monkeypatch):
         patch.setattr(main, 'pin_public', unavailable)
         assert client.get(DAILY + '/image').status_code == 503
     assert client.get(DAILY).json()['group_id'] == first
-    (db.DATA / 'images' / f'{first}.jpg').unlink()
+    (db.DATA / 'images' / f'{first:064x}.jpg').unlink()
     assert client.get(DAILY).json()['group_id'] == second
     with db.connect(True) as conn:
-        fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (second,))
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (second,))
     assert client.get(DAILY + '/image').status_code == 404
 
 

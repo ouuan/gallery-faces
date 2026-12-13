@@ -17,11 +17,11 @@ PUBLISHED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
 def seed(*, group=None, original=True, size=100, date="2026-01-01T00:00:00Z"):
     with db.connect(True) as conn:
         identifier = image(conn, group=group, date=date)
-        filename = f"photo-{identifier}.jpg"
-        original_filename = f"original-{identifier}.png" if original else None
+        filename = f"{identifier:064x}.jpg"
+        original_filename = f"{identifier:064x}.png" if original else None
         fixture_sql(conn,
-            "UPDATE images SET filename=%s,original_filename=%s,file_size=%s WHERE id=%s",
-            (filename, original_filename, size, identifier),
+            "UPDATE images SET original_extension=%s,file_size=%s WHERE id=%s",
+            (".png" if original else None, size, identifier),
         )
         group_id = fixture_sql(conn, "SELECT group_id FROM images WHERE id=%s", (identifier,)).fetchone()[0]
     (db.DATA / "images" / filename).write_bytes(f"display {identifier}".encode())
@@ -45,7 +45,7 @@ def test_download_public_representatives_original_fallback_and_deduplication(cli
     assert response.headers["cache-control"] == "no-store"
     assert "content-length" not in response.headers
     with ZipFile(io.BytesIO(response.content)) as archive:
-        assert archive.namelist() == [f"{group}-original-{representative}.png", f"{other_group}-photo-{second}.jpg"]
+        assert archive.namelist() == [f"{group}-{representative:064x}.png", f"{other_group}-{second:064x}.jpg"]
         assert archive.read(archive.namelist()[0]) == f"original {representative}".encode()
         assert archive.read(archive.namelist()[1]) == f"display {second}".encode()
         assert archive.testzip() is None
@@ -118,7 +118,7 @@ def test_download_uses_earliest_public_post_time(client, original):
     representative, _ = seed(group=group, size=200, original=original)
     with db.connect(True) as conn:
         hidden = image(conn, group=group, date="2020-01-01T00:00:00Z")
-        fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (hidden,))
+        fixture_sql(conn, "UPDATE images SET trashed_at=now() WHERE id=%s", (hidden,))
         pending = image(conn, group=group, date="2021-01-01T00:00:00Z")
         fixture_sql(conn, "UPDATE images SET detection='pending' WHERE id=%s", (pending,))
         image(conn, group=group, date="2022-01-01T00:00:00Z", author=None)
@@ -126,7 +126,7 @@ def test_download_uses_earliest_public_post_time(client, original):
     assert response.status_code == 200
     with ZipFile(io.BytesIO(response.content)) as archive:
         info, = archive.infolist()
-        filename = f"original-{representative}.png" if original else f"photo-{representative}.jpg"
+        filename = f"{representative:064x}.png" if original else f"{representative:064x}.jpg"
         assert info.filename == f"{group}-{filename}"
         assert info.date_time == (2024, 5, 6, 7, 8, 8)
         timestamp = int(datetime(2024, 5, 6, 7, 8, 9, tzinfo=timezone.utc).timestamp())
@@ -140,7 +140,7 @@ def test_download_rechecks_visibility_and_missing_files(client, unavailable):
     url = client.post("/api/v1/gallery/downloads", json={"group_ids": [other_group, group]}).json()["download_url"]
     with db.connect(True) as conn:
         if unavailable == "hidden":
-            fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (identifier,))
+            fixture_sql(conn, "UPDATE images SET trashed_at=now() WHERE id=%s", (identifier,))
         elif unavailable == "pending":
             fixture_sql(conn, "UPDATE images SET detection='pending' WHERE id=%s", (identifier,))
         elif unavailable == "source":
@@ -150,24 +150,22 @@ def test_download_rechecks_visibility_and_missing_files(client, unavailable):
             fixture_sql(conn, "DELETE FROM faces WHERE image_id=%s", (identifier,))
             fixture_sql(conn, "DELETE FROM images WHERE id=%s", (identifier,))
         else:
-            (db.DATA / "images" / f"photo-{identifier}.jpg").unlink()
-            (db.DATA / "originals" / f"original-{identifier}.png").unlink()
+            (db.DATA / "images" / f"{identifier:064x}.jpg").unlink()
+            (db.DATA / "originals" / f"{identifier:064x}.png").unlink()
     for response in [client.get(url), client.post("/api/v1/gallery/downloads", json={"group_ids": [group]})]:
         assert response.status_code == 404
         assert "content-disposition" not in response.headers
         assert response.headers["cache-control"] == "no-store"
 
 
-def test_missing_original_uses_display_and_colliding_names_are_unique(client):
+def test_missing_original_uses_display_and_preserves_group_prefixes(client):
     first, group = seed()
     second, other = seed(original=False)
-    (db.DATA / "originals" / f"original-{first}.png").unlink()
-    with db.connect(True) as conn:
-        fixture_sql(conn, "UPDATE images SET filename=%s WHERE id=%s", (f"photo-{first}.jpg", second))
+    (db.DATA / "originals" / f"{first:064x}.png").unlink()
     response = client.get(f"/api/v1/gallery/download.zip?groups={group},{other}")
     with ZipFile(io.BytesIO(response.content)) as archive:
-        assert archive.namelist() == [f"{group}-photo-{first}.jpg", f"{other}-photo-{first}.jpg"]
-        assert all(archive.read(name) == f"display {first}".encode() for name in archive.namelist())
+        assert archive.namelist() == [f"{group}-{first:064x}.jpg", f"{other}-{second:064x}.jpg"]
+        assert [archive.read(name) for name in archive.namelist()] == [f"display {i}".encode() for i in (first, second)]
 
 
 @pytest.mark.parametrize("groups", ["", "0", "-1", "1,,2", "abc", "1.1", "3-2", "1-200,202", "9223372036854775808", ",".join(["1"] * 201)])

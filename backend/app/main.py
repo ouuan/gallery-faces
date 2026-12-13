@@ -1570,10 +1570,14 @@ def conditional_file(request, path, *, headers, filename=None, media_type=None):
 def hash_media(request: Request, reads: MediaReads, variant: Literal["image", "thumbnail", "original"], digest: str, download: bool = False):
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         fail("图片不存在", 404)
-    column = getattr(model.Image, HASH_COLUMNS[variant])
+    image = model.Image
+    matches = getattr(image, HASH_COLUMNS[variant]) == digest
+    if variant == 'image':
+        matches = sa.or_(sa.and_(image.display_mode == 'original', image.sha256 == digest),
+                         sa.and_(image.display_mode != 'original', image.display_sha256 == digest))
     with connect() as db:
         order = (model.Image.id,) if variant == 'thumbnail' else (getattr(model.Image, variant + '_evicted'), model.Image.id)
-        rows = db.execute(sa.select(model.Image).where(column == digest, public_image(model.Image)).order_by(*order)).fetchall()
+        rows = db.execute(sa.select(image).where(matches, public_image(image)).order_by(*order)).fetchall()
     unavailable = None
     fallbacks = []
     for row in rows:
@@ -1589,7 +1593,7 @@ def hash_media(request: Request, reads: MediaReads, variant: Literal["image", "t
                 fallbacks.append((row, error))
             continue
         with connect() as db:
-            if not db.execute(sa.select(model.Image.id).where(model.Image.id == row['id'], column == digest, public_image(model.Image))).fetchone():
+            if not db.execute(sa.select(model.Image.id).where(model.Image.id == row['id'], matches, public_image(model.Image))).fetchone():
                 continue
         return conditional_file(request, path, headers={"Cache-Control": IMMUTABLE, "ETag": f'"{digest}"'}, filename=name if download or variant == "original" else None, media_type=media_type(row, variant))
     for row, error in fallbacks:

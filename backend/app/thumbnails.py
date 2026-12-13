@@ -94,18 +94,8 @@ def convert(row):
         if not current or any(current[key] != row[key] for key in ('sha256', 'filename', 'thumbnail_format', 'thumbnail_sha256')):
             return
         target = storage.DATA / 'thumbs' / filename(row['filename'], WRITE_FORMAT)
-        owner = db.execute(
-            sa.select(model.Image.thumbnail_sha256)
-            .where(model.Image.filename == row['filename'], model.Image.thumbnail_format == WRITE_FORMAT)
-            .limit(1)
-        ).fetchone()
-        if owner:
-            digest = storage.file_hash(target)
-            if owner['thumbnail_sha256'] != digest:
-                raise ValueError('Shared thumbnail does not match its recorded hash')
-        else:
-            with atomic_asset(target) as temporary:
-                temporary.write_bytes(data)
+        with atomic_asset(target) as temporary:
+            temporary.write_bytes(data)
         record(db, row['id'], row, digest)
 
 

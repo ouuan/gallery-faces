@@ -17,7 +17,7 @@ def migrate_one(identifier):
     if not source:
         return
     with importer.prepare_media(source, row['sha256'], thumbnail=False, calculate_phash=False,
-                                expected_display=row['image_sha256'], display_name=row['filename'], original_hint=original) as media, storage.connect(True) as db:
+                                expected_display=row['image_sha256'], original_hint=original) as media, storage.connect(True) as db:
         current = db.execute(sa.select(model.Image).where(model.Image.id == identifier)).fetchone()
         if not current or any(current[key] != row[key] for key in ('hidden', 'display_mode', 'sha256', 'original_filename', 'image_sha256')):
             return
@@ -34,8 +34,8 @@ def migrate_one(identifier):
             sa.update(model.Image)
             .values(
                 display_mode=media.mode,
-                image_sha256=media.display_hash,
-                original_filename=installed.name,
+                display_sha256=media.display_hash,
+                original_extension=installed.suffix,
                 image_evicted=False,
                 original_used=sa.case(
                     (sa.literal(frame).is_(True), model.Image.original_used),
