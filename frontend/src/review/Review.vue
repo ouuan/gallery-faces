@@ -31,6 +31,8 @@ import { useLibrary } from "../shared/store";
 import { useLatestRequest } from "../shared/use-latest-request";
 import { useStripThumbnails } from "./use-strip-thumbnails";
 import FeedbackPanel from "../gallery/FeedbackPanel.vue";
+import DetailDialogs from "../gallery/DetailDialogs.vue";
+import { detailEntryState } from "../gallery/detail-navigation";
 import FaceBoxEditor from "./FaceBoxEditor.vue";
 import PersonDetailsFields from "../people/PersonDetailsFields.vue";
 import { emptyGroup, personGroupPayload, type SelectedGroup } from "../people/person-groups";
@@ -39,6 +41,7 @@ import MatchScore from "../recognition/MatchScore.vue";
 const route = useRoute();
 const router = useRouter();
 const suggestionsView = computed(() => route.query.view === 'suggestions');
+const detailOpen = computed(() => Boolean(route.query.post || route.query.photo));
 const targetImage = computed(() => {
   const id = typeof route.query.image === "string" ? Number(route.query.image) : NaN;
   return Number.isSafeInteger(id) && id > 0 ? id : null;
@@ -234,7 +237,7 @@ useReviewShortcuts({
   arrowright: { run: () => moveImage(current.value + 1), enabled: () => current.value < images.value.length - 1 },
   c: { run: () => batchEdit(), enabled: () => !showDeleted.value && !actionsDisabled.value && pendingFaces.value.length > 0 },
   d: { run: () => deleteImages(actionIds.value), enabled: () => !selectedFaces.value.length && !showDeleted.value && state.value !== "trash" && !actionsDisabled.value },
-}, () => !suggestionsView.value && state.value !== "trash" && !!active.value && !navigationDisabled.value && !sourceEdit.value && !newPersonFace.value && moreFace.value === null);
+}, () => !suggestionsView.value && !detailOpen.value && state.value !== "trash" && !!active.value && !navigationDisabled.value && !sourceEdit.value && !newPersonFace.value && moreFace.value === null);
 const visibleFaces = computed<any[]>(() =>
   active.value?.faces.filter((face: any) => !face.ignored) ?? [],
 );
@@ -971,14 +974,16 @@ onMounted(load);
               :key="source.id"
               class="person-row"
             >
-              <span class="grow"
-                >{{ platformLabel(source.platform) }} ·
-                {{ store.publisherName(source) }} ·
-                {{ dateLabel(source.published_at) }}
-                <span v-if="source.image_ids?.length" class="hint source-members">图片 {{ source.image_ids.map((id: number) => "#" + id).join("、") }}</span></span
-              ><n-button @click="sourceEdit = { ...source }"
-                >补全 / 编辑</n-button
-              >
+              <span class="grow">
+                <router-link v-if="source.key" aria-haspopup="dialog"
+                  :to="{ query: { ...route.query, post: source.key }, state: detailEntryState(route) }">
+                  {{ platformLabel(source.platform) }} · {{ store.publisherName(source) }}
+                </router-link>
+                <span v-else>{{ platformLabel(source.platform) }} · {{ store.publisherName(source) }}</span>
+                · {{ dateLabel(source.published_at) }}
+                <span v-if="source.image_ids?.length" class="hint source-members">图片 {{ source.image_ids.map((id: number) => "#" + id).join("、") }}</span>
+              </span>
+              <n-button @click="sourceEdit = { ...source }">补全 / 编辑</n-button>
             </div>
           </section>
         </div>
@@ -986,6 +991,7 @@ onMounted(load);
     </div>
   </div>
   </div>
+  <DetailDialogs v-if="detailOpen" />
   <n-modal :show="!!newPersonFace" @update:show="!$event && closeNewPerson()">
     <div
       class="form-dialog"

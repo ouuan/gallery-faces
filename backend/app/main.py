@@ -1942,13 +1942,15 @@ def review_images(db, rows, *, grouped=False, game_ineligible=False):
             if missing:
                 item['incomplete_image_ids'].append(image_id)
 
-    links = (sa.select(owner.label('owner'), model.Image.id.label('image_id'), model.Post).select_from(model.Image)
+    visible = sa.select(model.PublicGroupPost.post_id).where(model.PublicGroupPost.post_id == model.Post.id).exists()
+    links = (sa.select(owner.label('owner'), model.Image.id.label('image_id'), model.Post, visible.label('visible')).select_from(model.Image)
              .join(model.Source, model.Source.image_id == model.Image.id).join(model.Post, model.Post.id == model.Source.post_id)
              .where(*scope).order_by(owner, model.Post.id, model.Image.id))
     for row in db.execute(links.distinct() if grouped else links):
         post = dict(row)
         sources = by_owner[post.pop('owner')]['sources']
         image_id = post.pop('image_id')
+        post['key'] = social.post_key(post) if post.pop('visible') else None
         del post['embed_id']
         if grouped:
             if not sources or sources[-1]['id'] != post['id']:
@@ -1962,6 +1964,7 @@ def review_images(db, rows, *, grouped=False, game_ineligible=False):
 class ReviewSource(BaseModel):
     model_config = {"extra": "allow"}
     id: int
+    key: str | None = Field(description="Gallery post key, or null when the post is not publicly visible.")
     image_ids: list[int] = Field(default_factory=list, description="Active group members associated with this post; empty for legacy single-image reads.")
 
 

@@ -4325,6 +4325,11 @@ export interface components {
             /** Id */
             id: number;
             /**
+             * Key
+             * @description Gallery post key, or null when the post is not publicly visible.
+             */
+            key: string | null;
+            /**
              * Image Ids
              * @description Active group members associated with this post; empty for legacy single-image reads.
              */

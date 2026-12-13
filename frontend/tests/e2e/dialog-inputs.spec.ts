@@ -101,9 +101,11 @@ test('a resized multiline input leaves the source dialog actions reachable', asy
   await page.setViewportSize({ width: 568, height: 320 });
   await page.route('**/api/v1/admin/images?**', route => route.fulfill({ json: [{
     id: 1, width: 800, height: 600, detection: 'done', faces: [],
-    sources: [{ id: 1, platform: 'x', author: 'fixture', author_name: '', published_at: null, url: 'https://x.com/fixture/status/1', post_text: '' }],
+    sources: [{ id: 1, key: null, platform: 'x', author: 'fixture', author_name: '', published_at: null, url: 'https://x.com/fixture/status/1', post_text: '' }],
   }] }));
   await page.goto('/admin/review?state=all');
+  await expect(page.getByText('X · fixture')).toBeVisible();
+  await expect(page.locator('.review-sources a')).toHaveCount(0);
   await page.getByRole('button', { name: '补全 / 编辑' }).click();
   const dialog = page.getByRole('dialog', { name: '编辑来源' });
   const text = dialog.getByLabel('正文');

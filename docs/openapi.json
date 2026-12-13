@@ -13450,6 +13450,18 @@
             "type": "integer",
             "title": "Id"
           },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key",
+            "description": "Gallery post key, or null when the post is not publicly visible."
+          },
           "image_ids": {
             "items": {
               "type": "integer"
@@ -13462,7 +13474,8 @@
         "additionalProperties": true,
         "type": "object",
         "required": [
-          "id"
+          "id",
+          "key"
         ],
         "title": "ReviewSource"
       },

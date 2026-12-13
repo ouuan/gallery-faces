@@ -102,6 +102,17 @@ def test_member_face_problems_do_not_change_representative(client, state):
     assert listing(client) == []
 
 
+def test_review_sources_link_to_visible_posts(client):
+    small, large, group, _, _ = seed()
+    with db.connect(True) as conn:
+        fixture_sql(conn, "UPDATE posts SET url='https://example.com/archived' WHERE id=%s", (large,))
+        image(conn, group=group, date=None)
+    sources = listing(client, 'all')[0]['sources']
+    assert [source['key'] for source in sources] == [f'x:{small}', f'x:record:{large}', None]
+    for source in sources[:2]:
+        assert client.get('/api/v1/posts/' + source['key']).json()['url'] == source['url']
+
+
 def test_sources_feedback_grouped_without_changing_ownership(client):
     small, large, group, _, _ = seed()
     with db.connect(True) as conn:

@@ -1,6 +1,6 @@
 import { test, expect, type Page, type Route } from '@playwright/test';
 
-const source = { id: 10, platform: 'x', author: 'fixture', published_at: '2026-01-01', url: 'https://x.com/fixture/status/1', image_ids: [1, 2] };
+const source = { id: 10, key: 'x:1', platform: 'x', author: 'fixture', published_at: '2026-01-01', url: 'https://x.com/fixture/status/1', image_ids: [1, 2] };
 function group(id = 2) {
   return { id, group_id: 10, member_ids: id === 2 ? [1, 2] : [1, 2, 4], member_count: id === 2 ? 2 : 3,
     incomplete_image_ids: [1], width: 800, height: 600, detection: 'done', pending_feedback_count: 2,
@@ -62,6 +62,35 @@ test('member links resolve to one group, with all sources and paginated feedback
   await expect(gallery).toHaveAttribute('href', '/?photo=20');
   await page.getByRole('button', { name: '上一张', exact: true }).click();
   await expect(page).toHaveURL(/image=2/);
+});
+
+test('source and photo dialogs preserve the current review and unsaved choice', async ({ page }) => {
+  const picture = { id: 10, image_id: 2, width: 800, height: 600, people: [], image_url: '/api/v1/media/2', thumbnail_url: '/api/v1/media/thumb/2' };
+  await defaults(page, async (route, url) => {
+    const path = decodeURIComponent(url.pathname);
+    if (path.endsWith('/admin/images')) await route.fulfill({ json: [group(), second] });
+    else if (path.endsWith('/posts/x:1')) await route.fulfill({ json: { ...source, post_text: '来源正文', coauthors: [], images: [picture] } });
+    else if (path.endsWith('/gallery/10')) await route.fulfill({ json: { ...picture, sources: [source], source_count: 1, faces: [] } });
+    else return false;
+    return true;
+  });
+  const review = '/admin/review?state=all&image=2';
+  await page.goto(review);
+  const choice = page.getByRole('radio', { name: /人物8/ });
+  await page.locator('.face-review label').filter({ has: choice }).click();
+  await page.getByRole('link', { name: 'X · fixture' }).click();
+  const post = page.getByRole('dialog', { name: '帖子详情' });
+  await expect(post).toContainText('来源正文');
+  await page.keyboard.press('ArrowRight');
+  await post.getByRole('link', { name: '查看照片 1' }).click();
+  const photo = page.getByRole('dialog', { name: '照片详情' });
+  await expect(photo.getByAltText('当前照片')).toBeVisible();
+  await page.goBack();
+  await expect(post).toContainText('来源正文');
+  await post.getByRole('button', { name: '关闭全部弹窗' }).click();
+  await expect(page).toHaveURL(review);
+  await expect(post).toBeHidden();
+  await expect(choice).toBeChecked();
 });
 
 test('a changed representative rejects an old edit, preserves the choice, then refreshes the same group', async ({ page }) => {
