@@ -344,17 +344,26 @@ def test_startup_only_checks_registered_restores_once(client, tmp_path, monkeypa
 
     monkeypatch.setattr(db.os, 'scandir', count_scans)
     db.init()
-    assert len(scans) == 1
+    assert not scans
     assert db.cleanup_deleted_files() == 0
     assert not (db.DATA / "images" / row["filename"]).exists()
-    assert list(originals.iterdir()) == [originals / (db.file_hash(active) + '.png')]
+    assert set(originals.iterdir()) == {originals / (db.file_hash(active) + '.png'), originals / (row['sha256'] + '.other.png')}
     assert (db.DATA / 'thumbs' / db.thumbnails.name(row)).exists()
     scans.clear()
     db.init()
     assert not scans
 
 
-def test_recovery_leaves_new_checks_for_next_scan(client, monkeypatch):
+def test_original_candidates(client):
+    originals = db.DATA / 'originals'
+    for suffix in ('.jpeg', '.jpg', '.png'):
+        (originals / ('abc' + suffix)).touch()
+    for name, expected in [('abc.jpeg', ['abc.jpeg', 'abc.jpg']), ('abc.png', ['abc.png']),
+                           (None, ['abc.jpg', 'abc.png', 'abc.jpeg'])]:
+        assert [p.name for p in db.existing_originals(dict(sha256='abc', original_filename=name))] == expected
+
+
+def test_recovery_leaves_new_checks_for_next_startup(client, monkeypatch):
     with db.connect(True) as conn:
         first, second = image(conn), image(conn)
         fixture_sql(conn, 'INSERT INTO pending_restore_checks VALUES (%s)', (first,))
@@ -362,16 +371,16 @@ def test_recovery_leaves_new_checks_for_next_scan(client, monkeypatch):
             conn, 'UPDATE images SET hidden=true, trashed_at=now() WHERE id=%s RETURNING xmin::text', (first,)
         ).fetchone()[0]
 
-    scandir = db.os.scandir
+    existing = db.existing_originals
 
-    def hide_second_during_scan(directory):
+    def hide_second_during_check(row):
         with db.connect(True) as conn:
             fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (second,))
             fixture_sql(conn, 'INSERT INTO pending_restore_checks VALUES (%s)', (second,))
-        return scandir(directory)
+        return existing(row)
 
     with db.connect(True) as conn, monkeypatch.context() as patch:
-        patch.setattr(db.os, 'scandir', hide_second_during_scan)
+        patch.setattr(db, 'existing_originals', hide_second_during_check)
         db.recover_hidden_files(conn)
 
     with db.connect(True) as conn:

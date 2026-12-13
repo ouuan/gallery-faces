@@ -43,7 +43,7 @@ from . import account_management, download_accounts
 from .feed_scope import ImportScope, effective_scope
 from .importer import validate_url, safe_directory
 from .vision import MODEL_VERSION, Vision, candidates, models_ready, validate_embedding
-from .db import schedule_detection, active_reference
+from .db import schedule_detection, active_reference, existing_originals
 from .task_queue import Subtype, Tier
 from .trash import require_active, require_active_face
 from . import duplicate_alignment, duplicate_review
@@ -1615,7 +1615,7 @@ def media(image_id: int, reads: MediaReads, thumbnail: bool = False, download: b
     row = public_row(image_id)
     variant = 'thumbnail' if thumbnail else download_variant(row) if download else 'image'
     if download and not thumbnail and not row['original_filename'] and not row['original_lost']:
-        original = next((DATA / 'originals').glob(row['sha256'] + '.*'), None)
+        original = next(existing_originals(row), None)
         if original:
             return FileResponse(original, filename=original.name)
     actual, path, current = pin_public(reads, row, variant)

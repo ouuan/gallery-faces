@@ -145,7 +145,8 @@ def restore_file(task, path):
         return True
     if not path.is_file() or storage.file_hash(path) != row['sha256']:
         return False
-    with prepare_media(path, row['sha256'], refresh=True, calculate_phash=False) as media, storage.connect(True) as db:
+    hint = storage.DATA / 'originals' / row['original_filename'] if row['original_filename'] else None
+    with prepare_media(path, row['sha256'], refresh=True, calculate_phash=False, original_hint=hint) as media, storage.connect(True) as db:
         db.execute(sa.text('LOCK TABLE pending_file_deletions IN SHARE ROW EXCLUSIVE MODE'))
         current = db.execute(sa.select(model.Task).where(model.Task.id == task['id'])).fetchone()
         if not current or current["cancel_requested"] or current["status"] != "running":

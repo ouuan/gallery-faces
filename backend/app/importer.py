@@ -21,7 +21,7 @@ from . import duplicate_alignment, duplicate_index, duplicate_vision
 from .metadata import metadata, validate_url, source_image, save_source, in_date_range, publisher_blocked
 
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".avif"}
-SUFFIXES = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp', 'AVIF': '.avif'}
+SUFFIXES = storage.ORIGINAL_SUFFIXES
 
 
 @contextmanager

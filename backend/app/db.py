@@ -90,6 +90,27 @@ def init():
         backfill_media_hashes()
 
 
+ORIGINAL_SUFFIXES = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp', 'AVIF': '.avif'}
+
+
+def existing_originals(image):
+    digest = image['sha256']
+    name = image['original_filename']
+    # Older restores could publish the other JPEG suffix before committing.
+    if name in (digest + '.jpg', digest + '.jpeg'):
+        names = (name, digest + ('.jpg' if name.endswith('.jpeg') else '.jpeg'))
+    elif name and name.startswith(digest + '.') and name[len(digest):] in ORIGINAL_SUFFIXES.values():
+        names = (name,)
+    else:
+        names = [digest + suffix for suffix in (*ORIGINAL_SUFFIXES.values(), '.jpeg')]
+        if name and name.startswith(digest + '.') and Path(name).name == name:
+            names.insert(0, name)
+    for candidate in names:
+        path = DATA / 'originals' / candidate
+        if path.is_file():
+            yield path
+
+
 def recover_hidden_files(db):
     pending = db.connection.scalars(sa.select(model.PendingRestoreCheck.image_id)).all()
     if not pending:
@@ -98,7 +119,7 @@ def recover_hidden_files(db):
     hidden = {
         row['sha256']: row
         for row in db.execute(
-            sa.select(model.Image.id, model.Image.sha256, model.Image.filename,
+            sa.select(model.Image.id, model.Image.sha256, model.Image.filename, model.Image.original_filename,
                       model.Image.trashed_at.is_(None).label('missing_time'))
             .where(model.Image.id == checked, model.Image.hidden)
         )
@@ -110,15 +131,8 @@ def recover_hidden_files(db):
             .where(model.Image.id == sa.any_(sa.bindparam('ids', missing_times, type_=sa.ARRAY(sa.BigInteger))),
                    model.Image.hidden, model.Image.trashed_at.is_(None))
         )
-    originals = {}
-    if hidden:
-        with os.scandir(DATA / 'originals') as entries:
-            for entry in entries:
-                digest, separator, _ = entry.name.partition('.')
-                if separator and digest in hidden:
-                    originals.setdefault(digest, []).append(Path(entry.path))
-    for digest, row in hidden.items():
-        paths = originals.get(digest, ())
+    for row in hidden.values():
+        paths = list(existing_originals(row))
         if paths or (DATA / 'images' / row['filename']).exists():
             queue_image_cleanup(db, row, paths)
     db.execute(
@@ -175,7 +189,7 @@ def backfill_media_hashes(batch_size=100):
                         else:
                             db.execute(sa.update(model.Image).where(model.Image.id == row['id']).values({column: digest}))
                 if row["original_filename"] is None:
-                    original = next((p for p in sorted((DATA / "originals").glob(row["sha256"] + ".*")) if p.is_file()), None)
+                    original = next(existing_originals(row), None)
                     if original:
                         db.execute(sa.update(model.Image).values(original_filename=original.name).where(model.Image.id == row['id']))
                     else:
@@ -237,7 +251,7 @@ def queue_image_cleanup(db, image, originals=None, *, thumbnail=False):
     paths = [display] if 'display_mode' not in image.keys() or image['display_mode'] != 'original' or display.exists() else []
     if thumbnail:
         paths.extend(DATA / 'thumbs' / thumbnails.filename(image['filename'], encoding) for encoding in thumbnails.FORMATS)
-    paths.extend((DATA / "originals").glob(image["sha256"] + ".*") if originals is None else originals)
+    paths.extend(existing_originals(image) if originals is None else originals)
     queue_file_cleanup(db, image, paths)
 
 

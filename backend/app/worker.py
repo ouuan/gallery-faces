@@ -405,7 +405,7 @@ def _import_task(task, attempt=None):
 def restore_task(task):
     from . import importer
     from .trash import restore_file
-    from .db import queue_image_cleanup
+    from .db import existing_originals, queue_image_cleanup
     import shutil
 
     with connect() as db:
@@ -439,7 +439,7 @@ def restore_task(task):
         db.execute(sa.update(model.Task).values(stage='查找原文件', total=1).where(model.Task.id == task['id']))
         db.execute(pg_insert(model.PendingRestoreCheck).values(image_id=row['id']).on_conflict_do_nothing())
     try:
-        for path in (DATA / "originals").glob(row["sha256"] + ".*"):
+        for path in existing_originals(row):
             if restore_file(task, path):
                 return
         payload = task["payload"]
