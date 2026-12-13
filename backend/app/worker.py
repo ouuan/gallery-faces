@@ -6,6 +6,7 @@ import threading
 import math
 from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 import json
 import subprocess
 import sys
@@ -866,6 +867,21 @@ def recover_tasks():
         )
 
 
+def cleanup_completed_tasks(batch_size=1000):
+    task = model.Task
+    expired = (
+        sa.select(task.id)
+        .where(task.kind.in_(['detect', 'rematch']), task.status == 'done',
+               task.finished_at < sa.func.statement_timestamp() - timedelta(days=7))
+        .order_by(task.id)
+        .limit(batch_size)
+        .with_for_update(skip_locked=True)
+    )
+    with connect() as db:
+        deleted = db.execute(sa.delete(task).where(task.id.in_(expired))).rowcount
+    return deleted == batch_size
+
+
 def worker_concurrency():
     value = os.environ.get("WORKER_CONCURRENCY", "auto")
     if value != "auto":
@@ -932,6 +948,7 @@ def run_worker(stop, limits, min_idle):
     ):
         running = {compute: set(), io: set()}
         next_schedule = 0.0
+        next_task_cleanup = 0.0
         while not stop.is_set():
             if limits and time.monotonic() >= next_clean and (cleaning is None or cleaning.done()):
                 if cleaning is not None:
@@ -943,6 +960,9 @@ def run_worker(stop, limits, min_idle):
                 schedule_due()
                 cleanup_ready()
                 next_schedule = time.monotonic() + 30
+            if time.monotonic() >= next_task_cleanup:
+                full_batch = cleanup_completed_tasks()
+                next_task_cleanup = time.monotonic() + (1 if full_batch else 3600)
             for executor, limit, kinds in (
                 (compute, concurrency, ("recognition", "detect", "rematch")),
                 (io, 1, ("download", "import", "restore", "monitor", "avatar", "credential_test")),

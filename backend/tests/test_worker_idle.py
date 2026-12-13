@@ -76,6 +76,25 @@ def test_idle_release_and_resume(monkeypatch, kind, timeout, arrival):
     assert releases == (expected if timeout == "300" else [])
 
 
+def test_task_cleanup_schedule(monkeypatch):
+    ticks = iter([0, 0.5, 1, 3600, 3601])
+    clock = SimpleNamespace(now=next(ticks))
+    calls = []
+
+    def cleanup():
+        calls.append(clock.now)
+        return len(calls) == 1
+
+    stop = SimpleNamespace(is_set=lambda: clock.now is None, wait=lambda _: setattr(clock, 'now', next(ticks, None)))
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(worker, 'claim', lambda _: None)
+    monkeypatch.setattr(worker, 'cleanup_deleted_files', lambda: None)
+    monkeypatch.setattr(worker, 'cleanup_completed_tasks', cleanup)
+    monkeypatch.setenv('WORKER_IDLE_TIMEOUT_SECONDS', '0')
+    worker.run_worker(stop, None, 0)
+    assert calls == [0, 1, 3601]
+
+
 def test_shutdown_skips_idle_release(monkeypatch):
     import threading
 
@@ -92,3 +111,4 @@ def test_shutdown_skips_idle_release(monkeypatch):
 def isolate_scheduler(monkeypatch):
     from app import monitors
     monkeypatch.setattr(monitors, 'schedule_due', lambda: None)
+    monkeypatch.setattr(worker, 'cleanup_completed_tasks', lambda: False)

@@ -11,6 +11,36 @@ def record(client):
     return client.get("/api/v1/admin/tasks").json()["items"][0]
 
 
+def test_cleanup_completed_tasks(database):
+    with db.connect() as conn:
+        fixture_sql(conn, """
+            INSERT INTO tasks(kind, status, created_at, finished_at)
+            SELECT kind, status, now() - interval '10 days', now() - age
+            FROM (VALUES
+                ('detect', 'done', interval '7 days 1 minute'),
+                ('rematch', 'done', interval '8 days'),
+                ('detect', 'done', interval '6 days 23 hours 59 minutes'),
+                ('rematch', 'done', NULL),
+                ('detect', 'failed', interval '8 days'),
+                ('rematch', 'cancelled', interval '8 days'),
+                ('import', 'done', interval '8 days')
+            ) AS history(kind, status, age)
+        """)
+
+    assert worker.cleanup_completed_tasks(batch_size=1)
+    with db.connect() as conn:
+        assert fixture_sql(conn, "SELECT count(*) FROM tasks").fetchone()[0] == 6
+    assert not worker.cleanup_completed_tasks()
+    with db.connect() as conn:
+        remaining = fixture_sql(conn, """
+            SELECT kind, status, finished_at < now() - interval '7 days' FROM tasks ORDER BY id
+        """).fetchall()
+    assert remaining == [
+        ('detect', 'done', False), ('rematch', 'done', None), ('detect', 'failed', True),
+        ('rematch', 'cancelled', True), ('import', 'done', True),
+    ]
+
+
 @pytest.mark.parametrize("outcome", ["done", "failed", "cancelled"])
 def test_task_finish_time_and_retry(client, ready_accounts, monkeypatch, outcome):
     task_id = client.post("/api/v1/admin/import", json={"urls": ["https://x.com/alice"]}).json()[0]["task_id"]
