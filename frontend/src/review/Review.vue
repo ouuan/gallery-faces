@@ -255,8 +255,7 @@ function toggleDeleted() {
 }
 const reviewIssues = computed(() => {
   const image = active.value;
-  if (!image || !["review", "all", "image", "hidden"].includes(state.value))
-    return [];
+  if (!image) return [];
   const issues: string[] = [];
   if (image.detection === "pending") issues.push("等待检测");
   if (image.detection === "failed") issues.push("检测失败");
