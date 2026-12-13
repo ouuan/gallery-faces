@@ -235,6 +235,7 @@ def test_hidden_members_recover_and_cleanup_idempotently(client, tmp_path, monke
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE images SET group_id=(SELECT group_id FROM images WHERE id=%s) WHERE id=%s", (first, second))
         fixture_sql(conn, "UPDATE images SET hidden=true WHERE id=%s", (first,))
+        fixture_sql(conn, 'INSERT INTO pending_restore_checks VALUES (%s)', (first,))
     db.init()
     db.cleanup_deleted_files()
     db.init()
@@ -319,12 +320,14 @@ def test_cleanup_serializes_with_restore_commit(client, tmp_path, monkeypatch):
     assert not (db.DATA / "images" / row["filename"]).exists()
 
 
-def test_startup_checks_untracked_restores_once(client, tmp_path, monkeypatch):
+def test_startup_only_checks_registered_restores_once(client, tmp_path, monkeypatch):
     identifier, path, _ = photo(tmp_path, monkeypatch)
     other, _, _ = photo(tmp_path, monkeypatch, '2', 'blue')
     _, active, _ = photo(tmp_path, monkeypatch, '3', 'green')
     assert recycle(client, [identifier, other]).status_code == 200
     with db.connect(True) as conn:
+        assert not fixture_sql(conn, 'SELECT 1 FROM pending_restore_checks').fetchone()
+        fixture_sql(conn, 'INSERT INTO pending_restore_checks VALUES (%s)', (identifier,))
         row = fixture_sql(conn, "SELECT * FROM images WHERE id=%s", (identifier,)).fetchone()
     # Simulate a process exit after writing files but before committing activation.
     with importer.prepare_media(path, row['sha256']) as prepared, db.connect(True):
@@ -354,6 +357,7 @@ def test_startup_checks_untracked_restores_once(client, tmp_path, monkeypatch):
 def test_recovery_leaves_new_checks_for_next_scan(client, monkeypatch):
     with db.connect(True) as conn:
         first, second = image(conn), image(conn)
+        fixture_sql(conn, 'INSERT INTO pending_restore_checks VALUES (%s)', (first,))
         version = fixture_sql(
             conn, 'UPDATE images SET hidden=true, trashed_at=now() WHERE id=%s RETURNING xmin::text', (first,)
         ).fetchone()[0]
@@ -363,6 +367,7 @@ def test_recovery_leaves_new_checks_for_next_scan(client, monkeypatch):
     def hide_second_during_scan(directory):
         with db.connect(True) as conn:
             fixture_sql(conn, 'UPDATE images SET hidden=true WHERE id=%s', (second,))
+            fixture_sql(conn, 'INSERT INTO pending_restore_checks VALUES (%s)', (second,))
         return scandir(directory)
 
     with db.connect(True) as conn, monkeypatch.context() as patch:
