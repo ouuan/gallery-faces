@@ -31,7 +31,7 @@ const scopeGroup = ref<number | null>(null);
 const rows = ref<Candidate[]>([]);
 const status = computed(() => {
   const query = route.query.decision;
-  if (query === undefined) return scopedImage.value === null ? 'pending' : 'all';
+  if (query === undefined) return 'pending';
   const value = Array.isArray(query) ? query[0] : query;
   return statusOptions.find(option => option.value === value)?.value ?? 'all';
 });

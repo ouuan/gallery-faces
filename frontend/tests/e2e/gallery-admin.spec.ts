@@ -107,6 +107,9 @@ test("photo management link requires a session and opens the displayed image", a
   }
   await page.getByRole("link", { name: "审核重复图片" }).click();
   await expect(page.getByText("图片 #501 及同组版本")).toBeVisible();
+  await expect(page.locator("#duplicate-status")).toContainText("待审核");
+  await page.getByRole("button", { name: "查看此图全部状态" }).click();
+  await expect(page.getByText("此图及同组版本暂无重复判断")).toBeVisible();
   await page.goBack();
   await expect(page.getByRole("dialog", { name: "照片详情" })).toBeVisible();
   await page.getByRole("link", { name: "管理此图片" }).click();
