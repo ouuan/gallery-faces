@@ -1,11 +1,11 @@
 import type { Person } from '../api/api';
+import { groupPeople, type PeopleGroup } from '../people/person-groups';
 
-export function coloredTeams(people: Person[], groups: { id: number; name: string; color?: string | null }[]) {
-  return groups.filter(group => group.color).map(group => ({ ...group,
-    members: people.filter(person => person.groups.some(item => item.id === group.id)).map(person => person.id),
-  })).filter(group => group.members.length);
+export function coloredTeams(people: Person[], groups: PeopleGroup[]) {
+  return groupPeople(people, groups).filter(group => group.color);
 }
 
-export function teamMembers(teams: { members: number[] }[]) {
-  return [...new Set(teams.flatMap(team => team.members))].sort((left, right) => left - right);
+export function teamMembers(teams: { members: Person[] }[]) {
+  const ids = teams.flatMap(team => team.members.map(person => person.id));
+  return [...new Set(ids)].sort((left, right) => left - right);
 }

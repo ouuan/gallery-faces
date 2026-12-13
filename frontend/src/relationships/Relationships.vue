@@ -46,14 +46,19 @@ const requests = useLatestRequest();
 const people = computed(() => new Map(data.value.nodes.map(node => [node.id, node])));
 const person = computed(() => people.value.get(focus.value ?? -1));
 const ranked = computed(() => data.value.edges.filter(edge => focus.value === null || edge.first === focus.value || edge.second === focus.value).sort(byScore));
-const options = computed(() => [...data.value.nodes].sort((left, right) => right.photos - left.photos).map(node => ({ value: node.id, label: node.name })));
 const groupedOptions = computed(() => peopleOptions(library.people.filter(member => people.value.has(member.id)), library.groups));
-const useGroups = computed(() => groupedOptions.value.length > 1 && !groupedOptions.value.some(group => group.children.length === people.value.size));
+const coveringGroup = computed(() => groupedOptions.value.find(group => group.children.length === people.value.size));
+const useGroups = computed(() => groupedOptions.value.length > 1 && !coveringGroup.value);
+const options = computed(() => {
+  const group = coveringGroup.value;
+  if (group && group.value !== 'group:0') return group.children.map(child => ({ value: child.personId, label: child.label }));
+  return [...data.value.nodes].sort((left, right) => right.photos - left.photos).map(node => ({ value: node.id, label: node.name }));
+});
 const palette = computed(() => groupColors(library.groups, library.dark));
 const memberships = computed(() => {
   const manual = new Set(library.groups.filter(group => group.color).map(group => group.id));
   return new Map(library.people.map(member => {
-    const groups = [...member.groups].sort((a, b) => a.id - b.id);
+    const groups = member.groups;
     const colored = groups.filter(group => manual.has(group.id));
     return [member.id, { primary: colored[0] ?? groups[0], groups, colored, ids: new Set(groups.map(group => group.id)) }];
   }));

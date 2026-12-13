@@ -48,6 +48,11 @@ test("independent member and group ordering survives reload", async ({ page }, t
   await expect(button("排序")).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await button("分组").click();
+  await page.locator(".person-row").filter({ hasText: "排序一组" }).getByText("编辑").click();
+  await page.getByRole("dialog").locator(".n-base-selection").click();
+  await expect(page.locator(".n-base-select-option").filter({ hasText: /^排序/ })).toHaveText(["排序乙", "排序甲"]);
+  await page.keyboard.press("Escape");
+  await button("取消").click();
   await button("排序").click();
   const grip = page.locator(".order-row").filter({ hasText: "排序二组" }).locator(".grip");
   const box = (await grip.boundingBox())!;

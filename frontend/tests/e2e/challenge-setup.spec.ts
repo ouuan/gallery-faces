@@ -75,6 +75,27 @@ test('quick setup shares rules with the full editor and unions overlapping color
   await expect(quickTab).toHaveAttribute('aria-selected', 'true');
 });
 
+test('quick setup uses each team’s member order without changing filter IDs', async ({ guests }) => {
+  const page = guests[0]!;
+  await page.route('**/api/v1/groups', async route => {
+    const response = await route.fetch();
+    const groups = await response.json();
+    groups[1].person_ids = [3, 2];
+    await route.fulfill({ response, json: [groups[1], groups[0], groups[2]] });
+  });
+  for (const path of ['/face-game', '/history-quiz']) {
+    await page.goto(path + '?people=2-3');
+    await expect(page.locator('.team-options strong')).toHaveText(['二组', '一组']);
+    await page.getByRole('button', { name: '选择人物' }).click();
+    await expect(page.locator('.team-options button')).toHaveText(['人3', '人2']);
+    await page.getByRole('button', { name: '选用整组' }).click();
+    await expect(page).toHaveURL(/people=2-3(?:&|$)/);
+    await page.goto(path + '?people=1-2');
+    await page.getByRole('button', { name: '选择人物' }).click();
+    await expect(page.locator('.team-options button')).toHaveText(['人1', '人2']);
+  }
+});
+
 test('quick setup restores a partial selection on reload and selects the whole group on return', async ({ guests }) => {
   const page = guests[0]!;
   await page.goto('/face-game');

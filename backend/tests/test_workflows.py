@@ -1688,6 +1688,21 @@ def test_detail_sources_dimensions(client):
     assert detail["sources"][1]["images"] == [{"image_id": second, "width": 200, "height": 100}]
 
 
+def test_duplicate_review_orders_names_by_face_center_per_image(client):
+    with db.connect(True) as conn:
+        first, second = image(conn, faces=False), image(conn, faces=False)
+        fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.9)", (first, second))
+        fixture_sql(conn, "INSERT INTO people(name,name_ja) VALUES('A','a'),('B','b'),('ignored',NULL)")
+        for target, person, x, width in [(first, 1, 0, 90), (first, 2, 20, 10), (first, 2, 80, 10),
+                                         (first, 3, 0, 10), (second, 1, 0, 10), (second, 2, 30, 10)]:
+            fixture_sql(conn, "INSERT INTO faces(image_id,person_id,box,ignored) VALUES(%s,%s,%s,%s)",
+                        (target, person, [x, 0, width, 10], person == 3))
+    pair, = client.get('/api/v1/admin/duplicates').json()
+    left, right = pair['images']
+    assert [p['name'] for p in left['people']] == ['B', 'A']
+    assert [p['name_ja'] for p in right['people']] == ['a', 'b']
+
+
 def test_duplicate_sources_open_the_corresponding_posts(client):
     with db.connect(True) as conn:
         first, second = image(conn), image(conn)

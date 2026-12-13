@@ -862,15 +862,19 @@ def visible_members(db, group_id):
     ).fetchall()
 
 
-def gallery_labels(db, ids):
+def gallery_labels(db, ids, *, include_name_ja=False):
     labels = {identifier: {} for identifier in ids}
+    columns = [model.Person.id, model.Person.name]
+    if include_name_ja:
+        columns.append(model.Person.name_ja)
     for face in db.execute(
-        sa.select(model.Face.image_id, model.Person.id, model.Person.name)
+        sa.select(model.Face.image_id, *columns)
         .join(model.Person, model.Person.id == model.Face.person_id)
         .where(~model.Face.ignored, model.Face.image_id.in_(ids))
         .order_by(model.Face.image_id, model.Face.box[1] + model.Face.box[3] / 2.0, model.Face.id),
     ):
-        labels[face['image_id']][face['id']] = dict(id=face['id'], name=face['name'])
+        person = dict(face)
+        labels[person.pop('image_id')][person['id']] = person
     return {identifier: list(people.values()) for identifier, people in labels.items()}
 
 
@@ -2919,16 +2923,9 @@ def duplicates(
                 pair['overlap_rects'] = record['rects'] if record else None
         ids = sorted({pair[key] for pair in result for key in ('a', 'b')})
         if ids:
-            images = {row['id']: dict(row, people=[], sources=[]) for row in db.execute(sa.select(model.Image).where(model.Image.id.in_(ids)))}
-            for row in db.execute(
-                sa.select(model.Face.image_id, model.Person)
-                .join(model.Person, model.Person.id == model.Face.person_id)
-                .where(model.Face.image_id.in_(ids), ~model.Face.ignored)
-                .distinct()
-                .order_by(model.Face.image_id, model.Person.id)
-            ):
-                person = dict(row)
-                images[person.pop('image_id')]['people'].append(person)
+            labels = gallery_labels(db, ids, include_name_ja=True)
+            images = {row['id']: dict(row, people=labels[row['id']], sources=[])
+                      for row in db.execute(sa.select(model.Image).where(model.Image.id.in_(ids)))}
             for row in db.execute(
                 sa.select(model.Source.image_id, model.Post)
                 .join(model.Post, model.Post.id == model.Source.post_id)

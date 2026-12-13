@@ -43,6 +43,12 @@ const store = useLibrary(),
   newGroup = ref(emptyGroup()),
   baseline = ref("");
 const peopleGroups = computed(() => groupPeople(store.people, store.groups));
+const memberOptions = computed(() => {
+  const members = peopleGroups.value.find(group => group.id === groupEdit.value?.id)?.members ?? [];
+  const ids = new Set(members.map(person => person.id));
+  return [...members, ...store.people.filter(person => !ids.has(person.id))]
+    .map(person => ({ label: person.name, value: person.id }));
+});
 const draft = ref<ReturnType<typeof groupPeople> | null>(null);
 const visibleGroups = computed(() => draft.value?.filter(group => group.members.length) ?? peopleGroups.value);
 const canSort = computed(() => tab.value === "groups" ? store.groups.length > 1
@@ -532,7 +538,7 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
             v-model:value="groupEdit.person_ids"
             multiple
             filterable
-            :options="store.people.map((p) => ({ label: p.name, value: p.id }))"
+            :options="memberOptions"
         /></label>
         <div class="form-actions">
           <n-button @click="groupEdit = null">取消</n-button

@@ -34,7 +34,7 @@ const roundLabel = (value: number) => value === -1 ? '一命' : value === 0 ? '�
 const roundSettings = (value: number) => ({ round_limit: Math.max(0, value), single_life: value === -1, allow_late_join: value !== -1 });
 const selectedTeams = computed(() => {
   const members = new Set(filter.value.people);
-  const matches = teams.value.filter(team => team.members.every(member => members.has(member)));
+  const matches = teams.value.filter(team => team.members.every(member => members.has(member.id)));
   const preferred = matches.filter(team => preferredTeams.value.includes(team.id));
   if (teamMembers(preferred).length === members.size) return preferred;
   return teamMembers(matches).length === members.size ? matches : [];
@@ -43,11 +43,10 @@ const memberTeamId = ref<number>();
 const memberTeam = computed(() => teams.value.find(team => team.id === memberTeamId.value));
 const partialTeam = computed(() => {
   if (selectedTeams.value.length || !filter.value.people.length) return;
-  const matches = teams.value.filter(team => filter.value.people.every(person => team.members.includes(person)));
+  const matches = teams.value.filter(team => filter.value.people.every(id => team.members.some(member => member.id === id)));
   return matches.find(team => preferredTeams.value.includes(team.id)) ?? matches[0];
 });
 const selectableTeam = computed(() => selectedTeams.value.length === 1 ? selectedTeams.value[0] : undefined);
-const memberOptions = computed(() => library.people.filter(person => person.groups.some(group => group.id === memberTeamId.value)));
 const peopleLabel = computed(() => selectedTeams.value.length ? `${selectedTeams.value.length} 个分组`
   : filter.value.people.length ? `自选 ${filter.value.people.length} 人` : '不限人物');
 const allTeamsSelected = computed(() => teams.value.length > 0 && selectedTeams.value.length === teams.value.length);
@@ -156,7 +155,7 @@ onMounted(async () => {
           <button type="button" class="text-button" @click="toggleAll">{{ (memberTeam ? filter.people.length === memberTeam.members.length : allTeamsSelected) ? '取消全选' : '全选' }}</button>
           <button v-if="memberTeam || selectableTeam" type="button" class="text-button" @click="toggleMemberView">{{ memberTeam ? '选用整组' : '选择人物' }}</button>
         </span></legend>
-        <div v-if="memberTeam" class="team-options" :style="{ '--team-color': memberTeam.color ?? undefined }"><button v-for="person in memberOptions" :key="person.id" type="button" :aria-pressed="filter.people.includes(person.id)" @click="toggleMember(person.id)">
+        <div v-if="memberTeam" class="team-options" :style="{ '--team-color': memberTeam.color ?? undefined }"><button v-for="person in memberTeam.members" :key="person.id" type="button" :aria-pressed="filter.people.includes(person.id)" @click="toggleMember(person.id)">
           <span>{{ person.name }}</span><Check :size="17" aria-hidden="true" />
         </button></div>
         <div v-else class="team-options"><button v-for="team in teams" :key="team.id" type="button" :aria-pressed="selectedTeams.some(item => item.id === team.id)" :style="{ '--team-color': team.color ?? undefined }" @click="selectTeam(team.id)">

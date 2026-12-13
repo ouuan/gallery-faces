@@ -4,11 +4,14 @@ import { groupColors } from '../../src/people/group-colors';
 for (const scenario of [
   { name: 'only an automatic group in common', left: [1, 2], right: [1, 3], expected: 0, sharedNames: '组1' },
   { name: 'a shared explicit color after an automatic group', left: [1, 2], right: [1, 3, 2], expected: 2, sharedNames: '组1、组2' },
+  { name: 'two shared manual colors in display order', left: [3, 2], right: [3, 2], expected: 3, sharedNames: '组3、组2' },
+  { name: 'two shared automatic colors in display order', left: [4, 1], right: [4, 1], expected: 4, sharedNames: '组4、组1' },
+  { name: 'multiple shared automatic groups and different manual colors', left: [4, 1, 2], right: [4, 1, 3], expected: 0, sharedNames: '组4、组1' },
   { name: 'only one person with an explicit color', left: [1, 2], right: [1], expected: 1, sharedNames: '组1' },
   { name: 'no shared groups', left: [2], right: [3], expected: 0, sharedNames: '' },
 ]) {
   test(`styles relationship edges with ${scenario.name}`, async ({ page }) => {
-    const groups = [null, '#aa3344', '#3355aa'].map((color, index) => ({ id: index + 1, name: `组${index + 1}`, color }));
+    const groups = [null, '#aa3344', '#3355aa', null].map((color, index) => ({ id: index + 1, name: `组${index + 1}`, color }));
     const people = [scenario.left, scenario.right].map((ids, index) => ({
       id: index + 1, name: `人物${index + 1}`, photos: 10, groups: ids.map(id => groups[id - 1]),
     }));
@@ -19,6 +22,12 @@ for (const scenario of [
         ? { nodes: people, edges: [{ first: 1, second: 2, score: 1, photos: 1, duos: 1, posts: 1 }] } : [] });
     });
     await page.goto('/relationships');
+    for (const person of people) {
+      const primary = person.groups.find(group => group.color) ?? person.groups[0];
+      const node = page.locator('.node').filter({ hasText: person.name });
+      await expect(node.locator('title')).toHaveText(`${person.name} · ${primary.name} · 10 张`);
+      await expect(node.locator('circle').last()).toHaveAttribute('fill', groupColors(groups, false).get(primary.id)!);
+    }
     const line = page.locator('line.ink');
     const groupLabel = scenario.sharedNames ? `共同分组：${scenario.sharedNames}` : '';
     await expect(page.locator('.edge title')).toHaveText(`人物1 × 人物2 · 1 张${groupLabel ? ` · ${groupLabel}` : ''}`);
@@ -28,6 +37,19 @@ for (const scenario of [
     else await expect(line).toHaveAttribute('stroke-dasharray', '5 4');
   });
 }
+
+test('flat relationship search follows the covering group’s order', async ({ page }) => {
+  const group = { id: 1, name: '组1', person_ids: [2, 1] };
+  const nodes = [1, 2].map(id => ({ id, name: `人物${id}`, photos: 10 - id, groups: [group] }));
+  await page.route('**/api/v1/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({ json: path.endsWith('/people') ? nodes : path.endsWith('/groups') ? [group]
+      : path.endsWith('/relationships') ? { nodes, edges: [] } : [] });
+  });
+  await page.goto('/relationships');
+  await page.locator('.person-picker .n-base-selection').click();
+  await expect(page.locator('.n-base-select-option')).toHaveText(['人物2', '人物1']);
+});
 
 test('stores the focused person in the URL and restores it on reload', async ({ page }) => {
   const nodes = [
