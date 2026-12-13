@@ -97,6 +97,10 @@ def import_sqlite(source, destination):
         if set(columns) != sqlite_columns:
             raise ValueError(f'Unrecognized SQLite columns in {name}: {sorted(sqlite_columns - set(columns))}')
         projection = ','.join(map(quote, columns))
+        if name in ('groups', 'person_groups') and 'display_order' not in columns:
+            order = 'group_id, person_id' if name == 'person_groups' else 'id'
+            projection += f',row_number() OVER (ORDER BY {order})'
+            columns.append('display_order')
         if name in INSERTION_ORDER:
             projection += ',rowid'
             columns.append('insertion_order')

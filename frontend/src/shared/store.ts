@@ -1,4 +1,5 @@
 import { ja } from "./locale";
+import type { PeopleGroup } from "../people/person-groups";
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
 import {
@@ -34,7 +35,7 @@ function cachedList<T>(read: () => Promise<T>, apply: (result: T) => void) {
 }
 export const useLibrary = defineStore("library", () => {
   const people = ref<Person[]>([]),
-    groups = ref<{ id: number; name: string; name_ja?: string | null; color?: string | null }[]>([]),
+    groups = ref<PeopleGroup[]>([]),
     publisherCandidates = ref<PublisherCandidate[]>([]),
     siteTitle = ref("Gallery Faces"),
     theme = ref(localStorage.getItem("theme") || "system"),
@@ -68,7 +69,10 @@ export const useLibrary = defineStore("library", () => {
       if (index < 0) groups.value.push(group);
       else groups.value[index] = group;
     }
-    groups.value.sort((left, right) => left.id - right.id);
+    groups.value.sort((a, b) => (a.display_order ?? a.id) - (b.display_order ?? b.id));
+    const rank = new Map(groups.value.map((group, index) => [group.id, index]));
+    for (const person of people.value)
+      person.groups.sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
   }
   function applyPerson(result: { person?: Person; groups?: Group[] }) {
     mergeGroups(result.groups);

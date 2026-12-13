@@ -3,12 +3,13 @@ import { t } from "../shared/locale";
 import { cloneVNode, computed, type VNode } from "vue";
 import { NCascader, type CascaderOption } from "naive-ui";
 import type { Person } from "../api/api";
+import type { PeopleGroup } from "./person-groups";
 import { peopleOptions, pickerIndex } from "./people-cascader";
 
 const props = withDefaults(defineProps<{
   modelValue: string[];
   people: Person[];
-  groups: { id: number; name: string }[];
+  groups: PeopleGroup[];
   extraGroups?: { label: string; value: string; children: { label: string; value: string }[] }[];
 }>(), { extraGroups: () => [] });
 const emit = defineEmits<{ "update:modelValue": [value: string[]] }>();

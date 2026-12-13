@@ -575,6 +575,78 @@
         }
       }
     },
+    "/api/v1/admin/groups/order": {
+      "put": {
+        "summary": "Order Groups",
+        "operationId": "order_groups_api_v1_admin_groups_order_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupOrder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/people/order": {
+      "put": {
+        "summary": "Order People",
+        "operationId": "order_people_api_v1_admin_people_order_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PeopleOrder"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/people": {
       "post": {
         "summary": "Create Person",
@@ -9821,6 +9893,22 @@
         ],
         "title": "GroupNameJa"
       },
+      "GroupOrder": {
+        "properties": {
+          "group_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Group Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "group_ids"
+        ],
+        "title": "GroupOrder"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -10997,6 +11085,27 @@
         ],
         "title": "Matches"
       },
+      "MemberOrder": {
+        "properties": {
+          "group_id": {
+            "type": "integer",
+            "title": "Group Id"
+          },
+          "person_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Person Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "group_id",
+          "person_ids"
+        ],
+        "title": "MemberOrder"
+      },
       "MemberResult": {
         "properties": {
           "id": {
@@ -11355,6 +11464,22 @@
           "matrix"
         ],
         "title": "PairAlignment"
+      },
+      "PeopleOrder": {
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/MemberOrder"
+            },
+            "type": "array",
+            "title": "Groups"
+          }
+        },
+        "type": "object",
+        "required": [
+          "groups"
+        ],
+        "title": "PeopleOrder"
       },
       "PersonFromFaceInput": {
         "properties": {

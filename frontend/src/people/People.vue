@@ -18,7 +18,8 @@ import {
   NAlert,
   useMessage,
 } from "naive-ui";
-import { Plus, UserRound } from "@lucide/vue";
+import { ArrowDownUp, Plus, UserRound } from "@lucide/vue";
+import OrderList from "./OrderList.vue";
 import { useLibrary } from "../shared/store";
 import PersonAvatar from "./PersonAvatar.vue";
 import { useLatestRequest } from "../shared/use-latest-request";
@@ -42,6 +43,44 @@ const store = useLibrary(),
   newGroup = ref(emptyGroup()),
   baseline = ref("");
 const peopleGroups = computed(() => groupPeople(store.people, store.groups));
+const draft = ref<ReturnType<typeof groupPeople> | null>(null);
+const visibleGroups = computed(() => draft.value?.filter(group => group.members.length) ?? peopleGroups.value);
+const canSort = computed(() => tab.value === "groups" ? store.groups.length > 1
+  : peopleGroups.value.some(group => group.id !== 0 && group.members.length > 1));
+const orderPayload = computed(() => {
+  if (!draft.value) return null;
+  if (tab.value === "groups") return {
+    group_ids: draft.value.map(group => group.id),
+  } satisfies components["schemas"]["GroupOrder"];
+  return {
+    groups: draft.value.map(group => ({
+      group_id: group.id, person_ids: group.members.map(person => person.id),
+    })),
+  } satisfies components["schemas"]["PeopleOrder"];
+});
+const initialOrder = ref("");
+const orderChanged = computed(() => !!draft.value && JSON.stringify(orderPayload.value) !== initialOrder.value);
+
+function startSorting() {
+  const members = new Map(peopleGroups.value.map(group => [group.id, group.members]));
+  draft.value = store.groups.map(group => ({ ...group, members: [...(members.get(group.id) ?? [])] }));
+  initialOrder.value = JSON.stringify(orderPayload.value);
+}
+
+async function saveOrder() {
+  if (!orderChanged.value || saving.value) return;
+  saving.value = true;
+  try {
+    const result = await send(`/admin/${tab.value}/order`, orderPayload.value, "PUT");
+    store.mergeGroups(result.groups);
+    draft.value = null;
+    message.success("排序已保存");
+  } catch (e) {
+    message.error((e as Error).message);
+  } finally {
+    saving.value = false;
+  }
+}
 const palette = computed(() => groupColors(store.groups, store.dark));
 const expandedGroups = ref<number[]>([]);
 const references = ref<{ id: number }[]>([]),
@@ -89,7 +128,7 @@ const formState = () =>
     upload.value?.token,
     selectedFace.value,
   ]);
-const dirty = computed(() => editing.value && formState() !== baseline.value);
+const dirty = computed(() => orderChanged.value || (editing.value && formState() !== baseline.value));
 function open(person?: Person) {
   referencesRequest.cancel();
   referencesLoading.value = false;
@@ -179,12 +218,11 @@ async function saveGroup() {
     const draft = groupEdit.value;
     const result = await send(`/admin/groups/${draft.id}`, draft, "PUT");
     const group = result.group ?? { id: draft.id, name: draft.name.trim(), name_ja: draft.name_ja, color: draft.color };
-    store.mergeGroups([group]);
     for (const person of store.people) {
       person.groups = person.groups.filter(item => item.id !== group.id);
       if (draft.person_ids.includes(person.id)) person.groups.push(group);
-      person.groups.sort((left, right) => left.id - right.id);
     }
+    store.mergeGroups([group]);
     groupEdit.value = null;
   } catch (e) {
     message.error((e as Error).message);
@@ -238,9 +276,18 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
 <template>
   <n-tabs v-model:value="tab" type="line">
     <template #suffix>
-      <n-button type="primary" @click="open()"><template #icon><Plus /></template>添加人物</n-button>
+      <div v-if="draft" class="order-actions">
+        <n-button :disabled="saving" @click="draft = null">取消</n-button>
+        <n-button type="primary" :disabled="!orderChanged" :loading="saving" @click="saveOrder">保存排序</n-button>
+      </div>
+      <div v-else class="order-actions">
+        <n-button :disabled="!canSort || deletingPerson !== null" @click="startSorting">
+          <template #icon><ArrowDownUp :size="18" /></template>排序
+        </n-button>
+        <n-button type="primary" @click="open()"><template #icon><Plus :size="18" /></template>添加人物</n-button>
+      </div>
     </template>
-    <n-tab-pane name="people">
+    <n-tab-pane name="people" :disabled="!!draft && tab !== 'people'">
       <template #tab><button type="button" class="people-tab" :aria-pressed="tab === 'people'">人物</button></template>
       <div v-if="!store.people.length" class="empty-state">
       <UserRound :size="40" />
@@ -249,7 +296,7 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
       <n-button @click="open()">添加第一位人物</n-button>
     </div>
     <n-collapse v-else v-model:expanded-names="expandedGroups" display-directive="if">
-      <n-collapse-item v-for="group in peopleGroups" :key="group.id" :name="group.id">
+      <n-collapse-item v-for="group in visibleGroups" :key="group.id" :name="group.id">
         <template #header="{ collapsed }">
           <h2 class="grow">
             <button type="button" class="group-toggle" :aria-expanded="!collapsed"
@@ -260,6 +307,11 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
           </h2>
         </template>
         <div :id="`people-group-${group.id}`">
+          <OrderList v-if="draft" v-model="group.members" :disabled="saving" v-slot="{ item }">
+            <PersonAvatar :reference-id="item.avatar_reference_id" :name="item.name" />
+            <strong class="order-name">{{ item.name }}</strong>
+          </OrderList>
+          <template v-else>
           <div v-for="person in group.members" :key="person.id" class="person-row">
             <PersonAvatar :reference-id="person.avatar_reference_id" :name="person.name" />
             <div class="grow">
@@ -281,15 +333,22 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
               :aria-label="`删除人物 ${person.name}`" :loading="deletingPerson === person.id"
               :disabled="deletingPerson !== null" @click="removePerson(person)">删除</n-button>
           </div>
+          </template>
         </div>
       </n-collapse-item>
     </n-collapse>
     </n-tab-pane>
-    <n-tab-pane name="groups">
+    <n-tab-pane name="groups" :disabled="!!draft && tab !== 'groups'">
       <template #tab><button type="button" class="people-tab" :aria-pressed="tab === 'groups'">分组</button></template>
       <p v-if="!store.groups.length" class="empty-state">
       暂无分组。可在人物编辑中直接新建
     </p>
+    <OrderList v-if="draft" v-model="draft" :disabled="saving" v-slot="{ item }">
+      <i class="group-swatch" :style="{ background: palette.get(item.id) }" aria-hidden="true" />
+      <strong class="order-name">{{ item.name }}</strong>
+      <span class="group-count">{{ item.members.length }} 人</span>
+    </OrderList>
+    <template v-else>
     <div v-for="g in store.groups" :key="g.id" class="person-row">
       <i class="group-swatch" :style="{ background: palette.get(g.id) }" aria-hidden="true" /><strong class="grow">{{ g.name }}</strong
       ><span
@@ -301,7 +360,7 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
         @click="
           groupEdit = {
             ...g,
-            person_ids: store.people
+            person_ids: g.person_ids?.slice() ?? store.people
               .filter((p) => p.groups.some((x) => x.id === g.id))
               .map((p) => p.id),
           }
@@ -309,6 +368,7 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
         >编辑</n-button
       ><n-button @click="removeGroup(g)">删除</n-button>
     </div>
+    </template>
     </n-tab-pane>
   </n-tabs>
   <n-modal :show="editing" @update:show="!$event && close()"
@@ -484,6 +544,11 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
 </template>
 
 <style scoped>
+.order-actions { display: flex; gap: 8px; }
+@media (max-width: 359px) {
+  .order-actions :deep(.n-button__icon) { display: none; }
+}
+.order-name { flex: 1; min-width: 0; margin: 0 10px; }
 .selected-tags {
   @apply flex flex-wrap gap-1.5;
 }
@@ -509,7 +574,7 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
   border-width: 4px;
   background: rgba(36, 94, 199, 0.25);
 }
-.people-tab { border: 0; padding: 0; color: inherit; background: none; font: inherit; }
+.people-tab { min-height: 40px; border: 0; padding: 0; color: inherit; background: none; font: inherit; }
 .group-toggle {
   display: flex;
   align-items: center;

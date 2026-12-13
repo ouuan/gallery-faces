@@ -17,6 +17,25 @@ def test_upgraded_schema_matches_models():
         command.check(config(connection))
 
 
+def test_people_order_upgrade_and_deletion():
+    with postgres_schema(), engine().begin() as connection:
+        cfg = config(connection)
+        command.downgrade(cfg, '0017')
+        sql = connection.exec_driver_sql
+        sql("INSERT INTO groups(id,name) VALUES (7,'B'), (2,'A')")
+        sql("INSERT INTO people(id,name) VALUES (5,'Y'), (1,'X')")
+        sql("INSERT INTO person_groups(person_id,group_id) VALUES (5,2),(1,2),(5,7)")
+        command.upgrade(cfg, 'head')
+        assert sql('SELECT id FROM groups ORDER BY display_order').scalars().all() == [2,7]
+        members = 'SELECT group_id,person_id FROM person_groups ORDER BY group_id,display_order'
+        assert sql(members).all() == [(2,1),(2,5),(7,5)]
+        sql('DELETE FROM people WHERE id=1')
+        assert sql(members).all() == [(2,5),(7,5)]
+        sql('DELETE FROM groups WHERE id=2')
+        sql("INSERT INTO groups(name) VALUES ('C')")
+        assert sql('SELECT name FROM groups ORDER BY display_order').scalars().all() == ['B','C']
+
+
 def test_compact_image_upgrade_and_downgrade():
     with postgres_schema(), engine().begin() as connection:
         cfg = config(connection)
@@ -147,13 +166,21 @@ def test_sqlite_import_preserves_json_values():
             CREATE TABLE duplicate_checks(a,b,version,kind,outcome);
             INSERT INTO duplicate_checks VALUES (1,2,1,'whole','pending'), (1,3,1,'different','excluded');
             CREATE TABLE duplicate_word_lists(image_id,packed);
+            CREATE TABLE groups(id,name);
+            INSERT INTO groups VALUES (8,'Second'),(4,'First');
+            CREATE TABLE people(id,name);
+            INSERT INTO people VALUES (6,'X'),(2,'Y');
+            CREATE TABLE person_groups(person_id,group_id);
+            INSERT INTO person_groups VALUES (6,4),(2,4),(6,8);
         """)
         source.execute('INSERT INTO duplicate_word_lists VALUES (1,?)', (zlib.compress(bytes([1,2,0,0,0,0,0,0])),))
         populated = {'duplicate_groups', 'images', 'duplicate_checks', 'duplicate_word_lists', 'private_config', 'download_accounts', 'publisher_rules', 'game_boards'}
         for table in Base.metadata.sorted_tables:
-            if table.name not in GROUP_INDEXES | populated:
+            if table.name not in GROUP_INDEXES | populated | {'groups','people','person_groups'}:
                 source.execute(f'CREATE TABLE "{table.name}" ("{table.columns[0].name}")')
         import_sqlite(source, destination)
+        assert destination.exec_driver_sql('SELECT id FROM groups ORDER BY display_order').scalars().all() == [4,8]
+        assert destination.exec_driver_sql('SELECT person_id FROM person_groups ORDER BY group_id,display_order').scalars().all() == [2,6,6]
         assert destination.exec_driver_sql('SELECT words FROM duplicate_word_lists').scalar_one() == [1,3]
         assert destination.exec_driver_sql('SELECT b,tags FROM duplicate_checks').all() == [(2, ['whole'])]
         assert destination.exec_driver_sql('SELECT b,version FROM duplicate_rechecks ORDER BY b').all() == [(2, 10), (3, 10)]

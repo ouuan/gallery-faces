@@ -1,4 +1,4 @@
-import { groupPeople } from "./person-groups";
+import { groupPeople, type PeopleGroup } from "./person-groups";
 import type { Person } from "../api/api";
 import type { CascaderOption } from "naive-ui";
 
@@ -10,7 +10,7 @@ export type PeopleGroupOption = {
 
 export function peopleOptions(
   people: Person[],
-  groups: { id: number; name: string }[],
+  groups: PeopleGroup[],
 ): PeopleGroupOption[] {
   return groupPeople(people, groups).map((group) => ({
     label: group.name,

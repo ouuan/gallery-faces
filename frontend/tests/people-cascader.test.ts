@@ -20,6 +20,12 @@ const people = [
 const options = peopleOptions(people, groups);
 
 describe("people cascader selection", () => {
+  it("uses independent member orders after filtering and leaves ungrouped people last", () => {
+    const ordered = [{ ...groups[1], person_ids: [3, 1] }, { ...groups[0], person_ids: [1, 2] }];
+    const ids = (list: Person[]) => peopleOptions(list, ordered).map(g => g.children.map(p => p.personId));
+    expect(ids(people)).toEqual([[3, 1], [1, 2], [4]]);
+    expect(ids(people.filter(p => p.id !== 2))).toEqual([[3, 1], [1], [4]]);
+  });
   it("preserves all memberships with distinct keys and an ungrouped branch", () => {
     expect(options.map((g) => g.label)).toEqual(["朋友", "同事", "未分组"]);
     expect(peopleKeys([1], options)).toEqual([

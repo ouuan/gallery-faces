@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, HttpUrl, TypeAdapter, field_validator, model_validator
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.postgresql import aggregate_order_by, insert as pg_insert
 
 from . import draw_crop, face_draw, schema as model
 from .open_graph import render_open_graph
@@ -275,6 +275,58 @@ class PersonInput(BaseModel):
     uploaded_references: list[UploadedReference] = []
 
 
+class GroupOrder(BaseModel):
+    group_ids: list[int]
+
+
+class MemberOrder(BaseModel):
+    group_id: int
+    person_ids: list[int]
+
+
+class PeopleOrder(BaseModel):
+    groups: list[MemberOrder]
+
+
+def check_order(ids, expected):
+    if len(ids) != len(set(ids)):
+        fail("排序中有重复项")
+    if set(ids) != set(expected):
+        fail("分组或成员已变化，请刷新后重新排序", 409)
+
+
+@app.put("/api/v1/admin/groups/order")
+def order_groups(body: GroupOrder, _: None = Depends(admin)):
+    with connect(True) as db:
+        db.connection.exec_driver_sql("LOCK TABLE groups IN SHARE ROW EXCLUSIVE MODE")
+        check_order(body.group_ids, db.session.scalars(sa.select(model.Group.id)))
+        db.executemany(
+            sa.update(model.Group).where(model.Group.id == sa.bindparam("gid")).values(display_order=sa.bindparam("position")),
+            [dict(gid=gid, position=i) for i, gid in enumerate(body.group_ids, 1)],
+        )
+        return {"groups": group_list(db)}
+
+
+@app.put("/api/v1/admin/people/order")
+def order_people(body: PeopleOrder, _: None = Depends(admin)):
+    with connect(True) as db:
+        db.connection.exec_driver_sql("LOCK TABLE groups, person_groups IN SHARE ROW EXCLUSIVE MODE")
+        current = {group['id']: group['person_ids'] for group in group_list(db)}
+        check_order([group.group_id for group in body.groups], current)
+        updates = []
+        for group in body.groups:
+            members = current[group.group_id]
+            check_order(group.person_ids, members)
+            if group.person_ids != members:
+                updates.extend(dict(gid=group.group_id, pid=pid, position=i) for i, pid in enumerate(group.person_ids, 1))
+        link = model.PersonGroup
+        db.executemany(
+            sa.update(link).where(link.group_id == sa.bindparam("gid"), link.person_id == sa.bindparam("pid"))
+            .values(display_order=sa.bindparam("position")), updates,
+        )
+        return {"groups": group_list(db)}
+
+
 def write_person(db, body, person_id=None):
     name = body.name.strip()
     if not name:
@@ -303,10 +355,11 @@ def write_person(db, body, person_id=None):
         )
     if ids and set(db.session.scalars(sa.select(model.Group.id).where(model.Group.id.in_(ids)))) != ids:
         fail("分组不存在")
-    db.execute(sa.delete(model.PersonGroup).where(model.PersonGroup.person_id == person_id))
-    db.executemany(
-        sa.insert(model.PersonGroup), [dict(person_id=person_id, group_id=group_id) for group_id in ids]
-    )
+    link = model.PersonGroup
+    previous = set(db.session.scalars(sa.select(link.group_id).where(link.person_id == person_id)))
+    if previous - ids:
+        db.execute(sa.delete(link).where(link.person_id == person_id, link.group_id.in_(previous - ids)))
+    db.executemany(sa.insert(link), [dict(group_id=gid, person_id=person_id) for gid in sorted(ids - previous)])
     db.execute(sa.delete(model.Account).where(model.Account.person_id == person_id))
     db.executemany(
         pg_insert(model.Account).on_conflict_do_nothing(),
@@ -352,7 +405,7 @@ def person_change(db, person_id, previous=()):
             .select_from(model.PersonGroup)
             .join(model.Group, model.Group.id == model.PersonGroup.group_id)
             .where(model.PersonGroup.person_id == person_id)
-            .order_by(model.Group.id)
+            .order_by(model.Group.display_order, model.Group.id)
         )
     ]
     person['accounts'] = [
@@ -372,28 +425,18 @@ def person_change(db, person_id, previous=()):
         sa.select(sa.func.count()).select_from(model.PublicGroupPerson).where(model.PublicGroupPerson.person_id == person_id)
     ).fetchone()[0]
     affected = sorted(set(previous).union(group['id'] for group in person['groups']))
-    return dict(id=person_id, person=person, groups=changed_groups(db, affected))
+    return dict(id=person_id, person=person, groups=group_list(db, affected))
 
 
-def changed_groups(db, ids):
-    return (
-        [
-            dict(row)
-            for row in db.execute(
-                sa.select(
-                    model.Group,
-                    sa.select(sa.func.count())
-                    .where(model.PersonGroup.group_id == model.Group.id)
-                    .scalar_subquery()
-                    .label('members'),
-                )
-                .where(model.Group.id.in_(ids))
-                .order_by(model.Group.id)
-            )
-        ]
-        if ids
-        else []
-    )
+def group_list(db, ids=None):
+    link = model.PersonGroup
+    members = sa.select(sa.func.array_agg(aggregate_order_by(
+        link.person_id, link.display_order, link.person_id
+    ))).where(link.group_id == model.Group.id).scalar_subquery()
+    query = sa.select(model.Group, members.label('person_ids')).order_by(model.Group.display_order, model.Group.id)
+    if ids is not None:
+        query = query.where(model.Group.id.in_(ids))
+    return [dict(row, person_ids=row['person_ids'] or [], members=len(row['person_ids'] or [])) for row in db.execute(query)]
 
 
 @app.post("/api/v1/admin/people")
@@ -432,7 +475,7 @@ def delete_person(person_id: int, _: None = Depends(admin)):
                 )
         db.execute(sa.delete(model.Person).where(model.Person.id == person_id))
         schedule_rematch(db)
-        return {"ok": True, "groups": changed_groups(db, affected)}
+        return {"ok": True, "groups": group_list(db, affected)}
 
 
 @app.get("/api/v1/people")
@@ -455,7 +498,7 @@ def people():
             sa.select(model.PersonGroup.person_id, model.Group)
             .select_from(model.PersonGroup)
             .join(model.Group, model.Group.id == model.PersonGroup.group_id)
-            .order_by(model.PersonGroup.person_id, model.Group.id)
+            .order_by(model.PersonGroup.person_id, model.Group.display_order, model.Group.id)
         ):
             group = dict(row)
             result[group.pop('person_id')]['groups'].append(group)
@@ -499,18 +542,7 @@ def publisher_candidates() -> list[PublisherCandidate]:
 @app.get("/api/v1/groups")
 def groups():
     with connect() as db:
-        return [
-            dict(r)
-            for r in db.execute(
-                sa.select(
-                    model.Group,
-                    sa.select(sa.func.count())
-                    .where(model.PersonGroup.group_id == model.Group.id)
-                    .scalar_subquery()
-                    .label('members'),
-                ).order_by(model.Group.id)
-            )
-        ]
+        return group_list(db)
 
 
 class GroupInput(GroupName):
@@ -540,11 +572,13 @@ def group_update(group_id: int, body: GroupInput, _: None = Depends(admin)):
         if 'color' in body.model_fields_set:
             group.color = body.color
         db.session.flush()
-        db.execute(sa.delete(model.PersonGroup).where(model.PersonGroup.group_id == group_id))
-        db.executemany(
-            sa.insert(model.PersonGroup), [dict(person_id=person_id, group_id=group_id) for person_id in people],
-        )
-        return {"ok": True, "group": changed_groups(db, [group_id])[0]}
+        link = model.PersonGroup
+        previous = set(db.session.scalars(sa.select(link.person_id).where(link.group_id == group_id)))
+        if previous - people:
+            db.execute(sa.delete(link).where(link.group_id == group_id, link.person_id.in_(previous - people)))
+        db.executemany(sa.insert(link), [dict(group_id=group_id, person_id=pid)
+                                       for pid in dict.fromkeys(body.person_ids) if pid not in previous])
+        return {"ok": True, "group": group_list(db, [group_id])[0]}
 
 
 @app.delete("/api/v1/admin/groups/{group_id}")

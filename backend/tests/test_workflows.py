@@ -517,6 +517,49 @@ def test_group_color_setting(client):
     assert client.get('/api/v1/groups').json()[0]['color'] is None
 
 
+def test_group_and_member_order(client):
+    api = '/api/v1/admin'
+
+    def create(name, groups):
+        return client.post(f'{api}/people', json=dict(name=name, new_groups=groups)).json()['id']
+
+    def groups():
+        return client.get('/api/v1/groups').json()
+
+    old = create('Old', [])
+    a, b = [create(name, ['First', 'Second']) for name in ('A', 'B')]
+    first, second = [g['id'] for g in groups()]
+    assert client.put(f'{api}/groups/order', json=dict(group_ids=[first, first])).status_code == 400
+    assert client.put(f'{api}/groups/order', json=dict(group_ids=[second, first])).is_success
+    assert [g['id'] for g in groups()] == [second, first]
+
+    def reorder(one, two):
+        return client.put(f'{api}/people/order', json=dict(groups=[
+            dict(group_id=first, person_ids=one), dict(group_id=second, person_ids=two),
+        ]))
+
+    assert reorder([b, a], [a, b]).is_success
+    for bad in ([a, a], [a], [b, old]):
+        assert reorder([a, b], bad).status_code in (400, 409)
+    assert [g['person_ids'] for g in groups()] == [[a, b], [b, a]]
+    assert client.put(f'{api}/people/{a}', json=dict(name='A1', group_ids=[first, second])).is_success
+    assert client.put(f'{api}/groups/{first}', json=dict(name='F', person_ids=[old, a, b])).is_success
+    assert reorder([a, b], [a, b]).status_code == 409
+    assert [g['person_ids'] for g in groups()] == [[a, b], [b, a, old]]
+    assert client.delete(f'{api}/people/{b}').is_success
+    create('C', ['Third', 'F'])
+    assert [g['name'] for g in groups()] == ['Second', 'F', 'Third']
+    assert groups()[1]['person_ids'][:2] == [a, old]
+    third = groups()[2]['id']
+    assert client.put(f'{api}/groups/{third}', json=dict(name='Empty', person_ids=[])).is_success
+    assert client.put(f'{api}/groups/order', json=dict(group_ids=[third, second, first])).is_success
+    assert [g['person_ids'] for g in groups()[:2]] == [[], [a]]
+    assert client.put(f'{api}/people/order', json=dict(groups=[
+        dict(group_id=third, person_ids=[]), dict(group_id=second, person_ids=[a]),
+        dict(group_id=first, person_ids=list(reversed(groups()[2]['person_ids']))),
+    ])).is_success
+
+
 def test_groups_transaction_and_concurrency(client):
     p = client.post(
         "/api/v1/admin/people", json={"name": "Alice", "new_groups": [" Team ", "Team"]}

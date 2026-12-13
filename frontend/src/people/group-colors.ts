@@ -31,7 +31,7 @@ export function groupColors(groups: ColorGroup[], dark: boolean) {
     for (const entry of candidates) entry.gap = Math.min(entry.gap, distance(entry.rgb, channels));
   }
   for (const group of groups) if (group.color) { colors.set(group.id, group.color); reserve(group.color); }
-  for (const group of groups) {
+  for (const group of [...groups].sort((a, b) => a.id - b.id)) {
     if (colors.has(group.id)) continue;
     const best = candidates.reduce((left, right) => left.gap >= right.gap ? left : right);
     colors.set(group.id, best.hex); reserve(best.hex);

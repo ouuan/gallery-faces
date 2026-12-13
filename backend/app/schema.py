@@ -363,6 +363,7 @@ class Group(Base):
     name: Mapped[str] = mapped_column(Text)
     name_ja: Mapped[str | None] = mapped_column(Text)
     color: Mapped[str | None] = mapped_column(Text)
+    display_order: Mapped[int] = mapped_column(BigInteger, Identity())
 
 
 class SHA256(TypeDecorator):
@@ -488,6 +489,7 @@ class PersonGroup(Base):
 
     person_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('people.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
     group_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('groups.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
+    display_order: Mapped[int] = mapped_column(BigInteger, Identity())
 
 
 class Post(Base):

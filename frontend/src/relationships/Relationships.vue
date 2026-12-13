@@ -53,8 +53,9 @@ const palette = computed(() => groupColors(library.groups, library.dark));
 const memberships = computed(() => {
   const manual = new Set(library.groups.filter(group => group.color).map(group => group.id));
   return new Map(library.people.map(member => {
-    const colored = member.groups.filter(group => manual.has(group.id));
-    return [member.id, { primary: colored[0] ?? member.groups[0], groups: member.groups, colored, ids: new Set(member.groups.map(group => group.id)) }];
+    const groups = [...member.groups].sort((a, b) => a.id - b.id);
+    const colored = groups.filter(group => manual.has(group.id));
+    return [member.id, { primary: colored[0] ?? groups[0], groups, colored, ids: new Set(groups.map(group => group.id)) }];
   }));
 });
 function sharedGroup(first: number, second: number) {
