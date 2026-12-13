@@ -85,7 +85,7 @@ defineExpose({ animateReturn });
 </template>
 <style scoped>
 .duplicate-pair { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / repeat(2, minmax(0, 1fr)); gap: 8px 16px; isolation: isolate; }
-.duplicate-image { grid-column: var(--column); grid-row: 1; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center; background: var(--comparison-ground, var(--panel)); }
+.duplicate-image { grid-column: var(--column); grid-row: 1; min-height: 0; min-width: 0; display: flex; align-items: center; justify-content: center; }
 .comparing .duplicate-image { grid-column: 1 / -1; }
 .preview-side { position: absolute; top: 8px; left: 8px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 2px 8px; font-size: 13px; }
 .aligned-view { width: 100%; height: 100%; }

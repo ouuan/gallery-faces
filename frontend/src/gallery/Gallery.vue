@@ -403,7 +403,9 @@ onUnmounted(() => {
   width: 116px;
 }
 .photo-grid.justified {
-  @apply flex flex-wrap gap-4;
+  @apply flex flex-wrap justify-between gap-4;
+  --photo-height: 220px;
+  --caption-min-width: 8rem;
 }
 .photo-card {
   align-self: start;
@@ -416,13 +418,17 @@ onUnmounted(() => {
   display: block;
 }
 .justified .photo-card {
-  flex: var(--ratio) 1 calc(var(--ratio) * 200px);
+  flex: var(--ratio) 1 calc(var(--ratio) * (var(--photo-height) - 20px));
+  min-width: min(48%, var(--caption-min-width));
   max-width: 48%;
 }
+.justified .photo-meta {
+  width: min(100%, max(var(--caption-min-width), calc(var(--ratio) * var(--photo-height))));
+  margin-inline: auto;
+}
 .justified .photo-card img {
-  height: 220px;
+  height: var(--photo-height);
   object-fit: contain;
-  background: var(--panel);
 }
 .photo-card img {
   width: 100%;
@@ -480,11 +486,8 @@ onUnmounted(() => {
   min-height: 108px;
 }
 @container gallery (min-width: 71rem) {
-  .justified .photo-card {
-    flex-basis: calc(var(--ratio) * 230px);
-  }
-  .justified .photo-card img {
-    height: 250px;
+  .photo-grid.justified {
+    --photo-height: 250px;
   }
   .photo-grid.square {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -511,14 +514,13 @@ onUnmounted(() => {
 }
 @container gallery (width < theme('breakpoint.sm')) {
   .photo-grid.justified {
+    --photo-height: 170px;
     gap: 12px;
   }
   .justified .photo-card {
-    flex: 1 1 calc(50% - 12px);
+    flex: 1 1 calc(50% - 6px);
+    min-width: 0;
     max-width: calc(50% - 6px);
-  }
-  .justified .photo-card img {
-    height: 170px;
   }
   .photo-grid.square {
     @apply grid-cols-2 gap-3;

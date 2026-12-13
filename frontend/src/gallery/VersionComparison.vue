@@ -68,7 +68,7 @@ watch([indices, postKey], () => { preview.value = null; });
   <PostDetail v-if="postKey" :post-key="postKey" :on-dismiss="() => postKey = null" @open-picture="emit('close')" />
 </template>
 <style scoped>
-.version-dialog { --comparison-ground: var(--bg); padding: 0 clamp(10px, 2vw, 24px) max(12px, env(safe-area-inset-bottom)); }
+.version-dialog { padding: 0 clamp(10px, 2vw, 24px) max(12px, env(safe-area-inset-bottom)); }
 .version-tools, .version-caption, .version-stepper { @apply flex items-center; }
 .version-tools { @apply gap-2 py-2.5; }
 .version-tools h2 { margin: 0 auto 0 0; font-size: 18px; }
