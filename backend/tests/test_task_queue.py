@@ -28,9 +28,11 @@ def test_io_origin_rotation_and_derived_work(client, ready_accounts, tmp_path, m
     def submit(*urls):
         return [row['task_id'] for row in client.post(api + '/import', json={'urls': urls}).json()]
 
-    batch = submit('https://x.com/alice/status/1', 'https://x.com/alice/media', 'https://x.com/i/lists/123')
+    batch = submit('https://x.com/alice/media', 'https://x.com/alice/status/1', 'https://x.com/i/lists/123')
     assert [(get_task(key)['subtype'], get_task(key)['tier']) for key in batch] == [
-        ('post', 'bulk'), ('account', 'bulk'), ('list', 'bulk')]
+        ('account', 'bulk'), ('post', 'single'), ('list', 'bulk')]
+    posts = submit('https://x.com/alice/status/2', 'https://instagram.com/p/two')
+    assert [get_task(key)['tier'] for key in posts] == ['single', 'single']
     monitor = create(client)
     initial = get_task(monitor['task_id'])
     assert (initial['subtype'], initial['tier']) == ('monitor_initial', 'scheduled')
@@ -47,11 +49,12 @@ def test_io_origin_rotation_and_derived_work(client, ready_accounts, tmp_path, m
     single = items[0]['task_id']
     assert get_task(single)['tier'] == 'single'
     kinds = ('download', 'monitor')
-    assert worker.claim(kinds)['id'] == single
+    singles = [batch[1], *posts, single]
+    assert [worker.claim(kinds)['id'] for _ in singles] == singles
     task = worker.claim(kinds)
     assert (task['id'], task['subtype'], task['tier']) == (scheduled['id'], 'monitor_scheduled', 'scheduled')
     worker.recover_tasks()
-    assert worker.claim(kinds)['id'] == single
+    assert [worker.claim(kinds)['id'] for _ in singles] == singles
     task = worker.claim(kinds)
     download = DownloadRound(task['id'], task['rounds'])
     path = source(tmp_path)

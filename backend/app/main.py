@@ -2461,20 +2461,15 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
             results.append(
                 {"value": body.directory, "status": "queued", "task_id": task}
             )
-        targets = []
+        seen = set()
         for url in body.urls:
             url = url.strip()
             if not url:
                 continue
             try:
-                targets.append((url, *download_url(url)))
+                _, url = download_url(url)
             except ValueError:
-                targets.append((url, None, None))
-        bulk = body.directory is not None or len({url for _, _, url in targets if url}) > 1
-        seen = set()
-        for submitted, platform, url in targets:
-            if url is None:
-                results.append({'value': submitted, 'status': 'invalid'})
+                results.append({'value': url, 'status': 'invalid'})
                 continue
             if url in seen:
                 results.append({"value": url, "status": "duplicate"})
@@ -2498,7 +2493,6 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
                 .values(
                     kind='download',
                     payload={'url': url, 'start': start, 'end': end, 'hashtags': body.hashtags, 'scope': scope},
-                    tier='bulk' if bulk else None,
                 )
                 .returning(model.Task.id),
             ).fetchone()[0]
