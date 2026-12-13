@@ -209,7 +209,8 @@ def test_unaligned_scored_result_enters_review(client, monkeypatch, pending):
 
 
 def seed_verifier_rechecks(connection):
-    for migration in ('0011_local_edit_rechecks', '0012_blur_precision_rechecks', '0014_uncertain_rechecks'):
+    for migration in ('0011_local_edit_rechecks', '0012_blur_precision_rechecks', '0014_uncertain_rechecks',
+                      '0017_unregistered_rechecks'):
         import_module(f'app.migrations.versions.{migration}').seed_rechecks(connection)
 
 
@@ -222,6 +223,19 @@ def test_uncertain_rechecks_include_pairs_without_crop(client):
                         VALUES(%s,%s,8,%s,'pending')""", (a, b, tags))
         fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'separate',.9)", (a, others[-1]))
         seed(conn.connection)
+        seed(conn.connection)
+        assert [row[0] for row in fixture_sql(conn, 'SELECT b FROM duplicate_rechecks ORDER BY b')] == others[:2]
+
+
+def test_unregistered_rechecks_only_unresolved_pairs(client):
+    seed = import_module('app.migrations.versions.0017_unregistered_rechecks').seed_rechecks
+    with db.connect(True) as conn:
+        a, *others = [image(conn) for _ in range(6)]
+        for b, decision in zip(others, (None, 'pending', 'separate', 'merge', 'auto')):
+            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,outcome)
+                        VALUES(%s,%s,9,ARRAY['no_geometry'],'pending')""", (a, b))
+            if decision:
+                fixture_sql(conn, 'INSERT INTO duplicate_decisions VALUES(%s,%s,%s,.9)', (a, b, decision))
         seed(conn.connection)
         assert [row[0] for row in fixture_sql(conn, 'SELECT b FROM duplicate_rechecks ORDER BY b')] == others[:2]
 
@@ -282,8 +296,9 @@ def test_unaligned_photos_with_a_flat_background():
 
     sparse = duplicate_vision.Features(first.rect, first.trimmed_hash, first.points[:63], first.descriptors[:63])
     assert duplicate_vision.verify(left, right, sparse, second).tags == ['no_geometry']
-    # Three shared features are insufficient for alignment but protect the pair from exclusion.
     second.descriptors[:3] = first.descriptors[:3]
+    assert duplicate_vision.verify(left, right, first, second).tags == ['distinct']
+    second.descriptors[3] = first.descriptors[3]
     assert duplicate_vision.verify(left, right, first, second).tags == ['no_geometry']
 
 

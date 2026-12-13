@@ -6,7 +6,7 @@ from PIL import Image
 
 
 FEATURE_VERSION = 1
-VERSION = 9
+VERSION = 10
 PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
@@ -338,7 +338,7 @@ def unregistered_match(first, second, score):
         return Match(['no_geometry'], score)
     forward = {(m.queryIdx, m.trainIdx) for m in descriptor_matches(first, second)}
     reverse = {(m.trainIdx, m.queryIdx) for m in descriptor_matches(second, first)}
-    return Match(['distinct'] if len(forward & reverse) <= 2 else ['no_geometry'], score)
+    return Match(['distinct'] if len(forward & reverse) <= 3 else ['no_geometry'], score)
 
 
 def grid_phases(gray, changed, axis):

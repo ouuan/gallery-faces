@@ -182,6 +182,8 @@ def import_sqlite(source, destination):
     import_module('.migrations.versions.0011_local_edit_rechecks', __package__).seed_rechecks(destination)
     import_module('.migrations.versions.0012_blur_precision_rechecks', __package__).seed_rechecks(destination)
     import_module('.migrations.versions.0013_duplicate_alignments', __package__).seed_alignments(destination)
+    import_module('.migrations.versions.0014_uncertain_rechecks', __package__).seed_rechecks(destination)
+    import_module('.migrations.versions.0017_unregistered_rechecks', __package__).seed_rechecks(destination)
     copied['duplicate_checks'] = destination.scalar(select(func.count()).select_from(metadata.tables['duplicate_checks']))
     with Session(bind=destination) as session:
         refresh(Database(session))
