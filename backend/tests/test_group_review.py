@@ -183,6 +183,33 @@ def test_public_falls_back_until_largest_is_eligible(client, unready):
     assert client.get(f'/api/v1/gallery/{group}').json()['image_id'] == large
 
 
+@pytest.mark.parametrize('size', [100, 200, 300])
+def test_duplicate_merge_preview_includes_all_active_versions(client, size):
+    left, large, group, alice, bob = seed()
+    with db.connect(True) as conn:
+        right = image(conn)
+        fixture_sql(conn, 'UPDATE images SET file_size=%s WHERE id=%s', (size, right))
+        other = image(conn, group=fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (right,)).fetchone()[0])
+        hidden = image(conn, group=group)
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now(),file_size=999 WHERE id=%s', (hidden,))
+        carol = fixture_sql(conn, "INSERT INTO people(name) VALUES('Carol') RETURNING id").fetchone()[0]
+        skipped = fixture_sql(conn, "INSERT INTO people(name) VALUES('Skipped') RETURNING id").fetchone()[0]
+        for target, person, ignored in [(other, carol, False), (other, alice, False), (right, alice, False),
+                                        (hidden, skipped, False), (left, skipped, True)]:
+            conn.execute(sa.insert(model.Face).values(image_id=target, person_id=person, ignored=ignored, box=[0, 0, 10, 10]))
+        conn.execute(sa.insert(model.DuplicateDecision).values(a=left, b=right, decision='pending'))
+    url = '/api/v1/admin/duplicates'
+    pair, = client.get(url, params={'page': 1}).json()['items']
+    expected = large if size <= 200 else right
+    assert pair['merge_representative_id'] == expected
+    assert pair['missing_people'] == [
+        {'id': alice, 'name': 'Alice'} if expected == large else {'id': bob, 'name': 'Bob'},
+        {'id': carol, 'name': 'Carol'},
+    ]
+    assert client.post(url, json={'a': left, 'b': right, 'action': 'merge'}).is_success
+    assert listing(client, 'all', image_id=left)[0]['id'] == expected
+
+
 @pytest.mark.parametrize('split_largest', [False, True])
 def test_merge_split_and_size_ties_keep_physical_results(client, split_largest):
     small, large, group, alice, bob = seed()

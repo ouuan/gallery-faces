@@ -114,6 +114,75 @@ test('compares post IDs and previews both images in place', async ({ page }) => 
   await expect(page.getByText('帖子未知', { exact: true })).toBeVisible();
 });
 
+for (const outcome of ['success', 'failure', 'blocked']) {
+  test(`merging with missing people waits for the save before loading review (${outcome})`, async ({ page, context }) => {
+    const samePost = outcome === 'success';
+    const names = ['张三', '李四', '很长的人物名称'.repeat(100)];
+    const items = [1, 3].map(a => ({
+      a, b: a + 1, decision: 'pending', score: .9, tags: ['whole'], merge_representative_id: 12,
+      missing_people: names.map((name, id) => ({ id, name })),
+      images: [a, a + 1].map(id => ({ id, group_id: id, width: 80, height: 60, people: [],
+        sources: [{ id: samePost ? 7 : id, platform: 'x', author: 'author' }] })),
+    }));
+    let saves = 0, release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const reviewed: string[] = [];
+    await context.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/duplicates')) {
+        if (route.request().method() === 'GET') return route.fulfill({ json: items });
+        saves++;
+        await pending;
+        if (outcome === 'failure') return route.fulfill({ status: 409, json: { detail: '合并失败' } });
+        return route.fulfill({ json: { ok: true, affected_groups: [1, 2] } });
+      }
+      if (url.pathname.endsWith('/admin/images')) reviewed.push(url.searchParams.get('image_id')!);
+      if (url.pathname.includes('/media/')) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+      return route.fulfill({ json: /\/(session|site)$/.test(url.pathname) ? { admin: true } : [] });
+    });
+    if (outcome === 'blocked') await page.addInitScript(() => { window.open = () => null; });
+    await page.goto('/admin/duplicates?detection=whole');
+    const dialog = page.getByRole('dialog');
+    const confirm = dialog.getByRole('button', { name: '确认并打开审核页' });
+    await page.getByRole('button', { name: '合并为一组' }).click();
+    await expect(dialog).toHaveCount(1);
+    await expect(dialog).toContainText(names.join('、'));
+    await expect(dialog.getByText('两张图片来自同一帖子')).toHaveCount(samePost ? 1 : 0);
+    if (samePost) {
+      for (const [width, height] of [[1280, 900], [390, 844], [844, 390]]) {
+        await page.setViewportSize({ width, height });
+        await expect(confirm).toBeInViewport({ ratio: 1 });
+        await expect(dialog.getByText(names.join('、'))).toHaveCSS('overflow-y', 'auto');
+        await page.screenshot({ path: `/tmp/gallery-faces/merge-${width}.png` });
+      }
+    }
+    await page.keyboard.press('m');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    expect(saves).toBe(0);
+    expect(context.pages()).toHaveLength(1);
+    await page.keyboard.press('m');
+    const popup = outcome === 'blocked' ? null : page.waitForEvent('popup');
+    await confirm.click();
+    const tab = await popup;
+    await expect.poll(() => saves).toBe(1);
+    if (tab) expect(tab.url()).toBe('about:blank');
+    expect(reviewed).toEqual([]);
+    release();
+    const heading = page.locator('.duplicate-heading');
+    if (outcome === 'failure') {
+      await expect(page.getByText('合并失败')).toBeVisible();
+      await expect.poll(() => tab!.isClosed()).toBe(true);
+      await expect(heading).toContainText('#1 与 #2');
+      return;
+    }
+    await expect(heading).toContainText('#3 与 #4');
+    await expect(page).toHaveURL(/duplicates\?detection=whole$/);
+    if (tab) await expect.poll(() => reviewed).toEqual(['12']);
+    else await expect(page.getByRole('link', { name: '打开审核页' })).toHaveAttribute('href', '/admin/review?state=image&image=12');
+  });
+}
+
 test('duplicate navigation fetches only the destination page', async ({ page }) => {
   const requested: number[] = [];
   await page.route('**/api/v1/**', route => {
@@ -233,7 +302,7 @@ test('duplicate review fits the viewport and advances to the next pair', async (
     sources: Array.from({ length: 30 }, (_, i) => ({ id: i, key: `x:${i}`, platform: 'x', author: 'source', author_name: '发布者姓名', published_at: '2026-01-01T12:00:00Z', url: `https://x.com/source/status/${i}` })),
   });
   let rows = [
-    { a: 1, b: 2, decision: 'pending', score: 0.95, images: [image(1, 600, 3000), image(2, 3000, 600)] },
+    { a: 1, b: 2, decision: 'pending', score: 0.95, missing_people: [], images: [image(1, 600, 3000), image(2, 3000, 600)] },
     { a: 3, b: 4, decision: 'pending', score: 0, images: [image(3, 40, 30), image(4, 800, 600)] },
   ];
   const original = [...rows];
@@ -301,9 +370,16 @@ test('duplicate review fits the viewport and advances to the next pair', async (
   await expect(page.locator('.duplicate-heading')).toContainText('0.000');
   await prev.click();
   fail = true; await page.getByRole('button', { name: '合并为一组' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('两张图片来自同一帖子');
+  await dialog.getByRole('button', { name: '取消' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press('m');
+  await dialog.getByRole('button', { name: '确认合并' }).click();
   await expect(page.getByText('测试提交失败')).toBeVisible();
   await expect(page.locator('.duplicate-heading')).toContainText('#1 与 #2');
   fail = false; await page.getByRole('button', { name: '合并为一组' }).click();
+  await dialog.getByRole('button', { name: '确认合并' }).click();
   await expect(page.locator('.duplicate-navigation')).toContainText('第 1 / 约 1 组');
   await expect(page.locator('.duplicate-heading')).toContainText('#3 与 #4');
   await page.emulateMedia({ colorScheme: 'dark' });

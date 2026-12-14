@@ -2679,6 +2679,16 @@ export interface components {
             images: {
                 [key: string]: unknown;
             }[];
+            /**
+             * Merge Representative Id
+             * @description Review representative after merging both groups.
+             */
+            merge_representative_id: number;
+            /**
+             * Missing People
+             * @description People on active versions absent from the merged review representative.
+             */
+            missing_people: components["schemas"]["MissingPerson"][];
         };
         /** DuplicateInput */
         DuplicateInput: {
@@ -3533,6 +3543,13 @@ export interface components {
             code: string;
             /** Token */
             token: string;
+        };
+        /** MissingPerson */
+        MissingPerson: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
         };
         /** Monitor */
         Monitor: {

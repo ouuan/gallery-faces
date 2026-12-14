@@ -1,7 +1,37 @@
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import distinct_on
 
-from .schema import DuplicateCheck, DuplicateDecision, Image
+from .schema import DuplicateCheck, DuplicateDecision, Face, Image, Person, ReviewGroup
+
+
+def add_merge_previews(db, pairs):
+    groups = {image['group_id'] for pair in pairs for image in pair['images']}
+    # The largest active image across both groups must be one of their review representatives.
+    representatives = {
+        group: (-size, image_id) for group, size, image_id in db.execute(
+            sa.select(ReviewGroup.group_id, Image.file_size, Image.id)
+            .join(Image, Image.id == ReviewGroup.representative)
+            .where(ReviewGroup.group_id.in_(groups)))
+    }
+    people = {group: {} for group in groups}
+    on_representative = {group: set() for group in groups}
+    for group, person_id, name, present in db.execute(
+        sa.select(Image.group_id, Person.id, Person.name, sa.func.bool_or(Image.id == ReviewGroup.representative))
+        .select_from(Image).join(ReviewGroup, ReviewGroup.group_id == Image.group_id)
+        .join(Face, Face.image_id == Image.id).join(Person, Person.id == Face.person_id)
+        .where(Image.group_id.in_(groups), ~Image.hidden, ~Face.ignored)
+        .group_by(Image.group_id, Person.id)
+    ):
+        people[group][person_id] = name
+        if present:
+            on_representative[group].add(person_id)
+
+    for pair in pairs:
+        left, right = (image['group_id'] for image in pair['images'])
+        winner = min(left, right, key=representatives.get)
+        pair['merge_representative_id'] = representatives[winner][1]
+        names = people[left] | people[right]
+        pair['missing_people'] = [dict(id=pid, name=names[pid]) for pid in sorted(names.keys() - on_representative[winner])]
 
 
 def scoped(groups, decisions=DuplicateDecision.__table__):

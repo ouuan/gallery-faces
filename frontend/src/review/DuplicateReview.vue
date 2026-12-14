@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import LoadingOverlay from "../shared/LoadingOverlay.vue";
 import { useReviewShortcuts } from "./review-shortcuts";
-import { computed, ref, useTemplateRef, watch, onUnmounted } from "vue";
+import { computed, h, ref, useTemplateRef, watch, onUnmounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NButton, NCascader, NDropdown, NSelect, NAlert, useMessage } from "naive-ui";
 import { Copy, ChevronDown } from "@lucide/vue";
@@ -179,17 +179,57 @@ useReviewShortcuts({
   m: { run: () => decide("merge") },
   x: { run: () => decide("separate") },
 }, () => !!row.value && !blocked.value && !detailOpen.value && !menuOpen.value);
+
+function confirmMerge(candidate: Candidate, samePost: boolean) {
+  const names = candidate.missing_people?.map(person => person.name).join('、');
+  if (!names) return confirm('两张图片来自同一帖子，确定合并吗？', false, '确认合并');
+  return confirm(() => h('div', [
+    samePost && h('p', '两张图片来自同一帖子'),
+    h('p', '合并后的代表图将缺少以下人物：'),
+    h('p', { style: { maxHeight: '35dvh', overflow: 'auto', overflowWrap: 'anywhere', fontWeight: 600 } }, names),
+  ]), false, '确认并打开审核页');
+}
+
+function openReview(tab: Window | null, href: string) {
+  if (tab && !tab.closed) {
+    tab.location.replace(href);
+    return;
+  }
+  message.warning(() => h('span', [
+    '已合并，未能打开新标签页。', h('a', { href, target: '_blank', rel: 'noopener' }, '打开审核页'),
+  ]), { duration: 0, closable: true });
+}
+
 async function decide(action: Action) {
   if (blocked.value || !row.value) return;
   saving.value = action;
-  const { a, b } = row.value;
+  const candidate = row.value;
+  const { a, b } = candidate;
+  const path = route.fullPath;
+  let reviewTab: Window | null = null;
+  let reviewHref: string | undefined;
   try {
+    if (action === 'merge') {
+      const samePost = postRelation.value === '同一帖子';
+      const missing = candidate.missing_people?.length;
+      if ((samePost || missing) && !await confirmMerge(candidate, samePost)) return;
+      if (route.fullPath !== path || row.value !== candidate) return;
+      if (missing) {
+        reviewHref = router.resolve({ path: '/admin/review', query: { state: 'image', image: candidate.merge_representative_id } }).href;
+        // Reserve the tab during the click, but fetch review data only after the merge commits.
+        reviewTab = window.open('about:blank', '_blank');
+        if (reviewTab) reviewTab.opener = null;
+      }
+    }
     if (action === "delete_a" || action === "delete_b" || action === "delete_both") {
       const targets = action === "delete_a" ? `左图 #${a}` : action === "delete_b" ? `右图 #${b}` : `左图 #${a} 和右图 #${b}`;
       if (!await confirm(`将${targets}移入回收站？不影响其他图片或重复分组。将清理本地图片文件，保留缩略图和审核记录；恢复时需要重新取得原文件。`)) return;
     }
-    const path = route.fullPath;
     const result = await send("/admin/duplicates", { a, b, action });
+    if (reviewHref) {
+      openReview(reviewTab, reviewHref);
+      reviewTab = null;
+    }
     if (route.fullPath !== path) return;
     successors = rows.value.slice(current.value + 1);
     targetIndex = current.value;
@@ -216,6 +256,7 @@ async function decide(action: Action) {
   } catch (e) {
     message.error((e as Error).message);
   } finally {
+    reviewTab?.close();
     saving.value = null;
   }
 }

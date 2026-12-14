@@ -2823,6 +2823,11 @@ DetectionTag = Literal['whole', 'crop', 'padding', 'rotation', 'flip', 'edge', '
 DuplicateStatus = Literal['pending', 'auto', 'merge', 'separate', 'excluded']
 
 
+class MissingPerson(BaseModel):
+    id: int
+    name: str
+
+
 class DuplicateCandidate(BaseModel):
     a: int
     b: int
@@ -2834,6 +2839,8 @@ class DuplicateCandidate(BaseModel):
     overlap_rects: tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None = Field(
         description='Left, top, right, bottom (exclusive) in oriented image pixels, ordered by a then b.')
     images: list[dict]
+    merge_representative_id: int = Field(description='Review representative after merging both groups.')
+    missing_people: list[MissingPerson] = Field(description='People on active versions absent from the merged review representative.')
 
 
 class DuplicatePage(BaseModel):
@@ -2932,6 +2939,7 @@ def duplicates(
                 images[post.pop('image_id')]['sources'].append(post)
             for pair in result:
                 pair['images'] = [images[pair['a']], images[pair['b']]]
+            duplicate_review.add_merge_previews(db, result)
         if page is None:
             return result
         return DuplicatePage(items=result, total=total, page=offset // page_size + 1, page_size=page_size, offset=offset, index=index, scope_group_id=group)

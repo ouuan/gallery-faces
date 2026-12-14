@@ -8821,6 +8821,19 @@
             },
             "type": "array",
             "title": "Images"
+          },
+          "merge_representative_id": {
+            "type": "integer",
+            "title": "Merge Representative Id",
+            "description": "Review representative after merging both groups."
+          },
+          "missing_people": {
+            "items": {
+              "$ref": "#/components/schemas/MissingPerson"
+            },
+            "type": "array",
+            "title": "Missing People",
+            "description": "People on active versions absent from the merged review representative."
           }
         },
         "type": "object",
@@ -8833,7 +8846,9 @@
           "score",
           "alignment",
           "overlap_rects",
-          "images"
+          "images",
+          "merge_representative_id",
+          "missing_people"
         ],
         "title": "DuplicateCandidate"
       },
@@ -11191,6 +11206,24 @@
           "token"
         ],
         "title": "Membership"
+      },
+      "MissingPerson": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "MissingPerson"
       },
       "Monitor": {
         "properties": {
