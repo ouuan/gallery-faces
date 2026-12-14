@@ -75,8 +75,8 @@ def test_effective_scope_dedup_and_checkpoint(client, ready_accounts):
 @pytest.mark.parametrize('options,saved,expected', [
     ({}, 'old-media-cursor', [0, 'old-media-cursor']),
     ({'quoted': True}, '[0,"media-page"]', [0, 'media-page']),
-    ({'quoted': True}, '[1,"quotes-page"]', [1, None]),
-    ({'retweets': True}, '[1,"reposts-page"]', [1, None]),
+    ({'quoted': True}, '[1,"tweets-page"]', [1, 'tweets-page']),
+    ({'retweets': True}, '[2,"reposts-page"]', [2, 'reposts-page']),
 ])
 def test_x_account_cursor_round_trip(client, ready_accounts, options, saved, expected):
     identifier = client.post('/api/v1/admin/import', json={'urls': ['https://x.com/alice'], 'scope': options}).json()[0]['task_id']

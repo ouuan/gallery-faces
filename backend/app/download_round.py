@@ -110,8 +110,6 @@ class DownloadRound:
                 self.feed_index, self.cursor = json.loads(self.cursor)
             except json.JSONDecodeError:
                 self.feed_index = 0
-            if self.feed_index > 0 and urlsplit(self.payload['url']).hostname in ('x.com', 'www.x.com', 'twitter.com', 'www.twitter.com'):
-                self.cursor = None
         self.started_from_cursor = False
         self.advanced = False
         self.saw_item = False

@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from app import schema as model
 
 from app import db, monitors, worker
+from app.download_round import DownloadRound
 from test_workflows import client, image
 
 def create(client, **kwargs):
@@ -57,7 +58,6 @@ def test_monitor_nicknames_by_platform(client):
 
 def test_list_title_refresh(client, ready_accounts):
     from gallery_dl.exception import HttpError
-    from app.download_round import DownloadRound
     from app.downloader import refresh_list_title
 
     create(client, username='i/lists/123')
@@ -117,6 +117,44 @@ def test_pause_resume_cancel_race_and_delete(client, ready_accounts, monkeypatch
     with db.connect() as conn:
         assert fixture_sql(conn, 'SELECT 1 FROM images WHERE id=%s',(photo,)).fetchone()
     assert client.post(f"/api/v1/admin/tasks/{result['task_id']}/retry", json={}).status_code == 400
+
+@pytest.mark.parametrize('subtype,source,feed', [
+    ('monitor_initial', {}, 'tweets'),
+    ('monitor_now', {'platform': 'instagram'}, 'posts'),
+    ('monitor_scheduled', {'username': 'i/lists/123'}, None),
+    ('monitor_backfill', {}, 'media'),
+])
+def test_monitor_retry_inherits_only_original_checkpoint(client, ready_accounts, monkeypatch, subtype, source, feed):
+    item = create(client, **source)
+    if subtype != 'monitor_initial':
+        run(monkeypatch)
+        with db.connect(True) as conn:
+            start = '2025-01-01T00:00:00Z' if subtype == 'monitor_backfill' else None
+            monitors.enqueue(conn, item['id'], start=start, trigger=subtype)
+    original = worker.claim(('monitor',))
+    assert original['subtype'] == subtype
+    active = DownloadRound(original['id'], original['rounds'])
+    if active.feeds[0] != feed:
+        assert active.next_feed()
+    active.checkpoint('page-2')
+    original['_account_error'] = 'interrupted'
+    worker.execute(original)
+
+    retry_id = client.post(f"/api/v1/admin/tasks/{original['id']}/retry").json()['task_id']
+    retry = worker.claim(('monitor',))
+    assert retry['id'] == retry_id != original['id']
+    resumed = DownloadRound(retry_id, retry['rounds'])
+    assert resumed.payload == original['payload']
+    assert (resumed.feeds[resumed.feed_index], resumed.cursor) == (feed, 'page-2')
+    resumed.checkpoint('page-3')
+    monkeypatch.setattr(worker, 'import_task', lambda task: None)
+    worker.execute(retry)
+    with db.connect(True) as conn:
+        assert not fixture_sql(conn, 'SELECT 1 FROM download_cursors WHERE task_id=%s', (retry_id,)).fetchone()
+        assert fixture_sql(conn, 'SELECT cursor FROM download_cursors WHERE task_id=%s',
+                           (original['id'],)).fetchone()[0] == retry['_progress'].cursor
+        monitors.enqueue(conn, item['id'])
+    assert worker.claim(('monitor',))['_progress'].cursor is None
 
 def test_partial_batch_retry_and_recovery(client, ready_accounts, monkeypatch):
     a = create(client)

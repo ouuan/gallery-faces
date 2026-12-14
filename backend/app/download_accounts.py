@@ -243,7 +243,6 @@ def retry_bindings(conn, task_id, new_id):
     statement = pg_insert(binding).from_select(['task_id', 'platform', 'account_id', 'reassign'], source)
     conn.execute(statement.on_conflict_do_update(index_elements=[binding.task_id, binding.platform],
                  set_=dict(account_id=statement.excluded.account_id, reassign=True)))
-    conn.execute(sa.delete(model.DownloadCursor).where(model.DownloadCursor.task_id == new_id))
 
 
 def snapshot(directory, platform, credentials):

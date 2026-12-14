@@ -213,13 +213,51 @@ def test_legacy_counters_reset_only_on_first_claim(client, ready_accounts):
         assert (row['done'], row['total'], row['result']) == (0, 0, EMPTY_RESULT)
 
 
-@pytest.mark.parametrize('status', ['done', 'cancelled', 'failed'])
-def test_terminal_monitor_releases_items(client, status):
+@pytest.mark.parametrize('host,feed', [
+    ('x.com', 'media'), ('x.com', 'tweets'), ('x.com', 'reposts'),
+    ('instagram.com', 'posts'),
+])
+def test_failed_account_retry_resumes_page(client, ready_accounts, monkeypatch, host, feed):
+    platform, cookies = ('x', 'auth_token=other') if host == 'x.com' else ('instagram', 'sessionid=other')
+    assert client.post('/api/v1/admin/accounts', data={
+        'platform': platform, 'alias': 'other', 'text': cookies, 'round_pause_minutes': 0,
+    }).status_code == 200
+    identifier = client.post('/api/v1/admin/import', json={
+        'urls': [f'https://{host}/alice'], 'scope': {'retweets': True},
+    }).json()[0]['task_id']
+    task = worker.claim(('download',))
+    def interrupted(task):
+        active = DownloadRound(identifier, task['rounds'])
+        while active.feeds[active.feed_index] != feed:
+            assert active.next_feed()
+        active.checkpoint('next-page')
+        raise ValueError('interrupted')
+    monkeypatch.setattr(worker, 'import_task', interrupted)
+    worker.execute(task)
+    assert client.post(f'/api/v1/admin/tasks/{identifier}/retry').status_code == 200
+    retry = worker.claim(('download',))
+    assert retry['_credentials'].account_id != task['_credentials'].account_id
+    active = DownloadRound(identifier, retry['rounds'])
+    assert (active.feeds[active.feed_index], active.cursor) == (feed, 'next-page')
+    monkeypatch.setattr(worker, 'import_task', lambda task: None)
+    worker.execute(retry)
+    with db.connect() as conn:
+        assert not fixture_sql(conn, 'SELECT 1 FROM download_cursors WHERE task_id=%s', (identifier,)).fetchone()
+
+
+@pytest.mark.parametrize('status,item_error', [('done', False), ('cancelled', False), ('failed', False), ('failed', True)])
+def test_terminal_monitor_cleanup(client, status, item_error):
     with db.connect(True) as conn:
         task_id = fixture_sql(conn, "INSERT INTO tasks(kind) VALUES('monitor') RETURNING id").fetchone()[0]
         fixture_sql(conn, "INSERT INTO download_items VALUES(%s,'x','123','1',NULL)", (task_id,))
+        fixture_sql(conn, "INSERT INTO download_cursors VALUES(%s,'next-page')", (task_id,))
+        if item_error:
+            fixture_sql(conn, "INSERT INTO download_item_errors VALUES(%s,'x','124','1','broken')", (task_id,))
         fixture_sql(conn, 'UPDATE tasks SET status=%s WHERE id=%s', (status, task_id))
         assert not fixture_sql(conn, 'SELECT 1 FROM download_items WHERE task_id=%s', (task_id,)).fetchone()
+        assert not fixture_sql(conn, 'SELECT 1 FROM download_item_errors WHERE task_id=%s', (task_id,)).fetchone()
+        saved = fixture_sql(conn, 'SELECT 1 FROM download_cursors WHERE task_id=%s', (task_id,)).fetchone()
+        assert bool(saved) == (status == 'failed' and not item_error)
 
 
 def test_corrupt_item_between_good_ones_is_retried_separately(client, ready_accounts, tmp_path, monkeypatch):
@@ -227,6 +265,7 @@ def test_corrupt_item_between_good_ones_is_retried_separately(client, ready_acco
     attempted = []
     def collect(task):
         active = DownloadRound(identifier, task['rounds'])
+        assert active.cursor is None
         for number in (1, 2, 2, 3):
             meta = metadata({**RAW, 'num': number}, '')
             if active.skip(meta):
@@ -237,6 +276,7 @@ def test_corrupt_item_between_good_ones_is_retried_separately(client, ready_acco
                 path.write_bytes(b'broken')
             active.stage(path, meta, tmp_path)
             active.import_ready()
+        active.checkpoint('after-corrupt-item')
     monkeypatch.setattr(worker, 'import_task', collect)
     worker.execute(worker.claim(('download',)))
     with db.connect() as conn:
@@ -270,8 +310,8 @@ def test_downloader_exits_when_worker_is_killed():
         parent.stdout.close()
 
 
-@pytest.mark.parametrize('expired_cursor', [False, True])
-def test_gallery_dl_keeps_checked_media_before_policy_denial(client, ready_accounts, tmp_path, monkeypatch, expired_cursor):
+@pytest.mark.parametrize('expired_feed', [None, 'media', 'tweets'])
+def test_gallery_dl_keeps_checked_media_before_policy_denial(client, ready_accounts, tmp_path, monkeypatch, expired_feed):
     photo = source(tmp_path)
     identifier = enqueue(client)
     script = '''
@@ -291,7 +331,7 @@ def timeline(self, name):
         raise ValueError('expired test cursor')
     for identifier in ('123', '124'):
         yield {'id_str': identifier, 'user': {'protected': identifier == '124'}}
-TwitterAPI.user_media_photos = timeline
+TwitterAPI.user_media_photos = TwitterAPI.user_original_timeline = timeline
 TwitterExtractor._transform_tweet = lambda self, tweet: {'tweet_id': tweet['id_str'], 'author': {'name': 'alice'}, 'date': datetime(2026, 1, 1)}
 TwitterExtractor._extract_files = lambda self, data, tweet: [{'url': 'https://pbs.twimg.com/' + data['id_str'] + '.png'}]
 def send(self, req, **kwargs):
@@ -311,13 +351,21 @@ raise SystemExit(main())
         return popen([sys.executable, '-c', script, str(photo), *command[3:]], **kwargs)
     monkeypatch.setattr(worker.subprocess, 'Popen', mocked)
     task = worker.claim(('download',))
-    if expired_cursor:
-        DownloadRound(identifier, task['rounds']).checkpoint('expired')
+    if expired_feed:
+        active = DownloadRound(identifier, task['rounds'])
+        if expired_feed == 'tweets':
+            assert active.next_feed()
+        active.checkpoint('expired')
+        task['_account_error'] = 'interrupted'
+        worker.execute(task)
+        assert client.post(f'/api/v1/admin/tasks/{identifier}/retry').status_code == 200
+        task = worker.claim(('download',))
         worker.execute(task)
         with db.connect() as conn:
             assert fixture_sql(conn, 'SELECT status FROM tasks WHERE id=%s', (identifier,)).fetchone()[0] == 'queued'
-            assert not fixture_sql(conn, 'SELECT cursor FROM download_cursors WHERE task_id=%s', (identifier,)).fetchone()
         task = worker.claim(('download',))
+        active = DownloadRound(identifier, task['rounds'])
+        assert active.feeds[active.feed_index] == expired_feed and active.cursor is None
     worker.execute(task)
     with db.connect() as conn:
         task = fixture_sql(conn, 'SELECT * FROM tasks WHERE id=%s', (identifier,)).fetchone()

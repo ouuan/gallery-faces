@@ -75,6 +75,9 @@ def enqueue(db, mid, start=None, end=None, retry=None, trigger='monitor_now', ti
     task_id = db.execute(sa.insert(model.Task).values(kind='monitor', payload=payload, tier=retry['tier'] if retry else tier).returning(model.Task.id)).fetchone()[0]
     if retry:
         retry_bindings(db, retry['id'], task_id)
+        cursor = model.DownloadCursor
+        checkpoint = sa.select(sa.literal(task_id), cursor.cursor).where(cursor.task_id == retry['id'])
+        db.execute(sa.insert(cursor).from_select(['task_id', 'cursor'], checkpoint))
     return task_id
 
 def cancel(db, mid):
