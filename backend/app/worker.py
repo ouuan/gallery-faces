@@ -612,10 +612,14 @@ def execute_download(task):
     except Exception as exc:
         status, error = 'failed', str(exc) if isinstance(exc, ValueError) else type(exc).__name__
     with connect(True) as db:
+        # Use the same monitor -> task lock order as replacement and pause.
+        if task['kind'] == 'monitor':
+            db.execute(sa.select(model.Monitor.id).where(
+                model.Monitor.id == task['payload']['monitor_id']).with_for_update())
         row = db.execute(
             sa.select(model.Task.cancel_requested).where(
                 model.Task.id == task['id'], model.Task.rounds == task['rounds'], model.Task.status == 'running'
-            )
+            ).with_for_update()
         ).fetchone()
         if not row:
             return
@@ -651,7 +655,7 @@ def execute_download(task):
             )
             .where(model.Task.id == task['id'])
         )
-        if task['kind'] == 'monitor':
+        if task['kind'] == 'monitor' and status != 'cancelled':
             from .monitors import finish
             finish(db, task)
 

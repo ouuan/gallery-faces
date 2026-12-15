@@ -38,7 +38,9 @@ from . import announcements, game_admin, game_boards, game_rooms, list_queries, 
 from .review_format import fits
 from .group_index import REVIEW_FLAGS
 from .db import DATA, IMPORT, connect, init, settings, schedule_rematch, schedule_below_threshold_rematch, cleanup_deleted_files, startup_phase
-from .security import download_url, cookie_bytes
+from .security import cookie_bytes
+from . import download_queue as downloads
+from .monitors import date_bounds, download_bounds
 from . import account_management, download_accounts
 from .feed_scope import ImportScope, effective_scope
 from .importer import validate_url, safe_directory
@@ -811,14 +813,6 @@ def reference_delete(reference_id: int, _: None = Depends(admin)):
         ).rowcount and was_active:
             schedule_rematch(db)
     return {"ok": True}
-
-
-def date_bounds(start, end):
-    from .monitors import instant
-    lower, upper = instant(start) if start else None, instant(end) if end else None
-    if lower and upper and lower >= upper:
-        fail("结束时间必须晚于开始时间")
-    return lower, upper
 
 
 PeopleMatch = Literal["any", "all", "exact", "subset"]
@@ -2433,6 +2427,7 @@ def directories(_: None = Depends(admin)):
 
 
 class ImportInput(BaseModel):
+    resolutions: dict[str, downloads.Resolution] = Field(default_factory=dict)
     scope: ImportScope = Field(default_factory=ImportScope)
     urls: list[str] = []
     hashtags: Hashtags = Field(default_factory=list)
@@ -2441,15 +2436,13 @@ class ImportInput(BaseModel):
     end: str = ""
 
 
-@app.post("/api/v1/admin/import")
-def import_create(body: ImportInput, _: None = Depends(admin)):
+@app.post("/api/v1/admin/import", response_model_exclude_unset=True)
+def import_create(body: ImportInput, _: None = Depends(admin)) -> list[downloads.ImportResult]:
     results = []
     if body.scope.reposts and (body.start or body.end):
         fail('包含 Instagram 转发时，不能按日期筛选')
     with connect(True) as db:
-        start, end = date_bounds(body.start, body.end)
-        start = start.isoformat().replace('+00:00', 'Z') if start else None
-        end = end.isoformat().replace('+00:00', 'Z') if end else None
+        start, end = download_bounds(body.start, body.end)
         if body.directory is not None:
             try:
                 safe_directory(body.directory)
@@ -2461,42 +2454,27 @@ def import_create(body: ImportInput, _: None = Depends(admin)):
             results.append(
                 {"value": body.directory, "status": "queued", "task_id": task}
             )
-        seen = set()
+        pending = {}
         for url in body.urls:
             url = url.strip()
             if not url:
                 continue
             try:
-                _, url = download_url(url)
+                url = downloads.source_url(url)
             except ValueError:
                 results.append({'value': url, 'status': 'invalid'})
                 continue
-            if url in seen:
+            if url in pending:
                 results.append({"value": url, "status": "duplicate"})
                 continue
-            seen.add(url)
-            scope = effective_scope(url, body.scope.model_dump())
-            task = model.Task
-            def payload_or(field, default):
-                return sa.func.coalesce(task.payload[field], sa.literal(default, type_=task.payload.type))
-            active = db.execute(sa.select(task.id).where(task.kind == 'download', task.payload['url'].as_string() == url,
-                                task.payload['start'].as_string().is_not_distinct_from(start), task.payload['end'].as_string().is_not_distinct_from(end),
-                                payload_or('hashtags', []) == body.hashtags, payload_or('scope', {}) == scope,
-                                task.status.in_(['queued', 'running']))).fetchone()
-            if active:
-                results.append(
-                    {"value": url, "status": "duplicate", "task_id": active[0]}
-                )
-                continue
-            task = db.execute(
-                sa.insert(model.Task)
-                .values(
-                    kind='download',
-                    payload={'url': url, 'start': start, 'end': end, 'hashtags': body.hashtags, 'scope': scope},
-                )
-                .returning(model.Task.id),
-            ).fetchone()[0]
-            results.append({"value": url, "status": "queued", "task_id": task})
+            pending[url] = len(results)
+            results.append({'value': url})
+        downloads.lock_sources(db, pending)
+        for url, index in pending.items():
+            results[index].update(downloads.create_download(
+                db, url, start, end, body.hashtags, effective_scope(url, body.scope.model_dump()),
+                body.resolutions.get(url),
+            ))
     return results
 
 
@@ -2561,27 +2539,22 @@ def record_task_retry(db, row, task_ids):
     return info
 
 
-@app.post("/api/v1/admin/tasks/{task_id}/{action}")
+@app.post("/api/v1/admin/tasks/{task_id}/{action}", response_model_exclude_unset=True)
 def task_action(
-    task_id: int, action: Literal["cancel", "retry"], _: None = Depends(admin)
-):
+    task_id: int, action: Literal["cancel", "retry"], body: downloads.RetryInput | None = None,
+    _: None = Depends(admin),
+) -> downloads.ActionResult:
     with connect(True) as db:
-        row = db.execute(sa.select(model.Task).where(model.Task.id == task_id)).fetchone()
+        resolution = body.resolution if body else None
+        query = sa.select(model.Task).where(model.Task.id == task_id)
+        row = db.execute(query).fetchone()
         if not row:
             fail("任务不存在", 404)
+        if action == 'retry' and row['kind'] == 'download':
+            downloads.lock_sources(db, [downloads.source_url(row['payload']['url'])])
+            row = db.execute(query.with_for_update()).fetchone()
         if action == "cancel":
-            db.execute(
-                sa.update(model.Task)
-                .values(
-                    cancel_requested=True,
-                    finished_at=sa.case(
-                        (model.Task.status == 'queued', sa.func.statement_timestamp()), else_=model.Task.finished_at
-                    ),
-                    stage=sa.case((model.Task.status == 'queued', '已取消'), else_=model.Task.stage),
-                    status=sa.case((model.Task.status == 'queued', 'cancelled'), else_=model.Task.status),
-                )
-                .where(model.Task.id == task_id, model.Task.status.in_(['queued', 'running'])),
-            )
+            downloads.cancel_tasks(db, model.Task.id == task_id)
         elif row["status"] in ("failed", "cancelled"):
             if row['kind'] == 'recognition':
                 fail('图片不保留，请重新上传', 409)
@@ -2610,9 +2583,17 @@ def task_action(
                 fail('已有头像更新任务', 409)
             if row["kind"] == "monitor":
                 from .monitors import enqueue
-                tid = enqueue(db, row["payload"]["monitor_id"], retry=row)
+                tid = enqueue(db, row["payload"]["monitor_id"], retry=row, choice=resolution)
+                if isinstance(tid, downloads.TaskConflict):
+                    return {'ok': False, 'conflict': tid}
                 info = record_task_retry(db, row, [tid])
                 return {'ok': True, 'task_id': tid, 'task': {'id': task_id, 'retry_info': info}}
+            if row['kind'] == 'download':
+                result = downloads.check_download(db, row['payload'], resolution, retry=row)
+                if result:
+                    if result['status'] == 'duplicate':
+                        return {'ok': False, 'duplicate': True, 'task_id': result['task_id']}
+                    return {'ok': False, 'conflict': result['conflict']}
             if row["kind"] in ("detect", "rematch"):
                 require_active(db, row["image_id"])
             if (

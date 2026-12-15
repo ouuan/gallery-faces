@@ -51,8 +51,8 @@ def test_effective_scope_dedup_and_checkpoint(client, ready_accounts):
     def submit(**options):
         return client.post('/api/v1/admin/import', json={'urls': ['https://instagram.com/a'], 'scope': options}).json()[0]
     identifier = submit(reposts=True)['task_id']
-    assert submit(reposts=True, quoted=True)['status'] == 'duplicate'
-    assert submit()['status'] == 'queued'
+    assert submit(reposts=True, quoted=True)['conflict']['requested']['scope']['reposts']
+    assert not submit()['conflict']['requested']['scope']['reposts']
     task = worker.claim(('download',))
     assert task['id'] == identifier
     def load():
@@ -165,7 +165,7 @@ def test_monitor_scope_validation_snapshot_and_retry(client, ready_accounts, mon
     retry = client.post(f"/api/v1/admin/tasks/{item['task_id']}/retry").json()['task_id']
     assert get_task(retry)['payload']['scope'] == defaults
     run(monkeypatch)
-    task = client.post(endpoint + '/batch', json={'ids': [item['id']], 'action': 'backfill', 'start': '2025-01-01T00:00:00Z'}).json()[0]
+    task = client.post(endpoint + '/batch', json={'ids': [item['id']], 'action': 'download', 'start': '2025-01-01T00:00:00Z'}).json()[0]
     assert get_task(task['task_id'])['payload']['scope'] == updated
 
 

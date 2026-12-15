@@ -17,6 +17,26 @@ def test_upgraded_schema_matches_models():
         command.check(config(connection))
 
 
+def test_monitor_replacement_index():
+    with postgres_schema(), engine().begin() as connection:
+        cfg = config(connection)
+        command.downgrade(cfg, '0019')
+        sql = connection.exec_driver_sql
+        sql("""INSERT INTO tasks(kind, status, payload) VALUES
+               ('monitor', 'running', '{"monitor_id":1, "mode":"backfill"}')""")
+        command.upgrade(cfg, 'head')
+        assert sql("SELECT subtype,status FROM tasks").one() == ('monitor_backfill', 'running')
+        submit = """INSERT INTO tasks(kind, payload) VALUES ('monitor','{"monitor_id":1}')
+                    ON CONFLICT DO NOTHING RETURNING id"""
+        assert sql(submit).first() is None
+        sql("UPDATE tasks SET cancel_requested=true WHERE status='running'")
+        assert sql(submit).first() is not None
+        assert sql(submit).first() is None
+        command.downgrade(cfg, '0019')
+        assert sql("SELECT subtype,status FROM tasks ORDER BY id").all() == [
+            ('monitor_backfill', 'cancelled'), ('monitor', 'queued')]
+
+
 def test_people_order_upgrade_and_deletion():
     with postgres_schema(), engine().begin() as connection:
         cfg = config(connection)

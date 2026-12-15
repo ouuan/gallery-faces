@@ -13,9 +13,9 @@ def test_import_task_ranges(client):
     body = {'urls': ['https://x.com/alice'], 'start': '2026-11-18T00:00:00+08:00', 'end': '2026-11-19T00:00:00+08:00'}
     first = client.post('/api/v1/admin/import', json=body).json()[0]
     assert first['status'] == 'queued'
-    assert client.post('/api/v1/admin/import', json=body).json()[0] == {**first, 'status': 'duplicate'}
+    assert client.post('/api/v1/admin/import', json=body).json()[0]['conflict']['existing'][0]['id'] == first['task_id']
     second = client.post('/api/v1/admin/import', json={**body, 'start': ''}).json()[0]
-    assert second['status'] == 'queued' and second['task_id'] != first['task_id']
+    assert second['status'] == 'conflict' and second['conflict']['requested']['start'] is None
     with db.connect(True) as conn:
         payload = fixture_sql(conn, 'SELECT payload FROM tasks WHERE id=%s', (first['task_id'],)).fetchone()[0]
         assert payload['start'] == '2026-11-17T16:00:00Z'
@@ -26,7 +26,7 @@ def test_import_task_ranges(client):
     for dates in ({}, {'start': '2026-11-18T00:00:00+08:00'}, {'end': '2026-11-19T00:00:00+08:00'}):
         response = client.post('/api/v1/admin/import', json={'urls': body['urls'], **dates})
         assert response.status_code == 200
-        assert client.post('/api/v1/admin/import', json={'urls': body['urls'], **dates}).json()[0]['status'] == 'duplicate'
+        assert response.json()[0]['status'] == 'conflict'
 
 
 @pytest.mark.parametrize('start,end', [(None, None), ('2026-11-17T16:00:00Z', None), (None, '2026-11-18T16:00:00Z'), ('2026-11-17T16:00:00Z', '2026-11-18T16:00:00Z')])

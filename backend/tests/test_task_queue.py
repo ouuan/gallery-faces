@@ -16,10 +16,10 @@ def test_manual_incremental_update_precedes_backfill(client, ready_accounts):
     history = create(client, username='bob')
     for monitor in (manual, history):
         monitors.edit(monitor['id'], monitors.Edit(paused=True))
-    backfill = monitors.batch(monitors.Batch(ids=[history['id']], action='backfill', start='2020-01-01T00:00:00Z'))[0]
+    backfill = monitors.batch(monitors.Batch(ids=[history['id']], action='download', start='2020-01-01T00:00:00Z'))[0]
     update = monitors.batch(monitors.Batch(ids=[manual['id']], action='update'))[0]
-    for expected, subtype, tier in [(update, 'monitor_now', 'scheduled'), (backfill, 'monitor_backfill', 'bulk')]:
-        task = worker.claim(('monitor',))
+    for expected, subtype, tier in [(update, 'monitor_now', 'scheduled'), (backfill, 'account', 'bulk')]:
+        task = worker.claim(('monitor', 'download'))
         assert (task['id'], task['subtype'], task['tier']) == (expected['task_id'], subtype, tier)
 
 
@@ -42,7 +42,7 @@ def test_io_origin_rotation_and_derived_work(client, ready_accounts, tmp_path, m
         fixture_sql(conn, "UPDATE tasks SET status='done' WHERE id=%s", (initial['id'],))
     monitors.schedule_due()
     scheduled = get_task(monitors.listing()[0]['active_task_id'])
-    assert monitors.batch(monitors.Batch(action='update', ids=[monitor['id']]))[0]['task_id'] == scheduled['id']
+    assert monitors.batch(monitors.Batch(action='update', ids=[monitor['id']]))[0]['conflict'].existing[0].id == scheduled['id']
     assert get_task(scheduled['id']) == scheduled
     items = client.post(api + '/import', json={'urls': ['https://instagram.com/p/one', '', 'https://instagram.com/p/one/']}).json()
     assert [row['status'] for row in items] == ['queued', 'duplicate']

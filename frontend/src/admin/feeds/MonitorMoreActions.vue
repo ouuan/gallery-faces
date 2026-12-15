@@ -3,7 +3,7 @@ import { computed, ref } from 'vue';
 import { NButton, NDropdown } from 'naive-ui';
 import MoreMenuButton from '../../shared/MoreMenuButton.vue';
 
-type Action = 'backfill' | 'interval' | 'hashtags' | 'scope' | 'delete';
+type Action = 'download' | 'interval' | 'hashtags' | 'scope' | 'delete';
 const props = defineProps<{ batch?: boolean; disabled: boolean }>();
 const emit = defineEmits<{ select: [action: Action] }>();
 const shown = ref(false);
@@ -15,7 +15,7 @@ function option(key: Action, label: string) {
   } };
 }
 const actions = computed(() => [
-  option('backfill', '补齐'),
+  option('download', '单次下载'),
   option('interval', '修改间隔'),
   ...(props.batch ? [] : [option('hashtags', '修改标签')]),
   option('scope', '修改抓取范围'),

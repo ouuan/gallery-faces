@@ -90,7 +90,7 @@ def test_success_overlap_backfill_and_failure(client, ready_accounts, monkeypatc
     assert get_task(tid)['payload']['start'] == '2026-01-01T23:55:00Z'
     run(monkeypatch, failure=True)
     assert monitors.listing()[0]['progress_at'] == row['progress_at']
-    result = monitors.batch(monitors.Batch(ids=[item['id']], action='backfill', start='2025-01-01T00:00:00Z'))[0]
+    result = monitors.batch(monitors.Batch(ids=[item['id']], action='download', start='2025-01-01T00:00:00Z'))[0]
     assert result['task_id']
     run(monkeypatch)
     assert monitors.listing()[0]['progress_at'] == row['progress_at']
@@ -100,8 +100,10 @@ def test_pause_resume_cancel_race_and_delete(client, ready_accounts, monkeypatch
     item = create(client, start='2025-01-01T00:00:00Z')
     task = worker.claim()
     monitors.edit(item['id'], monitors.Edit(paused=True))
-    assert client.post(f"/api/v1/admin/monitors/{item['id']}/resume",json={}).status_code == 409
+    resumed = client.post(f"/api/v1/admin/monitors/{item['id']}/resume",json={}).json()
     worker.execute(task)
+    assert monitors.listing()[0]['active_task_id'] == resumed['task_id']
+    monitors.edit(item['id'], monitors.Edit(paused=True))
     assert monitors.listing()[0]['progress_at'] is None
     for mode in ['catch_up','new','start']:
         response = monitors.resume(item['id'], monitors.Resume(mode=mode, start='2024-01-01T00:00:00Z'))
@@ -129,8 +131,11 @@ def test_monitor_retry_inherits_only_original_checkpoint(client, ready_accounts,
     if subtype != 'monitor_initial':
         run(monkeypatch)
         with db.connect(True) as conn:
-            start = '2025-01-01T00:00:00Z' if subtype == 'monitor_backfill' else None
-            monitors.enqueue(conn, item['id'], start=start, trigger=subtype)
+            if subtype == 'monitor_backfill':
+                legacy = get_task(item['task_id'])['payload'] | dict(mode='backfill', start='2025-01-01T00:00:00Z')
+                conn.execute(sa.insert(model.Task).values(kind='monitor', payload=legacy))
+            else:
+                monitors.enqueue(conn, item['id'], trigger=subtype)
     original = worker.claim(('monitor',))
     assert original['subtype'] == subtype
     active = DownloadRound(original['id'], original['rounds'])
@@ -160,8 +165,8 @@ def test_partial_batch_retry_and_recovery(client, ready_accounts, monkeypatch):
     a = create(client)
     b = create(client, username='bob')
     monitors.edit(b['id'], monitors.Edit(paused=True))
-    result = monitors.batch(monitors.Batch(ids=[a['id'],b['id'],999],action='backfill',start='2020-01-01T00:00:00Z'))
-    assert [r['status'] for r in result] == ['error','queued','error']
+    result = monitors.batch(monitors.Batch(ids=[a['id'],b['id'],999],action='update'))
+    assert [r['status'] for r in result] == ['conflict','queued','error']
     task = worker.claim()
     worker.recover_tasks()
     assert get_task(task['id'])['status'] == 'queued'
@@ -176,7 +181,7 @@ def test_partial_batch_retry_and_recovery(client, ready_accounts, monkeypatch):
     child = response.json()['task_id']
     assert get_task(child)['payload'] == task['payload']
     assert response.json()['task'] == {'id': task['id'], 'retry_info': {'count': 1, 'task_ids': [child]}}
-    assert client.post(f"/api/v1/admin/tasks/{task['id']}/retry",json={}).status_code == 409
+    assert client.post(f"/api/v1/admin/tasks/{task['id']}/retry",json={}).json()['conflict']['existing'][0]['id'] == child
     original, = client.get('/api/v1/admin/tasks?kind=monitor&status=failed').json()['items']
     assert original['id'] == task['id'] and original['retry_info'] == response.json()['task']['retry_info']
     run(monkeypatch, failure=True)
@@ -211,7 +216,7 @@ def test_validation_candidates_interval_and_source_roundtrip(client):
     assert client.put(f'/api/v1/admin/posts/{post}',json=payload).status_code == 200
     with db.connect() as conn:
         assert fixture_sql(conn, 'SELECT published_at FROM posts WHERE id=%s',(post,)).fetchone()[0] == datetime(2026, 1, 1, 6, 49, 56, tzinfo=timezone.utc)
-    assert client.post('/api/v1/admin/monitors/batch',json={'ids':[item['id']],'action':'backfill','start':''}).status_code == 400
+    assert client.post('/api/v1/admin/monitors/batch',json={'ids':[item['id']],'action':'backfill','start':''}).status_code == 422
     client.post('/api/v1/logout',json={})
     assert client.get('/api/v1/admin/monitors').status_code == 401
 
@@ -237,12 +242,11 @@ def test_batch_pause_resume_respects_task_state(client, ready_accounts, monkeypa
         assert client.post(path, json=body | {'start': ''}).status_code == 400
         assert all(row['paused'] for row in monitors.listing() if row['id'] in ids)
     resumed = client.post(path, json=body).json()
-    assert [row['status'] for row in resumed] == ['error', 'error', 'resumed']
-    assert resumed[0]['error'] == '请等待活动任务结束后恢复'
+    assert [row['status'] for row in resumed] == ['resumed', 'error', 'resumed']
     payload = get_task(resumed[2]['task_id'])['payload']
     assert payload['start'] == {'catch_up': original_start, 'new': timestamp.isoformat().replace('+00:00', 'Z'), 'start': body['start']}[mode]
     assert {row['id']: row['paused'] for row in monitors.listing()} == {
-        running['id']: 1, queued['id']: 0, untouched['id']: 0,
+        running['id']: 0, queued['id']: 0, untouched['id']: 0,
     }
 
 
@@ -301,8 +305,8 @@ def test_list_monitor_canonicalization_and_scheduling(client, ready_accounts, mo
     assert get_task(item['task_id'])['payload']['url'] == 'https://x.com/i/lists/123456/'
     assert client.post('/api/v1/admin/monitors', json={'platform': 'x', 'username': 'i/lists/123456'}).status_code == 409
     run(monkeypatch)
-    result = monitors.batch(monitors.Batch(ids=[item['id']], action='backfill', start='2020-01-01T00:00:00Z'))[0]
-    assert get_task(result['task_id'])['payload']['url'] == 'https://x.com/i/lists/123456/'
+    result = monitors.batch(monitors.Batch(ids=[item['id']], action='download', start='2020-01-01T00:00:00Z'))[0]
+    assert get_task(result['task_id'])['payload']['url'] == 'https://x.com/i/lists/123456'
     run(monkeypatch)
     monitors.edit(item['id'], monitors.Edit(paused=True))
     resumed = monitors.resume(item['id'], monitors.Resume())

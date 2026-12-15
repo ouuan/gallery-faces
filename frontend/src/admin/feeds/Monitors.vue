@@ -13,6 +13,10 @@ import LocalDateTime from "../../shared/LocalDateTime.vue";
 import MonitorMoreActions from './MonitorMoreActions.vue';
 import HashtagField, { formatHashtags } from "./HashtagField.vue";
 import type { components } from "../../api/schema";
+import TaskConflicts from './TaskConflicts.vue';
+import { resolveBatch } from './resolve-batch';
+import { rangeError } from '../../shared/date-range';
+const conflicts = ref<InstanceType<typeof TaskConflicts>>();
 type Monitor = components["schemas"]["Monitor"];
 const items = ref<Monitor[]>([]), selected = ref<number[]>([]), error = ref(""), busy = ref(false), loading = ref(false);
 const activePlatform = ref('x');
@@ -60,8 +64,8 @@ const createResults = ref<{ account: PublisherAccount; error?: string }[]>([]);
 const completedAccounts = ref<PublisherAccount[]>([]), batchDefaultStart = ref("");
 const pendingAccounts = computed(() => accounts.value.filter(account => !completedAccounts.value.some(done => done.platform === account.platform && done.username === account.username)));
 const targetPlatforms = computed(() => new Set(pendingAccounts.value.filter(account => supportsAccountScope(account.platform, account.username)).map(account => account.platform)));
-type Dialog = "delete" | "backfill" | "resume" | "interval" | "hashtags" | "scope";
-const dialog = ref<Dialog | null>(null), targets = ref<number[]>([]), since = ref(""), mode = ref("catch_up");
+type Dialog = "delete" | "download" | "resume" | "interval" | "hashtags" | "scope";
+const dialog = ref<Dialog | null>(null), targets = ref<number[]>([]), since = ref(""), until = ref(""), mode = ref("catch_up");
 const results = ref<components['schemas']['BatchResult'][]>([]);
 const selectedMonitors = computed(() => {
   const ids = new Set(selected.value);
@@ -80,7 +84,8 @@ function focusPlatform(platform: string) {
   document.getElementById(`monitor-tab-${activePlatform.value}`)?.focus();
 }
 const updatedLabel = ref('');
-const dialogTitle = computed(() => dialog.value === 'scope' ? '修改抓取范围' : dialog.value === "hashtags" ? "修改话题标签" : dialog.value === "interval" ? "修改 " + targets.value.length + " 项监控的间隔" : dialog.value === "delete" ? "删除 " + targets.value.length + " 项监控" : dialog.value === "resume" ? "恢复监控" : "补齐 " + targets.value.length + " 位发布者");
+const dialogTitle = computed(() => dialog.value === 'scope' ? '修改抓取范围' : dialog.value === "hashtags" ? "修改话题标签" : dialog.value === "interval" ? "修改 " + targets.value.length + " 项监控的间隔" : dialog.value === "delete" ? "删除 " + targets.value.length + " 项监控" : dialog.value === "resume" ? "恢复监控" : "单次下载 · " + targets.value.length + " 位发布者");
+const downloadError = computed(() => rangeError(since.value, until.value));
 const validSince = computed(() => !!since.value && Date.parse(since.value) < Date.now());
 let timer: ReturnType<typeof setInterval> | undefined;
 async function load() {
@@ -142,15 +147,25 @@ function open(action: Dialog, ids: number[]) {
   editHashtags.value = [...(item?.hashtags ?? [])];
   editPlatform.value = item?.platform ?? 'x';
   editScope.value = { ...defaultScope, ...item?.scope };
-  error.value = ""; targets.value = [...ids]; since.value = ""; mode.value = "catch_up"; dialog.value = action;
+  error.value = ""; targets.value = [...ids]; since.value = ""; until.value = ""; mode.value = "catch_up"; dialog.value = action;
 }
 async function batch(action: components['schemas']['Batch']['action'], ids: number[]) {
+  if (action === 'download' && downloadError.value) return;
   if (busy.value || !ids.length || (action === "interval" && !validInterval.value)) return;
   const intervalMinutes = batchInterval.value;
   await perform(async () => {
-    results.value = await send("/admin/monitors/batch", { action, ids: [...ids], start: since.value, ...(action === 'resume' ? { mode: mode.value } : {}), ...(action === "interval" ? { interval_minutes: intervalMinutes } : {}), ...(action === 'scope' ? { scope: monitorScope(editPlatform.value, editScope.value) } : {}) });
+    const options = {
+      action,
+      ...(action === 'download' ? { start: since.value, end: until.value } : {}),
+      ...(action === 'resume' ? { mode: mode.value, start: since.value } : {}),
+      ...(action === 'interval' ? { interval_minutes: intervalMinutes } : {}),
+      ...(action === 'scope' ? { scope: monitorScope(editPlatform.value, editScope.value) } : {}),
+    };
+    results.value = await send("/admin/monitors/batch", { ...options, ids: [...ids] });
     updatedLabel.value = action === 'scope' ? '已修改抓取范围' : '已修改检查间隔';
     dialog.value = null;
+    await resolveBatch(conflicts.value!, results.value, (selected, resolutions) =>
+      send("/admin/monitors/batch", { ...options, ids: selected.map(row => row.id), resolutions }));
   });
 }
 async function confirm() {
@@ -188,7 +203,8 @@ function batchResultLabel(result: components['schemas']['BatchResult']) {
     case 'deleted': return '已删除监控，已导入照片保留';
     case 'paused': return '已暂停';
     case 'resumed': return `已继续监控 · 任务 #${result.task_id}`;
-    case 'queued': return `任务 #${result.task_id} 已提交或复用`;
+    case 'conflict': return '已放弃新任务';
+    case 'queued': return `任务 #${result.task_id} 已提交`;
   }
 }
 onMounted(() => { void load(); timer = setInterval(() => { if (!busy.value && !loading.value) void load(); }, 5000); });
@@ -276,35 +292,42 @@ onUnmounted(() => { clearInterval(timer); });
       </li>
     </ul>
     </section>
+    <TaskConflicts ref="conflicts" />
     <n-modal :show="!!dialog" :mask-closable="!busy" @update:show="!busy && !$event && (dialog = null)">
       <n-card class="monitor-dialog" role="dialog" aria-modal="true" :title="dialogTitle" :aria-label="dialogTitle">
         <n-alert v-if="error" type="error">{{ error }}</n-alert>
-        <p v-if="dialog === 'delete'">将删除监控配置并取消未完成任务，已导入照片会保留</p>
+        <p v-if="dialog === 'delete'">将删除监控配置并取消未完成的监控任务，单次下载不受影响，已导入照片会保留</p>
         <template v-else-if="dialog === 'scope'">
           <p v-if="targets.length > 1">以下范围将覆盖所选 {{ targets.length }} 项 {{ platformLabel(editPlatform) }} 监控的设置，仅对新建任务生效</p>
           <FeedScopeFields v-model="editScope" :platform="editPlatform" :disabled="busy" />
         </template>
         <template v-else-if="dialog === 'hashtags'">
           <HashtagField v-model="editHashtags" :disabled="busy" />
-          <p class="hint">仅影响新建任务。要按新标签检查历史帖子，请使用「补齐」。</p>
+          <p class="hint">仅影响新建任务。要按新标签检查历史帖子，可用「单次下载」</p>
         </template>
         <label v-else-if="dialog === 'interval'" class="field-label">检查间隔（分钟）
           <n-input-number v-model:value="batchInterval" aria-label="检查间隔（分钟）" :disabled="busy" :min="5" :precision="0" />
           <span class="hint">统一应用于所选 {{ targets.length }} 项监控，最少 5 分钟</span>
         </label>
+        <template v-else-if="dialog === 'download'">
+          <p>沿用各发布者的抓取范围和话题标签，不改变监控进度</p>
+          <label class="field-label">开始时间（含）<LocalDateTime contained aria-label="开始时间（含）" v-model="since" :disabled="busy" /></label>
+          <label class="field-label">结束时间（不含）<LocalDateTime contained aria-label="结束时间（不含）" v-model="until" :disabled="busy" /></label>
+          <p v-if="downloadError" class="error-text" role="alert">{{ downloadError }}</p>
+          <p v-else class="hint">留空表示不限，两项都留空将下载全部时间范围</p>
+        </template>
         <template v-else>
-          <p v-if="dialog === 'resume'">将按以下方式继续 {{ targets.length }} 项监控</p>
-          <n-select v-if="dialog === 'resume'" :to="false" v-model:value="mode" aria-label="恢复方式" :options="[{ value: 'catch_up', label: '补齐暂停期间' }, { value: 'new', label: '不补，只收之后新增' }, { value: 'start', label: '指定起始时间' }]" />
-          <template v-if="dialog === 'backfill' || mode === 'start'">
+          <p>将按以下方式继续 {{ targets.length }} 项监控</p>
+          <n-select :to="false" v-model:value="mode" aria-label="恢复方式" :options="[{ value: 'catch_up', label: '补齐暂停期间' }, { value: 'new', label: '不补，只收之后新增' }, { value: 'start', label: '指定起始时间' }]" />
+          <template v-if="mode === 'start'">
             <label class="field-label">起始时间<LocalDateTime contained aria-label="起始时间" v-model="since" :disabled="busy" /></label>
-            <p v-if="dialog === 'backfill'" class="hint">补拉该时刻至提交时刻的帖子，跳过已有媒体。一次性补齐不会修改自动监控进度。</p>
-            <p v-else class="hint">将以所选时间作为新的采集起点，重新开始自动增量检查，跳过已有媒体</p>
+            <p class="hint">将以所选时间作为新的采集起点，重新开始自动增量检查，跳过已有媒体</p>
             <p v-if="since && !validSince" class="error-text">起始时间必须早于当前时间</p>
           </template>
         </template>
         <div class="monitor-toolbar">
           <n-button :disabled="busy" @click="dialog = null">取消</n-button>
-          <n-button :type="dialog === 'delete' ? 'error' : 'primary'" :loading="busy" :disabled="busy || (dialog === 'interval' && !validInterval) || ((dialog === 'backfill' || (dialog === 'resume' && mode === 'start')) && !validSince)" @click="confirm">确认{{ dialog === 'interval' || dialog === 'hashtags' || dialog === 'scope' ? '修改' : dialog === 'delete' ? '删除' : dialog === 'resume' ? '恢复' : '补齐' }}</n-button>
+          <n-button :type="dialog === 'delete' ? 'error' : 'primary'" :loading="busy" :disabled="busy || (dialog === 'interval' && !validInterval) || (dialog === 'download' && !!downloadError) || (dialog === 'resume' && mode === 'start' && !validSince)" @click="confirm">确认{{ dialog === 'interval' || dialog === 'hashtags' || dialog === 'scope' ? '修改' : dialog === 'delete' ? '删除' : dialog === 'resume' ? '恢复' : '下载' }}</n-button>
         </div>
       </n-card>
     </n-modal>

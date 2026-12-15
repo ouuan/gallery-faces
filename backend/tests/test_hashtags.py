@@ -16,14 +16,14 @@ def test_download_deduplication(client):
 
     first = submit(['#LIVE', '摄影']).json()[0]
     assert first['status'] == 'queued'
-    assert submit(['＃摄影', 'live', '#Live']).json()[0] == {**first, 'status': 'duplicate'}
-    assert submit(['摄影']).json()[0]['status'] == 'queued'
+    conflict = submit(['＃摄影', 'live', '#Live']).json()[0]['conflict']
+    assert conflict['requested']['hashtags'] == conflict['existing'][0]['hashtags']
+    assert submit(['摄影']).json()[0]['status'] == 'conflict'
     assert submit(['#']).status_code == 400
     assert submit(['live or True']).status_code == 400
-    unfiltered = submit([]).json()[0]
     with db.connect(True) as conn:
-        fixture_sql(conn, "UPDATE tasks SET payload=payload-'hashtags' WHERE id=%s", (unfiltered['task_id'],))
-    assert submit([]).json()[0] == {**unfiltered, 'status': 'duplicate'}
+        fixture_sql(conn, "UPDATE tasks SET payload=payload-'hashtags' WHERE id=%s", (first['task_id'],))
+    assert submit([]).json()[0]['conflict']['existing'][0]['hashtags'] == []
 
 
 def test_monitor_snapshot_and_backfill(client, ready_accounts, monkeypatch):
@@ -34,7 +34,7 @@ def test_monitor_snapshot_and_backfill(client, ready_accounts, monkeypatch):
     assert get_task(monitor['task_id'])['payload']['hashtags'] == ['live']
     run(monkeypatch)
     progress = monitors.listing()[0]['progress_at']
-    backfill = monitors.batch(monitors.Batch(ids=[monitor['id']], action='backfill', start='2020-01-01T00:00:00Z'))[0]
+    backfill = monitors.batch(monitors.Batch(ids=[monitor['id']], action='download', start='2020-01-01T00:00:00Z'))[0]
     assert get_task(backfill['task_id'])['payload']['hashtags'] == ['摄影']
     assert client.patch(path, json={'hashtags': []}).status_code == 200
     assert monitors.listing()[0]['progress_at'] == progress

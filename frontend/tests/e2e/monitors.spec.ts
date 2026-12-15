@@ -26,17 +26,26 @@ test("monitor selection, partial batch results, resume and responsive actions", 
   await page.getByRole("tabpanel").getByRole("checkbox", { name: "全选", exact: true }).check();
   await expect(page.locator(".monitor-manager")).toContainText("已选 2 项");
   const batch = page.getByRole('group', { name: '批量操作' });
-  const expandedActions = ['暂停', '立刻更新', '补齐', '修改间隔', '修改抓取范围', '删除'];
+  const expandedActions = ['暂停', '立刻更新', '单次下载', '修改间隔', '修改抓取范围', '删除'];
   await expect(batch.getByRole('button')).toHaveText(expandedActions);
-  await batch.getByRole('button', { name: '补齐' }).click();
+  await batch.getByRole('button', { name: '单次下载' }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("补齐 2 位发布者");
+  await expect(dialog).toContainText("单次下载 · 2 位发布者");
+  const submit = dialog.getByRole("button", { name: "确认下载" });
+  await expect(submit).toBeEnabled();
   const date = dialog.locator("input").first();
   await date.fill("2020-01-01 12:34:56"); await date.press("Enter");
-  await dialog.getByRole("button", { name: "确认补齐" }).click();
+  const end = dialog.getByRole('textbox', { name: '结束时间（不含）', exact: true });
+  await end.fill("2019-01-01 12:34:56"); await end.press("Enter");
+  await expect(submit).toBeDisabled();
+  await expect(dialog).toContainText("结束时间必须晚于开始时间");
+  await end.fill("2021-01-01 12:34:56"); await end.press("Enter");
+  await submit.click();
   await expect(page.locator(".monitor-manager")).toContainText("任务 #42");
   expect(calls[0].body.ids).toEqual([1, 2]);
   expect(calls[0].body.start).toMatch(/T.*Z$/);
+  expect(calls[0].body.end).toMatch(/T.*Z$/);
+  expect(calls[0].body.action).toBe("download");
   await page.getByRole("button", { name: "继续", exact: true }).click();
   await expect(dialog).toContainText("补齐暂停期间");
   await dialog.getByRole("button", { name: "确认恢复" }).click();
@@ -207,7 +216,7 @@ test('batch pause and resume act only on eligible selected monitors', async ({ p
   await expect(page.getByRole('status')).toContainText('#2：已继续监控 · 任务 #12');
   await expect(resume).toHaveCount(0);
   await expect(pause).toBeEnabled();
-  expect(calls).toEqual([{ action: 'pause', ids: [1], start: '' }, { action: 'resume', ids: [1, 2], mode: 'new', start: '' }]);
+  expect(calls).toEqual([{ action: 'pause', ids: [1] }, { action: 'resume', ids: [1, 2], mode: 'new', start: '' }]);
 });
 
 test("batch interval validates input, reports partial failure and refreshes saved values", async ({ page }) => {
@@ -244,7 +253,7 @@ test("batch interval validates input, reports partial failure and refreshes save
   await page.setViewportSize({ width: 390, height: 900 });
   await dialog.getByRole("button", { name: "确认修改" }).click();
   await expect(dialog).not.toBeVisible();
-  expect(calls).toEqual([{ action: "interval", ids: [1, 2], start: "", interval_minutes: 30 }]);
+  expect(calls).toEqual([{ action: "interval", ids: [1, 2], interval_minutes: 30 }]);
   await expect(page.getByRole("status")).toContainText("已修改检查间隔");
   await expect(page.getByRole("status")).toContainText("监控不存在");
   const row = page.locator('.monitor-list li').first();

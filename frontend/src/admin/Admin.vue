@@ -26,6 +26,8 @@ import NavigationMenu from '../app/NavigationMenu.vue';
 import AdminNavigation, { adminSections } from './AdminNavigation.vue';
 import { api, send } from "../api/api";
 import type { components } from '../api/schema';
+import TaskConflicts from './feeds/TaskConflicts.vue';
+import { resolveBatch } from './feeds/resolve-batch';
 import { useLibrary } from "../shared/store";
 import { usePageTitle } from "../shared/page-title";
 import FeedSourceFields from './feeds/FeedSourceFields.vue';
@@ -40,6 +42,7 @@ import Review from "../review/Review.vue";
 import DuplicateReview from "../review/DuplicateReview.vue";
 import DateRangeHint from "../shared/DateRangeHint.vue";
 import AdminAccounts from './accounts/AdminAccounts.vue';
+const conflicts = ref<InstanceType<typeof TaskConflicts>>();
 const store = useLibrary();
 const { selected: publishers, accounts: publisherAccounts } = usePublisherSelection();
 const importPlatforms = ref([...feedPlatforms]);
@@ -71,7 +74,7 @@ const route = useRoute(),
   taskTotal = ref(0),
   tasksLoading = ref(false),
   tasksError = ref(""),
-  results = ref<any[]>([]),
+  results = ref<components['schemas']['ImportResult'][]>([]),
   start = ref(""),
   end = ref(""),
   settings = ref<any>(null),
@@ -200,13 +203,14 @@ async function submitImport() {
   busy.value = true;
   error.value = "";
   try {
-    results.value = await send("/admin/import", {
-      urls: importUrls.value,
-      hashtags: importUrls.value.length ? hashtags.value : [],
-      directory: directory.value,
+    const options = {
+      hashtags: importUrls.value.length ? [...hashtags.value] : [],
       scope: effectiveScope.value,
       ...(effectiveScope.value.reposts ? {} : { start: start.value, end: end.value }),
-    });
+    };
+    results.value = await send("/admin/import", { ...options, urls: importUrls.value, directory: directory.value });
+    await resolveBatch(conflicts.value!, results.value, (selected, resolutions) =>
+      send("/admin/import", { ...options, urls: selected.map(row => row.value), resolutions }));
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -217,7 +221,19 @@ async function taskAction(id: number, action: string) {
   if (pendingActions.value.has(id)) return;
   pendingActions.value.add(id);
   try {
-    const result = await send(`/admin/tasks/${id}/${action}`, {});
+    const path = `/admin/tasks/${id}/${action}`;
+    let result: components['schemas']['ActionResult'] = await send(path, {});
+    let changed = false;
+    while (result.conflict) {
+      const [resolution] = await conflicts.value!.choose([result.conflict], changed);
+      if (!resolution) return;
+      result = await send(path, { resolution });
+      changed = true;
+    }
+    if (result.duplicate) {
+      message.info(`单帖已有任务 #${result.task_id}，已跳过`);
+      return;
+    }
     taskMutation++;
     const row = tasks.value.find(task => task.id === id);
     if (row && result.task) Object.assign(row, result.task);
@@ -338,7 +354,8 @@ onUnmounted(() => {
       <n-alert v-if="error" type="error" closable @close="error = ''">{{
         error
       }}</n-alert><template v-if="section === 'import'"
-        ><p class="intro">
+        ><TaskConflicts ref="conflicts" />
+        <p class="intro">
           添加帖子或账号链接，或导入已挂载的 gallery-dl 目录
         </p>
         <form class="feed-form import-form" @submit.prevent="submitImport" @reset.prevent="resetImport">
@@ -374,7 +391,7 @@ onUnmounted(() => {
               ? "无效链接"
               : r.status === "duplicate"
                 ? "重复链接 / 已在队列"
-                : "已加入队列"
+                : r.status === "conflict" ? "已放弃新任务" : "已加入队列"
           }}</strong>
         </div>
         <div class="task-heading"><h2>任务记录</h2><span>{{ taskTotal }} 条</span>

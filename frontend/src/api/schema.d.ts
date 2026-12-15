@@ -2006,6 +2006,23 @@ export interface components {
             /** Username */
             username: string;
         };
+        /** ActionResult */
+        ActionResult: {
+            /** Ok */
+            ok: boolean;
+            /** Task */
+            task?: {
+                [key: string]: unknown;
+            } | null;
+            /** Task Id */
+            task_id?: number | null;
+            conflict?: components["schemas"]["TaskConflict"] | null;
+            /**
+             * Duplicate
+             * @default false
+             */
+            duplicate: boolean;
+        };
         /** Activity */
         Activity: {
             /** Folder */
@@ -2178,12 +2195,21 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "delete" | "update" | "backfill" | "interval" | "scope" | "pause" | "resume";
+            action: "delete" | "update" | "download" | "interval" | "scope" | "pause" | "resume";
             /**
              * Start
              * @default
              */
             start: string;
+            /**
+             * End
+             * @default
+             */
+            end: string;
+            /** Resolutions */
+            resolutions?: {
+                [key: string]: components["schemas"]["Resolution"];
+            };
             /**
              * Mode
              * @default catch_up
@@ -2252,7 +2278,8 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "deleted" | "queued" | "updated" | "paused" | "resumed" | "error";
+            status: "deleted" | "queued" | "updated" | "paused" | "resumed" | "conflict" | "error";
+            conflict?: components["schemas"]["TaskConflict"] | null;
             /** Task Id */
             task_id?: number | null;
             /** Error */
@@ -3177,6 +3204,10 @@ export interface components {
         };
         /** ImportInput */
         ImportInput: {
+            /** Resolutions */
+            resolutions?: {
+                [key: string]: components["schemas"]["Resolution"];
+            };
             scope?: components["schemas"]["ImportScope"];
             /**
              * Urls
@@ -3224,6 +3255,19 @@ export interface components {
             duplicates: number;
             /** Error */
             error?: string | null;
+        };
+        /** ImportResult */
+        ImportResult: {
+            /** Value */
+            value: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "duplicate" | "invalid" | "conflict";
+            /** Task Id */
+            task_id?: number | null;
+            conflict?: components["schemas"]["TaskConflict"] | null;
         };
         /** ImportScope */
         ImportScope: {
@@ -4209,6 +4253,13 @@ export interface components {
             /** Face Id */
             face_id: number;
         };
+        /** Resolution */
+        Resolution: {
+            /** Confirmed Ids */
+            confirmed_ids: number[];
+            /** Replace Ids */
+            replace_ids: number[];
+        };
         /** RestoreFaceInput */
         RestoreFaceInput: {
             /** Revision */
@@ -4248,6 +4299,10 @@ export interface components {
              * @default
              */
             start: string;
+        };
+        /** RetryInput */
+        RetryInput: {
+            resolution?: components["schemas"]["Resolution"] | null;
         };
         /** RevealedPhoto */
         RevealedPhoto: {
@@ -4716,10 +4771,48 @@ export interface components {
             /** Ssim Threshold */
             ssim_threshold: number;
         };
+        /** TaskConflict */
+        TaskConflict: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "download" | "monitor";
+            /** Url */
+            url: string;
+            requested: components["schemas"]["TaskSummary"];
+            /** Existing */
+            existing: components["schemas"]["TaskSummary"][];
+        };
         /** TaskResult */
         TaskResult: {
             /** Task Id */
             task_id: number;
+        };
+        /** TaskSummary */
+        TaskSummary: {
+            /** Id */
+            id: number | null;
+            /** Subtype */
+            subtype: string;
+            /** Start */
+            start: string | null;
+            /** End */
+            end: string | null;
+            /** Scope */
+            scope: {
+                [key: string]: boolean;
+            };
+            /** Hashtags */
+            hashtags: string[];
+            /** Status */
+            status: string;
+            /** Stage */
+            stage: string;
+            /** Done */
+            done: number;
+            /** Imported */
+            imported: number;
         };
         /** TestResult */
         TestResult: {
@@ -7803,7 +7896,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ImportResult"][];
                 };
             };
             /** @description Validation Error */
@@ -7864,7 +7957,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RetryInput"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -7872,7 +7969,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ActionResult"];
                 };
             };
             /** @description Validation Error */

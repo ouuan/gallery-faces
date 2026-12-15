@@ -857,7 +857,7 @@ Index('image_review_group', Image.group_id, text('file_size DESC'), Image.id, po
 Index('image_thumbnail_sha256', Image.thumbnail_sha256, _table=Image.__table__)
 Index('image_trash', Image.trashed_at, Image.id, postgresql_where=text('trashed_at IS NOT NULL'), _table=Image.__table__)
 Index('legacy_display', Image.id, postgresql_where=text("display_mode='legacy' AND trashed_at IS NULL"), _table=Image.__table__)
-Index('one_active_monitor', text("((payload->>'monitor_id')::bigint)"), unique=True, postgresql_where=text("kind='monitor' AND status IN ('queued','running')"), _table=Task.__table__)
+Index('one_active_monitor', text("((payload->>'monitor_id')::bigint)"), unique=True, postgresql_where=text("kind='monitor' AND status IN ('queued','running') AND NOT cancel_requested"), _table=Task.__table__)
 Index('one_active_rematch', Task.image_id, unique=True, postgresql_where=text("kind='rematch' AND status IN ('queued','running')"), _table=Task.__table__)
 Index('one_active_restore', Task.image_id, unique=True, postgresql_where=text("kind='restore' AND status IN ('queued','running')"), _table=Task.__table__)
 Index('post_account', Post.platform, text('lower(author)'), _table=Post.__table__)

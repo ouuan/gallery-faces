@@ -114,4 +114,4 @@ export const dateLabel = (value: string | null | undefined) =>
     hourCycle: "h23",
   }).format(new Date(value));
 
-export type ImportResult = { value: string; status: "queued" | "duplicate" | "invalid"; task_id?: number };
+export type ImportResult = components["schemas"]["ImportResult"];

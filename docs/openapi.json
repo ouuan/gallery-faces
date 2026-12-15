@@ -4805,7 +4805,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ImportResult"
+                  },
+                  "type": "array",
+                  "title": "Response Import Create Api V1 Admin Import Post"
+                }
               }
             }
           },
@@ -5015,12 +5021,31 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RetryInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
               }
             }
           },
@@ -6658,6 +6683,57 @@
         ],
         "title": "Account"
       },
+      "ActionResult": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "conflict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskConflict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "duplicate": {
+            "type": "boolean",
+            "title": "Duplicate",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "title": "ActionResult"
+      },
       "Activity": {
         "properties": {
           "folder": {
@@ -7168,7 +7244,7 @@
             "enum": [
               "delete",
               "update",
-              "backfill",
+              "download",
               "interval",
               "scope",
               "pause",
@@ -7180,6 +7256,18 @@
             "type": "string",
             "title": "Start",
             "default": ""
+          },
+          "end": {
+            "type": "string",
+            "title": "End",
+            "default": ""
+          },
+          "resolutions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Resolution"
+            },
+            "type": "object",
+            "title": "Resolutions"
           },
           "mode": {
             "type": "string",
@@ -7409,9 +7497,20 @@
               "updated",
               "paused",
               "resumed",
+              "conflict",
               "error"
             ],
             "title": "Status"
+          },
+          "conflict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskConflict"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "task_id": {
             "anyOf": [
@@ -10206,6 +10305,13 @@
       },
       "ImportInput": {
         "properties": {
+          "resolutions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Resolution"
+            },
+            "type": "object",
+            "title": "Resolutions"
+          },
           "scope": {
             "$ref": "#/components/schemas/ImportScope"
           },
@@ -10299,6 +10405,51 @@
           "status"
         ],
         "title": "ImportJob"
+      },
+      "ImportResult": {
+        "properties": {
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "duplicate",
+              "invalid",
+              "conflict"
+            ],
+            "title": "Status"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Id"
+          },
+          "conflict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskConflict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "value",
+          "status"
+        ],
+        "title": "ImportResult"
       },
       "ImportScope": {
         "properties": {
@@ -13142,6 +13293,31 @@
         ],
         "title": "Remove"
       },
+      "Resolution": {
+        "properties": {
+          "confirmed_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Confirmed Ids"
+          },
+          "replace_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Replace Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "confirmed_ids",
+          "replace_ids"
+        ],
+        "title": "Resolution"
+      },
       "RestoreFaceInput": {
         "properties": {
           "revision": {
@@ -13235,6 +13411,22 @@
         },
         "type": "object",
         "title": "Resume"
+      },
+      "RetryInput": {
+        "properties": {
+          "resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Resolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "RetryInput"
       },
       "RevealedPhoto": {
         "properties": {
@@ -14432,6 +14624,40 @@
         ],
         "title": "SettingsInput"
       },
+      "TaskConflict": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "download",
+              "monitor"
+            ],
+            "title": "Kind"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "requested": {
+            "$ref": "#/components/schemas/TaskSummary"
+          },
+          "existing": {
+            "items": {
+              "$ref": "#/components/schemas/TaskSummary"
+            },
+            "type": "array",
+            "title": "Existing"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "url",
+          "requested",
+          "existing"
+        ],
+        "title": "TaskConflict"
+      },
       "TaskResult": {
         "properties": {
           "task_id": {
@@ -14444,6 +14670,91 @@
           "task_id"
         ],
         "title": "TaskResult"
+      },
+      "TaskSummary": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "subtype": {
+            "type": "string",
+            "title": "Subtype"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "scope": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "type": "object",
+            "title": "Scope"
+          },
+          "hashtags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Hashtags"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "done": {
+            "type": "integer",
+            "title": "Done"
+          },
+          "imported": {
+            "type": "integer",
+            "title": "Imported"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "subtype",
+          "start",
+          "end",
+          "scope",
+          "hashtags",
+          "status",
+          "stage",
+          "done",
+          "imported"
+        ],
+        "title": "TaskSummary"
       },
       "TestResult": {
         "properties": {

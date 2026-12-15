@@ -4,8 +4,9 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from . import schema as model
+from . import download_queue as downloads, schema as model
 from .db import connect
 from .download_accounts import retry_bindings
 from .hashtags import Hashtags
@@ -38,40 +39,57 @@ def instant(value):
     except (ValueError, OverflowError):
         raise HTTPException(400, '请选择带时区的日期时间；旧日期链接请重新选择') from None
 
+def date_bounds(start, end):
+    lower, upper = instant(start) if start else None, instant(end) if end else None
+    if lower and upper and lower >= upper:
+        raise HTTPException(400, '结束时间必须晚于开始时间')
+    return lower, upper
+
+def download_bounds(start, end):
+    return tuple(value.isoformat().replace('+00:00', 'Z') if value else None
+                 for value in date_bounds(start, end))
+
+def monitor_url(row):
+    return f"https://{'x.com' if row['platform'] == 'x' else 'www.instagram.com'}/{row['username']}/"
+
 def active(db, mid):
     return db.execute(
         sa.select(model.Task).where(
             model.Task.kind == 'monitor',
             sa.cast(model.Task.payload['monitor_id'].as_string(), sa.BigInteger) == mid,
             model.Task.status.in_(['queued', 'running']),
-        )
+            model.Task.cancel_requested.is_(False),
+        ).with_for_update()
     ).fetchone()
 
-def enqueue(db, mid, start=None, end=None, retry=None, trigger='monitor_now', tier=None):
-    row = db.execute(sa.select(model.Monitor).where(model.Monitor.id == mid)).fetchone()
+def enqueue(db, mid, end=None, retry=None, trigger='monitor_now', tier=None, *, manual=False, choice=None):
+    row = db.execute(sa.select(model.Monitor).where(model.Monitor.id == mid).with_for_update()).fetchone()
     if not row:
         raise HTTPException(404, '监控不存在')
     old = active(db, mid)
-    if old:
-        if start or retry:
-            raise HTTPException(409, '已有活动任务，本项未提交；任务结束后重试')
+    if old and not (manual or retry):
         return old['id']
     if retry:
         payload = retry['payload']
         if payload.get('generation') != row['generation']:
             raise HTTPException(409, '监控起点已更改，请立刻更新')
     else:
-        lower = start or row['start_at'].isoformat().replace('+00:00', 'Z')
-        if not start and row['progress_at']:
+        lower = row['start_at'].isoformat().replace('+00:00', 'Z')
+        if row['progress_at']:
             overlap = (row['progress_at'] - timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
             lower = max(lower, overlap)
         upper = end or now()
         if isinstance(upper, datetime):
             upper = upper.isoformat().replace('+00:00', 'Z')
-        payload = dict(monitor_id=mid, generation=row['generation'], trigger=trigger, mode='backfill' if start else 'incremental', start=lower, end=upper,
+        payload = dict(monitor_id=mid, generation=row['generation'], trigger=trigger, mode='incremental', start=lower, end=upper,
                        hashtags=row['hashtags'],
                        scope=saved_scope(row),
-                       url=f"https://{'x.com' if row['platform'] == 'x' else 'www.instagram.com'}/{row['username']}/")
+                       url=monitor_url(row))
+    if old:
+        conflict = downloads.resolve(db, 'monitor', payload, retry['subtype'] if retry else trigger,
+                                     [old], choice, retry)
+        if conflict:
+            return conflict
     task_id = db.execute(sa.insert(model.Task).values(kind='monitor', payload=payload, tier=retry['tier'] if retry else tier).returning(model.Task.id)).fetchone()[0]
     if retry:
         retry_bindings(db, retry['id'], task_id)
@@ -81,20 +99,10 @@ def enqueue(db, mid, start=None, end=None, retry=None, trigger='monitor_now', ti
     return task_id
 
 def cancel(db, mid):
-    db.execute(
-        sa.update(model.Task)
-        .values(
-            cancel_requested=True,
-            status=sa.case((model.Task.status == 'queued', 'cancelled'), else_=model.Task.status),
-            stage=sa.case((model.Task.status == 'queued', '已取消'), else_=model.Task.stage),
-            finished_at=sa.case((model.Task.status == 'queued', now()), else_=model.Task.finished_at),
-        )
-        .where(
-            model.Task.kind == 'monitor',
-            sa.cast(model.Task.payload['monitor_id'].as_string(), sa.BigInteger) == mid,
-            model.Task.status.in_(['queued', 'running']),
-        )
-    )
+    downloads.cancel_tasks(db, sa.and_(
+        model.Task.kind == 'monitor',
+        sa.cast(model.Task.payload['monitor_id'].as_string(), sa.BigInteger) == mid,
+    ))
 
 def finish(db, task):
     payload = task['payload']
@@ -126,7 +134,8 @@ def finish(db, task):
 
 def schedule_due():
     with connect(True) as db:
-        for row in db.execute(sa.select(model.Monitor.id).where(model.Monitor.paused == 0, model.Monitor.next_check_at <= now())).fetchall():
+        for row in db.execute(sa.select(model.Monitor.id).where(model.Monitor.paused == 0, model.Monitor.next_check_at <= now())
+                              .order_by(model.Monitor.id).with_for_update(skip_locked=True)).fetchall():
             enqueue(db, row['id'], trigger='monitor_scheduled')
 
 class Create(BaseModel):
@@ -153,8 +162,10 @@ class Resume(BaseModel):
 
 class Batch(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=1000)
-    action: Literal['delete', 'update', 'backfill', 'interval', 'scope', 'pause', 'resume']
+    action: Literal['delete', 'update', 'download', 'interval', 'scope', 'pause', 'resume']
     start: str = ''
+    end: str = ''
+    resolutions: dict[int, downloads.Resolution] = Field(default_factory=dict)
     mode: ResumeMode = 'catch_up'
     interval_minutes: int | None = Field(default=None, ge=5)
     scope: XScope | InstagramScope | None = None
@@ -167,7 +178,8 @@ class Created(TaskResult):
 
 class BatchResult(BaseModel):
     id: int
-    status: Literal['deleted', 'queued', 'updated', 'paused', 'resumed', 'error']
+    status: Literal['deleted', 'queued', 'updated', 'paused', 'resumed', 'conflict', 'error']
+    conflict: downloads.TaskConflict | None = None
     task_id: int | None = None
     error: str | None = None
 
@@ -204,7 +216,7 @@ def listing() -> list[Monitor]:
         names = (sa.select(sa.func.string_agg(model.Person.name, '、')).join(model.Account, model.Account.person_id == model.Person.id)
                  .where(model.Account.platform == monitor.platform, sa.func.lower(model.Account.username) == monitor.username).scalar_subquery())
         active_id = (sa.select(task.id).where(task.kind == 'monitor', task.payload['monitor_id'].as_integer() == monitor.id,
-                     task.status.in_(['queued', 'running'])).correlate(monitor).scalar_subquery())
+                     task.status.in_(['queued', 'running']), task.cancel_requested.is_(False)).correlate(monitor).scalar_subquery())
         rows = db.execute(sa.select(monitor, task.status.label('last_status'), task.result.label('last_result'),
                           task.error.label('last_error'), sa.func.coalesce(monitor.list_title, author, names).label('nickname'),
                           active_id.label('active_task_id')).outerjoin(task, task.id == monitor.last_task_id).order_by(monitor.id.desc()))
@@ -252,10 +264,8 @@ def create(body: Create) -> Created:
     if start > timestamp:
         raise HTTPException(400, '起始时间不能晚于当前时间')
     with connect(True) as db:
-        if db.execute(sa.select(sa.literal(1)).select_from(model.Monitor).where(model.Monitor.platform == body.platform, model.Monitor.username == username)).fetchone():
-            raise HTTPException(409, '该发布者已在监控列表中')
-        mid = db.execute(
-            sa.insert(model.Monitor)
+        created = db.execute(
+            pg_insert(model.Monitor)
             .values(
                 platform=body.platform,
                 username=username,
@@ -265,8 +275,12 @@ def create(body: Create) -> Created:
                 hashtags=body.hashtags,
                 scope=monitor_scope(body.platform, body.scope),
             )
+            .on_conflict_do_nothing(index_elements=['platform', 'username'])
             .returning(model.Monitor.id)
-        ).fetchone()[0]
+        ).fetchone()
+        if not created:
+            raise HTTPException(409, '该发布者已在监控列表中')
+        mid = created[0]
         tid = enqueue(db, mid, end=timestamp, trigger='monitor_initial', tier='scheduled' if start == timestamp else 'bulk')
     return {'id': mid, 'task_id': tid}
 
@@ -311,7 +325,7 @@ def resume(monitor_id: int, body: Resume) -> TaskResult:
     timestamp = now()
     start = resume_start(body, timestamp)
     with connect(True) as db:
-        row = db.execute(sa.select(model.Monitor.paused).where(model.Monitor.id == monitor_id)).fetchone()
+        row = db.execute(sa.select(model.Monitor.paused).where(model.Monitor.id == monitor_id).with_for_update()).fetchone()
         if not row:
             raise HTTPException(404, '监控不存在')
         tid = resume_task(db, monitor_id, row['paused'], body.mode, start, timestamp)
@@ -338,16 +352,15 @@ def batch(body: Batch) -> list[BatchResult]:
     if body.action == 'interval' and body.interval_minutes is None:
         raise HTTPException(400, '请输入检查间隔（分钟）')
     timestamp = now()
-    start = instant(body.start) if body.action == 'backfill' else None
-    if start and start >= timestamp:
-        raise HTTPException(400, '补齐起始时间必须早于提交时刻')
+    if body.action == 'download':
+        start, end = download_bounds(body.start, body.end)
     if body.action == 'resume':
         start = resume_start(body, timestamp)
     results = []
     for mid in dict.fromkeys(body.ids):
         try:
             with connect(True) as db:
-                row = db.execute(sa.select(model.Monitor.paused).where(model.Monitor.id == mid)).fetchone()
+                row = db.execute(sa.select(model.Monitor).where(model.Monitor.id == mid).with_for_update()).fetchone()
                 if not row:
                     raise HTTPException(404, '监控不存在')
                 if body.action == 'delete':
@@ -363,8 +376,19 @@ def batch(body: Batch) -> list[BatchResult]:
                     tid = None
                 elif body.action == 'resume':
                     tid = resume_task(db, mid, row['paused'], body.mode, start, timestamp)
+                elif body.action == 'download':
+                    url = downloads.source_url(monitor_url(row))
+                    downloads.lock_sources(db, [url])
+                    result = downloads.create_download(
+                        db, url, start, end, row['hashtags'], saved_scope(row), body.resolutions.get(mid),
+                    )
+                    results.append(dict(id=mid, **result))
+                    continue
                 else:
-                    tid = enqueue(db, mid, start=start, end=timestamp)
+                    tid = enqueue(db, mid, end=timestamp, manual=True, choice=body.resolutions.get(mid))
+                    if isinstance(tid, downloads.TaskConflict):
+                        results.append(dict(id=mid, status='conflict', conflict=tid))
+                        continue
             status = {'delete': 'deleted', 'interval': 'updated', 'pause': 'paused', 'resume': 'resumed'}.get(body.action, 'queued')
             results.append(dict(id=mid, status=status, task_id=tid))
         except HTTPException as error:
