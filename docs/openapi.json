@@ -14591,9 +14591,16 @@
           },
           "margin": {
             "type": "number",
-            "maximum": 2.0,
+            "maximum": 1.0,
             "minimum": 0.0,
             "title": "Margin"
+          },
+          "publisher_margin": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Publisher Margin",
+            "default": 0.1
           },
           "phash_distance": {
             "type": "integer",

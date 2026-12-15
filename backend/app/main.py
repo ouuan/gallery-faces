@@ -2741,7 +2741,8 @@ class SettingsInput(BaseModel):
     face_game_threshold: float = Field(default=0.3, ge=0, le=1)
     threshold: float = Field(ge=0, le=1)
     publisher_threshold: float = Field(default=0.45, ge=0, le=1)
-    margin: float = Field(ge=0, le=2)
+    margin: float = Field(ge=0, le=1)
+    publisher_margin: float = Field(default=0.1, ge=0, le=1)
     phash_distance: int = Field(ge=0, le=64)
     aspect_tolerance: float = Field(ge=0, le=1)
     ssim_threshold: float = Field(ge=0, le=1)
@@ -2790,10 +2791,14 @@ def settings_update(body: SettingsInput, _: None = Depends(admin)):
     if "site_title" in values and not values["site_title"]:
         fail("站点标题不能为空")
     with connect(True) as db:
-        if 'publisher_threshold' not in values:
-            values['publisher_threshold'] = min(float(settings(db)['publisher_threshold']), body.threshold)
+        if 'publisher_threshold' not in values or 'publisher_margin' not in values:
+            current = settings(db)
+            values.setdefault('publisher_threshold', min(float(current['publisher_threshold']), body.threshold))
+            values.setdefault('publisher_margin', min(float(current['publisher_margin']), body.margin))
         if values['publisher_threshold'] > body.threshold:
             fail('发布者最低匹配度不能高于普通最低匹配度', 422)
+        if values['publisher_margin'] > body.margin:
+            fail('发布者领先差值不能高于普通领先差值', 422)
         for key, value in values.items():
             db.execute(sa.update(model.Setting).values(value=str(value)).where(model.Setting.key == key))
     return {"ok": True}

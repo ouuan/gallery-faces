@@ -70,8 +70,14 @@ def init():
             (DATA / folder).mkdir(parents=True, exist_ok=True)
     with startup_phase('database defaults and file recovery'), connect() as db:
         with startup_phase('database defaults'):
+            # Existing installations and SQLite imports used one margin for everyone.
+            margin = settings(db).get('margin', DEFAULT_SETTINGS['margin'])
+            if float(margin) > 1:
+                margin = '1'
+                db.execute(sa.update(model.Setting).where(model.Setting.key == 'margin').values(value=margin))
+            defaults = {**DEFAULT_SETTINGS, 'publisher_margin': margin}
             db.execute(pg_insert(model.Setting).values([
-                dict(key=key, value=value) for key, value in DEFAULT_SETTINGS.items()
+                dict(key=key, value=value) for key, value in defaults.items()
             ]).on_conflict_do_nothing())
             db.execute(pg_insert(model.PrivateConfig).values([
                 dict(key=key, value=secrets.token_hex(32)) for key in ('feedback_secret', 'recognition_secret')
@@ -280,11 +286,16 @@ def publisher_people(image_id):
             .where(image.id == image_id).correlate(model.Face))
 
 
-def meets_minimum(threshold, publisher_threshold):
+def meets_minimum(threshold, publisher_threshold, *, margin=None, publisher_margin=None):
     best = model.Face.candidates[0]
     score = best['score'].as_float()
-    return sa.or_(score >= threshold, sa.and_(score >= publisher_threshold,
-                  best['person_id'].as_integer().in_(publisher_people(model.Face.image_id))))
+    ordinary = score >= threshold
+    publisher = score >= publisher_threshold
+    if margin is not None:
+        lead = score - sa.func.coalesce(model.Face.candidates[1]['score'].as_float(), -1)
+        ordinary = sa.and_(ordinary, lead >= margin)
+        publisher = sa.and_(publisher, lead >= publisher_margin)
+    return sa.or_(ordinary, sa.and_(publisher, best['person_id'].as_integer().in_(publisher_people(model.Face.image_id))))
 
 
 def below_threshold_face(threshold, publisher_threshold):
@@ -298,8 +309,8 @@ def apply_above_threshold(db):
     face = model.Face
     best = face.candidates[0]
     eligible = sa.and_(unknown_face, sa.func.length(face.embedding) > 0,
-                       meets_minimum(float(config['threshold']), float(config['publisher_threshold'])),
-                       best['score'].as_float() - sa.func.coalesce(face.candidates[1]['score'].as_float(), -1) >= float(config['margin']),
+                       meets_minimum(float(config['threshold']), float(config['publisher_threshold']),
+                                     margin=float(config['margin']), publisher_margin=float(config['publisher_margin'])),
                        face.image_id.in_(sa.select(model.Image.id).where(~model.Image.hidden)))
     limit = 200
     images = [row[0] for row in db.execute(sa.select(face.image_id).where(eligible).distinct().order_by(face.image_id).limit(limit + 1))]

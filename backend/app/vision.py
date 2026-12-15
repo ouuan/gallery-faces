@@ -341,11 +341,13 @@ def image_phash(im):
 def automatic_match(ranked, config, publishers):
     if not ranked:
         return None
-    minimum = config['publisher_threshold' if ranked[0]['person_id'] in publishers else 'threshold']
-    if ranked[0]['score'] >= float(minimum):
-        runner_up = ranked[1]['score'] if len(ranked) > 1 else -1
-        if ranked[0]['score'] - runner_up >= float(config['margin']):
-            return ranked[0]['person_id']
+    best = ranked[0]
+    publisher = best['person_id'] in publishers
+    minimum = float(config['publisher_threshold' if publisher else 'threshold'])
+    margin = float(config['publisher_margin' if publisher else 'margin'])
+    runner_up = ranked[1]['score'] if len(ranked) > 1 else -1
+    if best['score'] >= minimum and best['score'] - runner_up >= margin:
+        return best['person_id']
     return None
 
 

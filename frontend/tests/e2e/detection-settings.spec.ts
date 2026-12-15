@@ -3,7 +3,7 @@ import { test, expect } from "@playwright/test";
 test("detection threshold can be saved and restored", async ({ page }) => {
   let settings = {
     site_title: "Gallery Faces", detection_threshold: "0.5", face_game_threshold: "0.3",
-    publisher_threshold: "0.45", threshold: "0.5", margin: "0.1", phash_distance: "4",
+    publisher_threshold: "0.45", threshold: "0.5", publisher_margin: "0.1", margin: "0.1", phash_distance: "4",
     aspect_tolerance: "0.01", ssim_threshold: "0.98",
     timezone: "Asia/Shanghai", cookies: {}, models_ready: true,
   };
@@ -26,6 +26,11 @@ test("detection threshold can be saved and restored", async ({ page }) => {
   await thresholds.getByRole('slider').first().press('ArrowLeft');
   await thresholds.getByRole('slider').last().press('ArrowRight');
   await expect(thresholds).toContainText('发布者 0.44 / 普通 0.51');
+  const margins = page.getByRole('group', { name: '领先第二人选的差值' });
+  await expect(margins).toContainText('发布者 0.10 / 普通 0.10');
+  await margins.getByRole('slider').first().press('ArrowLeft');
+  await margins.getByRole('slider').last().press('ArrowRight');
+  await expect(margins).toContainText('发布者 0.09 / 普通 0.11');
   await expect(page.getByRole('textbox', { name: '每轮下载结束后（分钟）' })).toHaveCount(0);
   const input = page.getByRole("textbox", { name: "人脸检测阈值" });
   await expect(input).toHaveValue("0.5");
@@ -47,8 +52,11 @@ test("detection threshold can be saved and restored", async ({ page }) => {
   await page.getByRole("button", { name: "保存设置" }).click();
   await expect.poll(() => Number(settings.detection_threshold)).toBe(0.3);
   expect(Number(settings.ssim_threshold)).toBe(0.97);
+  expect(Number(settings.publisher_margin)).toBe(0.09);
+  expect(Number(settings.margin)).toBe(0.11);
   await page.reload();
   await expect(thresholds).toContainText('发布者 0.44 / 普通 0.51');
+  await expect(margins).toContainText('发布者 0.09 / 普通 0.11');
   const apply = page.getByRole('button', { name: '应用达标的候选结果' });
   const endpoint = '**/api/v1/admin/settings/apply-above-threshold';
   await page.route(endpoint, route => route.fulfill({ json: { faces: 3, image_ids: [7, 19], has_more: true } }));

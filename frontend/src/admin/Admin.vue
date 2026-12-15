@@ -83,13 +83,18 @@ const route = useRoute(),
   applyingMatches = ref(false),
   appliedMatches = ref<components['schemas']['AppliedMatches'] | null>(null);
 const matchActionBusy = computed(() => savingSettings.value || schedulingRematch.value || applyingMatches.value);
-const matchThresholds = computed({
-  get: () => [Number(settings.value.publisher_threshold), Number(settings.value.threshold)],
-  set: (values: number[]) => {
-    settings.value.publisher_threshold = Math.min(...values);
-    settings.value.threshold = Math.max(...values);
-  },
-});
+function matchRange(key: 'threshold' | 'margin') {
+  const publisherKey = `publisher_${key}`;
+  return computed({
+    get: () => [Number(settings.value[publisherKey] ?? settings.value[key]), Number(settings.value[key])],
+    set: (values: number[]) => {
+      settings.value[publisherKey] = Math.min(...values);
+      settings.value[key] = Math.max(...values);
+    },
+  });
+}
+const matchThresholds = matchRange('threshold');
+const matchMargins = matchRange('margin');
 const section = computed(() => String(route.params.section || "import"));
 const taskKinds = ref<string[]>(route.query.kind ? [String(route.query.kind)] : []);
 const taskStatuses = ref<string[]>([]);
@@ -497,15 +502,11 @@ onUnmounted(() => {
             <span>最低匹配度 · 发布者 {{ matchThresholds[0].toFixed(2) }} / 普通 {{ matchThresholds[1].toFixed(2) }}</span>
             <n-slider v-model:value="matchThresholds" range :min="0" :max="1" :step="0.01" :disabled="savingSettings" />
           </div>
-          <p class="hint">第一候选是任一来源帖的发布者或共同作者时，使用发布者阈值。来源包括同组重复版本</p>
-          <label class="field-label"
-            >领先第二人选的差值<n-input-number
-              :value="Number(settings.margin)"
-              @update:value="settings.margin = $event"
-              :min="0"
-              :max="2"
-              :step="0.01"
-          /></label>
+          <div role="group" aria-label="领先第二人选的差值" class="field-label">
+            <span>领先第二人选的差值 · 发布者 {{ matchMargins[0].toFixed(2) }} / 普通 {{ matchMargins[1].toFixed(2) }}</span>
+            <n-slider v-model:value="matchMargins" range :min="0" :max="1" :step="0.01" :disabled="savingSettings" />
+          </div>
+          <p class="hint">只自动匹配第一名。第一名是任一来源帖的发布者或共同作者时，使用发布者的最低匹配度和领先差值。来源包括同组重复版本</p>
           <div class="match-actions">
             <n-button attr-type="button" :loading="applyingMatches" :disabled="matchActionBusy"
               @click="applyAboveThreshold">应用达标的候选结果</n-button>
@@ -645,6 +646,7 @@ onUnmounted(() => {
 }
 .initial-loading { @apply relative flex-1 min-h-0; }
 .match-actions, .match-links { @apply flex items-center flex-wrap gap-y-2 gap-x-3; }
+.match-actions { margin-top: 12px; }
 .match-links { max-height: 15rem; overflow-y: auto; }
 .import-dates { @apply grid gap-2 my-4; }
 .import-dates :is(.inline-form, .field-label, .hint) { margin: 0; }

@@ -742,6 +742,68 @@ def test_rematch_below_saved_threshold(client):
     assert client.post(endpoint).json() == {'images': 0}
 
 
+def test_publisher_margin_settings(client):
+    endpoint = '/api/v1/admin/settings'
+    config = client.get(endpoint).json()
+    assert float(config['publisher_margin']) == float(config['margin']) == 0.1
+    for publisher, ordinary in [(-0.01, 0.1), (0, -0.01), (0.2, 0.1), (1, 1.01), (1.01, 1)]:
+        assert client.put(endpoint, json={**config, 'publisher_margin': publisher, 'margin': ordinary}).status_code == 422
+    for publisher, ordinary in [(0, 0), (1, 1), (0.05, 0.1)]:
+        assert client.put(endpoint, json={**config, 'publisher_margin': publisher, 'margin': ordinary}).status_code == 200
+        saved = client.get(endpoint).json()
+        assert (float(saved['publisher_margin']), float(saved['margin'])) == (publisher, ordinary)
+
+    config.pop('publisher_margin')
+    for ordinary, expected in [(0.2, 0.05), (0.03, 0.03)]:
+        assert client.put(endpoint, json={**config, 'margin': ordinary}).status_code == 200
+        assert float(client.get(endpoint).json()['publisher_margin']) == expected
+
+
+@pytest.mark.parametrize('legacy,expected', [(0.04, 0.04), (1.5, 1)])
+def test_publisher_margin_upgrade(client, legacy, expected):
+    with db.connect(True) as conn:
+        fixture_sql(conn, "DELETE FROM settings WHERE key='publisher_margin'")
+        fixture_sql(conn, "UPDATE settings SET value=%s WHERE key='margin'", (str(legacy),))
+    db.init()
+    endpoint = '/api/v1/admin/settings'
+    config = client.get(endpoint).json()
+    assert float(config['publisher_margin']) == float(config['margin']) == expected
+    assert client.put(endpoint, json={**config, 'publisher_margin': 0}).status_code == 200
+    db.init()
+    assert float(client.get(endpoint).json()['publisher_margin']) == 0
+
+
+@pytest.mark.parametrize('publisher_margin', [0, 0.125])
+def test_publisher_margin_only_for_first_candidate(client, publisher_margin):
+    endpoint = '/api/v1/admin/settings'
+    config = {**client.get(endpoint).json(), 'publisher_margin': publisher_margin, 'margin': 0.25}
+    assert client.put(endpoint, json=config).status_code == 200
+    expected = {}
+    with db.connect(True) as conn:
+        publisher, other = [fixture_sql(conn, 'INSERT INTO people(name) VALUES(%s) RETURNING id', (name,)).fetchone()[0]
+                            for name in ('Publisher', 'Other')]
+        fixture_sql(conn, "INSERT INTO accounts(person_id,platform,username) VALUES(%s,'x','alice')", (publisher,))
+        for first, score, second_score, match in [
+            (publisher, 0.75, 0.625, publisher),
+            (publisher, 0.75, 0.75, publisher if publisher_margin == 0 else None),
+            (publisher, 0.44, 0.1, None),
+            (other, 0.75, 0.75, None),
+            (other, 0.75, 0.625, None),
+            (other, 0.49, 0.48, None),
+            (other, 0.75, 0.5, other),
+        ]:
+            second = other if first == publisher else publisher
+            ranked = [{'person_id': first, 'score': score}, {'person_id': second, 'score': second_score}]
+            assert worker.automatic_match(ranked, config, {publisher}) == match
+            target = image(conn)
+            fixture_sql(conn, 'UPDATE faces SET candidates=%s WHERE image_id=%s', (jsonb(ranked), target))
+            expected[target] = match
+    applied = client.post(endpoint + '/apply-above-threshold').json()
+    assert applied['image_ids'] == [target for target, match in expected.items() if match is not None]
+    with db.connect() as conn:
+        assert dict(fixture_sql(conn, 'SELECT image_id,person_id FROM faces')) == expected
+
+
 def test_publisher_match_across_sources(client, monkeypatch):
     endpoint = '/api/v1/admin/settings'
     config = client.get(endpoint).json()

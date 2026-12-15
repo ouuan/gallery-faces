@@ -4764,6 +4764,11 @@ export interface components {
             publisher_threshold: number;
             /** Margin */
             margin: number;
+            /**
+             * Publisher Margin
+             * @default 0.1
+             */
+            publisher_margin: number;
             /** Phash Distance */
             phash_distance: number;
             /** Aspect Tolerance */
