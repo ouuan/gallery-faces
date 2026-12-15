@@ -81,8 +81,9 @@ def test_use_per_task_round_robin_and_retry(client):
     first = create(client, 'x', 'A', 'Cookie: auth_token=first==; ct0=%2F')
     create(client, 'x', 'B', 'auth_token=second')
     create(client, 'instagram', 'IG', 'sessionid=instagram')
-    with db.connect(True) as conn:
-        ids = [fixture_sql(conn, "INSERT INTO tasks(kind) VALUES('download') RETURNING id").fetchone()[0] for _ in range(10)]
+    urls = [f'https://x.com/user{i}' for i in range(10)]
+    ids = [row['task_id'] for row in client.post(ADMIN + '/import', json={'urls': urls}).json()]
+
     def select(identifier):
         return download_accounts.select_credentials('x', identifier).cookies
     with ThreadPoolExecutor(max_workers=4) as executor:
@@ -93,7 +94,7 @@ def test_use_per_task_round_robin_and_retry(client):
     previous = next(identifier for identifier in ids if b'first==' in select(identifier))
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE tasks SET status='failed' WHERE id=%s", (previous,))
-    assert client.post(ADMIN + f'/tasks/{previous}/retry').status_code == 200
+    assert client.post(ADMIN + f'/tasks/{previous}/retry').json()['ok']
     assert b'second' in select(previous)
     client.delete(ADMIN + f'/credentials/accounts/{first}')
     with pytest.raises(ValueError, match='已停用或删除'):
@@ -281,8 +282,7 @@ def test_bulk_pause_settings_preserve_individual_values(client):
 
 
 def test_task_details_show_selected_accounts(client):
-    with db.connect(True) as conn:
-        task_id = fixture_sql(conn, "INSERT INTO tasks(kind) VALUES('download') RETURNING id").fetchone()[0]
+    task_id = client.post(ADMIN + '/import', json={'urls': ['https://x.com/alice']}).json()[0]['task_id']
 
     def accounts():
         items = client.get(ADMIN + '/tasks', params={'kind': 'download'}).json()['items']
@@ -298,7 +298,7 @@ def test_task_details_show_selected_accounts(client):
     assert accounts() == [anonymous, dict(platform='x', id=account, alias=None)]
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE tasks SET status='failed' WHERE id=%s", (task_id,))
-    assert client.post(ADMIN + f'/tasks/{task_id}/retry').status_code == 200
+    assert client.post(ADMIN + f'/tasks/{task_id}/retry').json()['ok']
     assert accounts() == []
     replacement = create(client, 'x', '备用', 'auth_token=other')
     download_accounts.select_credentials('x', task_id)
