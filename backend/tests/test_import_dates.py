@@ -57,7 +57,8 @@ def test_missing_date_not_imported_when_bounded(tmp_path):
     assert importer.import_file(tmp_path / 'absent.jpg', {'category': 'x'}, start='2026-01-01T00:00:00Z') is None
 
 
-def test_worker_passes_date_options(client, ready_accounts, monkeypatch):
+@pytest.mark.parametrize('kind', ['download', 'monitor'])
+def test_worker_passes_date_options(client, ready_accounts, monkeypatch, kind):
     captured = []
     environment = {}
     class Process:
@@ -69,12 +70,19 @@ def test_worker_passes_date_options(client, ready_accounts, monkeypatch):
         def __exit__(self, *args): pass
         def poll(self): return 0
     monkeypatch.setattr(worker.subprocess, 'Popen', Process)
-    result = client.post('/api/v1/admin/import', json={'urls': ['https://x.com/alice'], 'hashtags': ['#Live'], 'start': '2026-11-18T00:00:00+08:00', 'end': '2026-11-19T00:00:00+08:00'}).json()[0]
-    task = worker.claim(('download',))
+    options = {'hashtags': ['#Live'], 'start': '2025-11-18T00:00:00+08:00'}
+    if kind == 'monitor':
+        result = client.post('/api/v1/admin/monitors', json=dict(options, platform='x', username='alice')).json()
+    else:
+        result = client.post('/api/v1/admin/import', json=dict(options, urls=['https://x.com/alice'], end='2025-11-19T00:00:00+08:00')).json()[0]
+    task = worker.claim((kind,))
     assert task['id'] == result['task_id']
     worker.import_task(task)
-    assert captured[captured.index('--date-after') + 1] == '2026-11-17T15:59:59+00:00'
-    assert captured[captured.index('--date-before') + 1] == '2026-11-18T16:00:00Z'
+    assert captured[captured.index('--date-after') + 1] == '2025-11-17T15:59:59+00:00'
+    if kind == 'monitor':
+        assert '--date-before' not in captured
+    else:
+        assert captured[captured.index('--date-before') + 1] == '2025-11-18T16:00:00Z'
     assert '--post-filter' in captured
     assert json.loads(environment['GALLERY_FACES_HASHTAGS']) == ['live']
 

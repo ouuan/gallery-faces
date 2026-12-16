@@ -80,14 +80,22 @@ def test_list_title_refresh(client, ready_accounts):
 def test_success_overlap_backfill_and_failure(client, ready_accounts, monkeypatch):
     monkeypatch.setattr(monitors, 'now', lambda: datetime(2026, 1, 2, tzinfo=timezone.utc))
     item = create(client, start='2026-01-01T00:00:00Z')
-    assert get_task(item['task_id'])['tier'] == 'bulk'
+    task = worker.claim(('monitor',))
+    assert task['id'] == item['task_id'] and task['tier'] == 'bulk'
+    assert task['payload']['end'] is None
+    with db.connect(True) as conn:
+        fixture_sql(conn, "UPDATE tasks SET started_at='2026-01-02T00:15:00.123Z' WHERE id=%s", (task['id'],))
+    worker.recover_tasks()
+    monkeypatch.setattr(monitors, 'now', lambda: datetime(2026, 1, 2, 1, tzinfo=timezone.utc))
     run(monkeypatch)
     row = monitors.listing()[0]
-    assert row['progress_at'] == datetime(2026, 1, 2, tzinfo=timezone.utc)
+    assert row['progress_at'] == datetime(2026, 1, 2, 0, 15, tzinfo=timezone.utc)
+    assert row['next_check_at'] == datetime(2026, 1, 2, 2, tzinfo=timezone.utc)
     monkeypatch.setattr(monitors, 'now', lambda: datetime(2026, 1, 3, tzinfo=timezone.utc))
     monitors.schedule_due()
     tid = monitors.listing()[0]['active_task_id']
-    assert get_task(tid)['payload']['start'] == '2026-01-01T23:55:00Z'
+    payload = get_task(tid)['payload']
+    assert payload['start'] == '2026-01-02T00:10:00Z' and payload['end'] is None
     run(monkeypatch, failure=True)
     assert monitors.listing()[0]['progress_at'] == row['progress_at']
     result = monitors.batch(monitors.Batch(ids=[item['id']], action='download', start='2025-01-01T00:00:00Z'))[0]
@@ -110,6 +118,7 @@ def test_pause_resume_cancel_race_and_delete(client, ready_accounts, monkeypatch
         assert get_task(response['task_id'])['tier'] == 'bulk'
         monitors.edit(item['id'], monitors.Edit(paused=True))
     result = monitors.batch(monitors.Batch(ids=[item['id']], action='update'))[0]
+    assert get_task(result['task_id'])['payload']['end'] is None
     run(monkeypatch)
     assert monitors.listing()[0]['paused'] == 1
     with db.connect(True) as conn:
@@ -149,7 +158,11 @@ def test_monitor_retry_inherits_only_original_checkpoint(client, ready_accounts,
     retry = worker.claim(('monitor',))
     assert retry['id'] == retry_id != original['id']
     resumed = DownloadRound(retry_id, retry['rounds'])
-    assert resumed.payload == original['payload']
+    expected = original['payload'].copy()
+    if subtype != 'monitor_backfill':
+        started = get_task(original['id'])['started_at'].replace(microsecond=0)
+        expected['cursor_started_at'] = started.isoformat().replace('+00:00', 'Z')
+    assert resumed.payload == expected
     assert (resumed.feeds[resumed.feed_index], resumed.cursor) == (feed, 'page-2')
     resumed.checkpoint('page-3')
     monkeypatch.setattr(worker, 'import_task', lambda task: None)
@@ -160,6 +173,41 @@ def test_monitor_retry_inherits_only_original_checkpoint(client, ready_accounts,
                            (original['id'],)).fetchone()[0] == retry['_progress'].cursor
         monitors.enqueue(conn, item['id'])
     assert worker.claim(('monitor',))['_progress'].cursor is None
+
+@pytest.mark.parametrize('keep_cursor', [True, False])
+def test_monitor_progress_after_repeated_retries(client, ready_accounts, monkeypatch, keep_cursor):
+    create(client, start='2025-01-01T00:00:00Z')
+    task = worker.claim(('monitor',))
+    first_start = datetime(2025, 1, 2, tzinfo=timezone.utc)
+    with db.connect(True) as conn:
+        fixture_sql(conn, 'UPDATE tasks SET started_at=%s WHERE id=%s', (first_start, task['id']))
+    for cursor in ['page-2', 'page-3' if keep_cursor else None]:
+        DownloadRound(task['id'], task['rounds']).checkpoint(cursor)
+        task['_account_error'] = 'interrupted'
+        worker.execute(task)
+        assert monitors.listing()[0]['progress_at'] is None
+        retry = client.post(f"/api/v1/admin/tasks/{task['id']}/retry").json()
+        task = worker.claim(('monitor',))
+        assert task['id'] == retry['task_id']
+        assert task['payload']['end'] is None
+    monkeypatch.setattr(worker, 'import_task', lambda task: None)
+    worker.execute(task)
+    expected = first_start if keep_cursor else get_task(task['id'])['started_at'].replace(microsecond=0)
+    assert monitors.listing()[0]['progress_at'] == expected
+
+
+def test_legacy_monitor_preserves_end(client, ready_accounts, monkeypatch):
+    item = create(client, start='2025-01-01T00:00:00Z')
+    end = '2025-01-02T00:00:00Z'
+    with db.connect(True) as conn:
+        payload = get_task(item['task_id'])['payload'] | dict(end=end)
+        conn.execute(sa.update(model.Task).where(model.Task.id == item['task_id']).values(payload=payload))
+    run(monkeypatch, failure=True)
+    retry = client.post(f"/api/v1/admin/tasks/{item['task_id']}/retry").json()
+    assert get_task(retry['task_id'])['payload'] == payload
+    run(monkeypatch)
+    assert monitors.listing()[0]['progress_at'] == datetime.fromisoformat(end)
+
 
 def test_partial_batch_retry_and_recovery(client, ready_accounts, monkeypatch):
     a = create(client)
@@ -244,6 +292,7 @@ def test_batch_pause_resume_respects_task_state(client, ready_accounts, monkeypa
     resumed = client.post(path, json=body).json()
     assert [row['status'] for row in resumed] == ['resumed', 'error', 'resumed']
     payload = get_task(resumed[2]['task_id'])['payload']
+    assert payload['end'] is None
     assert payload['start'] == {'catch_up': original_start, 'new': timestamp.isoformat().replace('+00:00', 'Z'), 'start': body['start']}[mode]
     assert {row['id']: row['paused'] for row in monitors.listing()} == {
         running['id']: 0, queued['id']: 0, untouched['id']: 0,

@@ -102,6 +102,7 @@ def test_monitor_replacement(client, ready_accounts, restart):
     for resolutions in [{}, {str(a['id']): choice([old], [])}]:
         conflict = client.post(BATCH, json=body | dict(resolutions=resolutions)).json()[0]['conflict']
         assert conflict['kind'] == 'monitor' and conflict['existing'][0]['status'] == 'running'
+        assert conflict['requested']['end'] is conflict['existing'][0]['end'] is None
     body['resolutions'] = {str(a['id']): choice([old], [old])}
     new = client.post(BATCH, json=body).json()[0]['task_id']
     assert get_task(old)['cancel_requested']
@@ -141,5 +142,9 @@ def test_retry_replacement_uses_failed_checkpoint(client, ready_accounts, kind):
     assert client.post(path, json=dict(resolution=choice([old], [old]))).json()['ok']
     assert get_task(old)['status'] == 'cancelled'
     retry = worker.claim((kind,))
-    assert retry['payload'] == failed['payload']
+    expected = failed['payload'].copy()
+    if kind == 'monitor':
+        started = get_task(failed['id'])['started_at'].replace(microsecond=0)
+        expected['cursor_started_at'] = started.isoformat().replace('+00:00', 'Z')
+    assert retry['payload'] == expected
     assert DownloadRound(retry['id'], retry['rounds']).cursor == 'failed-page'

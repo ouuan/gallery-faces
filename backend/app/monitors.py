@@ -62,7 +62,13 @@ def active(db, mid):
         ).with_for_update()
     ).fetchone()
 
-def enqueue(db, mid, end=None, retry=None, trigger='monitor_now', tier=None, *, manual=False, choice=None):
+def progress_time(task):
+    payload = task['payload']
+    # Older tasks have an explicit download limit, even when retried later.
+    saved = payload.get('end') or payload.get('cursor_started_at')
+    return instant(saved) if saved else task['started_at'].replace(microsecond=0)
+
+def enqueue(db, mid, *, retry=None, trigger='monitor_now', tier=None, manual=False, choice=None):
     row = db.execute(sa.select(model.Monitor).where(model.Monitor.id == mid).with_for_update()).fetchone()
     if not row:
         raise HTTPException(404, '监控不存在')
@@ -78,10 +84,7 @@ def enqueue(db, mid, end=None, retry=None, trigger='monitor_now', tier=None, *, 
         if row['progress_at']:
             overlap = (row['progress_at'] - timedelta(minutes=5)).isoformat().replace('+00:00', 'Z')
             lower = max(lower, overlap)
-        upper = end or now()
-        if isinstance(upper, datetime):
-            upper = upper.isoformat().replace('+00:00', 'Z')
-        payload = dict(monitor_id=mid, generation=row['generation'], trigger=trigger, mode='incremental', start=lower, end=upper,
+        payload = dict(monitor_id=mid, generation=row['generation'], trigger=trigger, mode='incremental', start=lower, end=None,
                        hashtags=row['hashtags'],
                        scope=saved_scope(row),
                        url=monitor_url(row))
@@ -90,12 +93,21 @@ def enqueue(db, mid, end=None, retry=None, trigger='monitor_now', tier=None, *, 
                                      [old], choice, retry)
         if conflict:
             return conflict
+    if retry:
+        cursor = model.DownloadCursor
+        checkpoint = db.connection.scalar(sa.select(cursor.cursor).where(cursor.task_id == retry['id']))
+        if payload['mode'] == 'incremental' and not payload.get('end'):
+            # Resuming a page skips newer posts until the next incremental check.
+            payload = payload.copy()
+            if checkpoint:
+                payload['cursor_started_at'] = progress_time(retry).isoformat().replace('+00:00', 'Z')
+            else:
+                payload.pop('cursor_started_at', None)
     task_id = db.execute(sa.insert(model.Task).values(kind='monitor', payload=payload, tier=retry['tier'] if retry else tier).returning(model.Task.id)).fetchone()[0]
     if retry:
         retry_bindings(db, retry['id'], task_id)
-        cursor = model.DownloadCursor
-        checkpoint = sa.select(sa.literal(task_id), cursor.cursor).where(cursor.task_id == retry['id'])
-        db.execute(sa.insert(cursor).from_select(['task_id', 'cursor'], checkpoint))
+        if checkpoint:
+            db.execute(sa.insert(cursor).values(task_id=task_id, cursor=checkpoint))
     return task_id
 
 def cancel(db, mid):
@@ -126,7 +138,7 @@ def finish(db, task):
             sa.update(model.Monitor)
             .values(
                 progress_at=sa.func.greatest(
-                    sa.func.coalesce(model.Monitor.progress_at, model.Monitor.start_at), instant(payload['end'])
+                    sa.func.coalesce(model.Monitor.progress_at, model.Monitor.start_at), progress_time(current)
                 )
             )
             .where(model.Monitor.id == row['id'])
@@ -281,7 +293,7 @@ def create(body: Create) -> Created:
         if not created:
             raise HTTPException(409, '该发布者已在监控列表中')
         mid = created[0]
-        tid = enqueue(db, mid, end=timestamp, trigger='monitor_initial', tier='scheduled' if start == timestamp else 'bulk')
+        tid = enqueue(db, mid, trigger='monitor_initial', tier='scheduled' if start == timestamp else 'bulk')
     return {'id': mid, 'task_id': tid}
 
 def edit(monitor_id: int, body: Edit):
@@ -319,7 +331,7 @@ def resume_task(db, mid, paused, mode, start, timestamp):
     if mode != 'catch_up':
         db.execute(sa.update(model.Monitor).values(start_at=start, progress_at=None, generation=model.Monitor.generation + 1).where(model.Monitor.id == mid))
     db.execute(sa.update(model.Monitor).values(paused=0, next_check_at=timestamp).where(model.Monitor.id == mid))
-    return enqueue(db, mid, end=timestamp, trigger='monitor_initial')
+    return enqueue(db, mid, trigger='monitor_initial')
 
 def resume(monitor_id: int, body: Resume) -> TaskResult:
     timestamp = now()
@@ -351,10 +363,10 @@ def batch(body: Batch) -> list[BatchResult]:
         return batch_scope(body)
     if body.action == 'interval' and body.interval_minutes is None:
         raise HTTPException(400, '请输入检查间隔（分钟）')
-    timestamp = now()
     if body.action == 'download':
         start, end = download_bounds(body.start, body.end)
     if body.action == 'resume':
+        timestamp = now()
         start = resume_start(body, timestamp)
     results = []
     for mid in dict.fromkeys(body.ids):
@@ -385,7 +397,7 @@ def batch(body: Batch) -> list[BatchResult]:
                     results.append(dict(id=mid, **result))
                     continue
                 else:
-                    tid = enqueue(db, mid, end=timestamp, manual=True, choice=body.resolutions.get(mid))
+                    tid = enqueue(db, mid, manual=True, choice=body.resolutions.get(mid))
                     if isinstance(tid, downloads.TaskConflict):
                         results.append(dict(id=mid, status='conflict', conflict=tid))
                         continue
