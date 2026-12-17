@@ -7,6 +7,7 @@ const props = defineProps<{
   image: { id: number; width: number; height: number; faces: any[] };
   modelValue: string;
   drawing: boolean;
+  boxesHidden: boolean;
   disabled?: boolean;
   selectedIds?: number[];
   hoveredId: number | null;
@@ -126,7 +127,7 @@ watch(() => props.drawing, drawing => {
     class="annotated-image face-box-editor"
     :style="{ aspectRatio: `${image.width} / ${image.height}` }"
     :aria-busy="!urls.has(image.id) && !failed.has(image.id)"
-    :class="{ disabled, drawing }"
+    :class="{ disabled, drawing, 'boxes-hidden': boxesHidden }"
     :tabindex="drawing ? 0 : undefined"
     role="group"
     :aria-label="drawing ? '拖拽框选人脸；按 Escape 取消' : '人脸框'"
@@ -175,6 +176,9 @@ watch(() => props.drawing, drawing => {
 }
 .face-box-editor.disabled {
   cursor: wait;
+}
+.boxes-hidden .face-box {
+  display: none;
 }
 button.face-box {
   display: flex;

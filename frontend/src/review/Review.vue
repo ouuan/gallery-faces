@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LocalDateTime from "../shared/LocalDateTime.vue";
-import { ArchiveRestore, ArrowUpRight, Plus, Save, Trash2, X } from '@lucide/vue';
+import { ArchiveRestore, ArrowUpRight, EyeOff, Plus, Save, Trash2, X } from '@lucide/vue';
 import LoadingOverlay from "../shared/LoadingOverlay.vue";
 import ListPagination from "../shared/ListPagination.vue";
 import Filters from "../filters/Filters.vue";
@@ -210,8 +210,23 @@ function unload(e: BeforeUnloadEvent) {
     e.returnValue = "";
   }
 }
-onMounted(() => window.addEventListener("beforeunload", unload));
-onUnmounted(() => window.removeEventListener("beforeunload", unload));
+const boxesHidden = ref(false);
+function hideBoxes(event: PointerEvent) {
+  if (!event.isPrimary || event.button !== 0) return;
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  boxesHidden.value = true;
+}
+function showBoxes() {
+  boxesHidden.value = false;
+}
+onMounted(() => {
+  window.addEventListener("beforeunload", unload);
+  window.addEventListener("blur", showBoxes);
+});
+onUnmounted(() => {
+  window.removeEventListener("beforeunload", unload);
+  window.removeEventListener("blur", showBoxes);
+});
 const active = computed(() => images.value[current.value]);
 const thumbnailStrip = ref<HTMLElement>();
 useStripThumbnails(thumbnailStrip, () => images.value.map(image => image.id));
@@ -831,6 +846,7 @@ onMounted(load);
             <FaceBoxEditor
               :key="active.id"
               :image="editorImage"
+              :boxes-hidden="boxesHidden"
               :selected-ids="showDeleted ? undefined : selectedFaceIds"
               :hovered-id="hoveredFaceId"
               :drawing="drawing"
@@ -849,19 +865,35 @@ onMounted(load);
               :disabled="savingBox || savingFaces"
             />
             <div class="inline-form">
+              <n-button
+                class="select-none touch-none"
+                :disabled="!editorImage.faces.length && !box"
+                @pointerdown="hideBoxes"
+                @pointerup="showBoxes"
+                @pointercancel="showBoxes"
+                @lostpointercapture="showBoxes"
+                @contextmenu.prevent
+                @keydown.space.enter.prevent="boxesHidden = true"
+                @keyup.space.enter.prevent="showBoxes"
+                @blur="showBoxes"
+              >
+                <template #icon><EyeOff :size="16" aria-hidden="true" /></template>隐藏人脸框
+              </n-button>
               <n-button v-if="!drawing" :disabled="navigationDisabled" @click="drawing = true">
                 <template #icon><Plus :size="16" /></template>框选人脸
               </n-button>
-              <n-button v-else-if="box" type="primary"
-                :disabled="navigationDisabled"
-                :loading="savingBox"
-                @click="addBox"
-              >
-                <template #icon><Save :size="16" /></template>保存人脸框
-              </n-button>
-              <n-button v-if="drawing" :disabled="navigationDisabled" @click="stopDrawing">
-                <template #icon><X :size="16" /></template>取消框选
-              </n-button>
+              <div v-else class="inline-form">
+                <n-button v-if="box" type="primary"
+                  :disabled="navigationDisabled"
+                  :loading="savingBox"
+                  @click="addBox"
+                >
+                  <template #icon><Save :size="16" /></template>保存人脸框
+                </n-button>
+                <n-button :disabled="navigationDisabled" @click="stopDrawing">
+                  <template #icon><X :size="16" /></template>取消框选
+                </n-button>
+              </div>
             </div>
           </div>
         </section>

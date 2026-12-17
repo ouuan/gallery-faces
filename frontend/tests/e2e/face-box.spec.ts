@@ -25,6 +25,8 @@ async function setup(page: Page) {
       });
       return route.fulfill({ json: { ok: true } });
     }
+    if (path.endsWith("/feedback"))
+      return route.fulfill({ json: { items: [], next_cursor: null } });
     if (path.endsWith("/images"))
       return route.fulfill({
         json: [1, 2].map((id) => ({
@@ -144,6 +146,30 @@ test("drag boxes scale to original pixels, retry, clamp, cancel and reset on ima
   await expect(start).toBeVisible();
 });
 
+test("holding the hide button previews the photo without losing selection", async ({ page }) => {
+  await setup(page);
+  const hide = page.getByRole("button", { name: "隐藏人脸框", exact: true });
+  const photo = page.locator(".face-box-editor img");
+  const visible = page.locator(".face-box:visible");
+  await visible.first().click();
+  await hide.hover();
+  const bounds = await photo.boundingBox();
+  await page.mouse.down();
+  await expect(visible).toHaveCount(0);
+  expect(await photo.boundingBox()).toEqual(bounds);
+  await page.mouse.move(0, 0);
+  await page.mouse.up();
+  await expect(visible).toHaveCount(4);
+  await hide.focus();
+  for (const key of ["Space", "Enter"]) {
+    await page.keyboard.down(key);
+    await expect(visible).toHaveCount(0);
+    await page.keyboard.up(key);
+    await expect(visible).toHaveCount(4);
+  }
+  await expect(visible.first()).toHaveAttribute("aria-pressed", "true");
+});
+
 test("each face click toggles batch selection and reveals the row", async ({ page }) => {
   await setup(page);
   const boxes = page.locator(".face-box");
@@ -248,6 +274,14 @@ test("mobile touch drawing and pointer cancellation", async ({ browser, baseURL 
       bounds.y + bounds.height * 0.8,
     );
     await touch("touchCancel");
+    await expect(page.locator(".draft-box")).toHaveAttribute("style", first!);
+    const hide = page.getByRole("button", { name: "隐藏人脸框", exact: true });
+    await hide.scrollIntoViewIfNeeded();
+    const button = (await hide.boundingBox())!;
+    await touch("touchStart", button.x + button.width / 2, button.y + button.height / 2);
+    await expect(page.locator(".face-box:visible")).toHaveCount(0);
+    await touch("touchCancel");
+    await expect(page.locator(".face-box:visible")).toHaveCount(5);
     await expect(page.locator(".draft-box")).toHaveAttribute("style", first!);
     await expect(
       page.getByRole("button", { name: "保存人脸框", exact: true }),
