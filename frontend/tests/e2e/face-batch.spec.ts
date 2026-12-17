@@ -33,10 +33,9 @@ test('select, confirm, delete and restore face boxes on mobile', async ({ page }
   const check = (index: number) => page.getByRole('checkbox', { name: `人脸 #${index}`, exact: true });
   await expect(check(1)).toBeVisible();
   await expect(deleted).toHaveCount(0);
-  await check(1).check();
   await check(3).check();
-  await expect(page.getByRole('button', { name: '全部确认' })).toHaveCount(0);
-  await page.getByRole('button', { name: '批量确认' }).click();
+  await page.locator('.face-box').first().click();
+  await page.keyboard.press('c');
   await expect(page.getByRole('button', { name: '全部确认' })).toBeEnabled();
   expect(batches).toEqual([[1, 3]]);
   await page.getByRole('checkbox', { name: '全选人脸' }).check();
@@ -51,6 +50,10 @@ test('select, confirm, delete and restore face boxes on mobile', async ({ page }
   await expect(page.locator('.face-box')).toHaveCount(1);
   await deleted.click();
   await expect(page.locator('.face-box.ignored')).toHaveCount(2);
+  await page.locator('.deleted-face .face-crop').last().hover();
+  await expect(page.locator('.face-box.ignored').last()).toHaveClass(/hovered/);
+  await page.locator('.face-box.ignored').last().click();
+  await expect(page.locator('.deleted-face').last()).toBeFocused();
   await page.getByRole('button', { name: '恢复人脸框 #2' }).click();
   await expect(page.locator('.face-box.ignored')).toHaveCount(1);
   await page.getByRole('button', { name: '恢复人脸框 #1' }).click();

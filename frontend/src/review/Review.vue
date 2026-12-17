@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import LocalDateTime from "../shared/LocalDateTime.vue";
-import { ArchiveRestore, ArrowUpRight, Trash2 } from '@lucide/vue';
+import { ArchiveRestore, ArrowUpRight, Plus, Save, Trash2, X } from '@lucide/vue';
 import LoadingOverlay from "../shared/LoadingOverlay.vue";
 import ListPagination from "../shared/ListPagination.vue";
 import Filters from "../filters/Filters.vue";
@@ -11,7 +11,7 @@ import ReviewPackageExport from "./ReviewPackageExport.vue";
 import { useReviewShortcuts } from "./review-shortcuts";
 import { useConfirm } from "../shared/confirm";
 const confirm = useConfirm();
-import { ref, onMounted, onUnmounted, computed, watch } from "vue";
+import { ref, onMounted, onUnmounted, computed, watch, nextTick } from "vue";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import {
   NButton,
@@ -69,7 +69,7 @@ const sortOptions = [
 const sort = computed(() => sortOptions.find(option => option.value === route.query.sort)?.value ?? 'default');
 async function changeSort(value: string) {
   if ((dirty.value || Object.keys(facePeople.value).length) && !await confirm('有未保存的修改，确定更改排序并放弃吗？')) return;
-  box.value = '';
+  stopDrawing();
   boxPerson.value = null;
   sourceEdit.value = null;
   newPersonFace.value = null;
@@ -92,7 +92,7 @@ function openFilters() {
 }
 async function applyFilters() {
   if (dirty.value && !await confirm("有未保存的修改，确定放弃吗？")) return;
-  box.value = "";
+  stopDrawing();
   sourceEdit.value = null;
   newPersonFace.value = null;
   const query = { ...route.query };
@@ -111,6 +111,7 @@ const store = useLibrary(),
   deleting = ref(false),
   acting = ref(false),
   current = ref(0),
+  drawing = ref(false),
   boxPerson = ref<number | null>(null),
   facePeople = ref<Record<number, number | null>>({}),
   box = ref(""),
@@ -233,6 +234,7 @@ async function changePage(number: number) {
   await router.replace({ query: { ...route.query, page: number > 1 ? String(number) : undefined, image: undefined } });
 }
 useReviewShortcuts({
+  escape: { run: stopDrawing, enabled: () => drawing.value },
   arrowleft: { run: () => moveImage(current.value - 1), enabled: () => current.value > 0 },
   arrowright: { run: () => moveImage(current.value + 1), enabled: () => current.value < images.value.length - 1 },
   c: { run: () => batchEdit(), enabled: () => !showDeleted.value && !actionsDisabled.value && pendingFaces.value.length > 0 },
@@ -249,8 +251,30 @@ watch(() => deletedFaces.value.length, count => { if (!count) showDeleted.value 
 const selectedFaceIds = ref<number[]>([]);
 const selectedFaces = computed(() => visibleFaces.value.filter(face => selectedFaceIds.value.includes(face.id)));
 const editorImage = computed(() => ({ ...active.value, faces: showDeleted.value ? deletedFaces.value : visibleFaces.value }));
+const hoveredFaceId = ref<number | null>(null);
+const reviewPreview = ref<HTMLElement>();
+watch(() => editorImage.value.faces, () => { hoveredFaceId.value = null; });
 function toggleFace(faceId: number, checked: boolean) {
   selectedFaceIds.value = checked ? [...selectedFaceIds.value, faceId] : selectedFaceIds.value.filter(id => id !== faceId);
+}
+async function activateFace(faceId: number) {
+  if (!showDeleted.value) toggleFace(faceId, !selectedFaceIds.value.includes(faceId));
+  // Batch actions can wrap after the selection changes.
+  await nextTick();
+  const row = document.getElementById(`review-face-${faceId}`);
+  const preview = reviewPreview.value;
+  if (!row || !preview) return;
+  const style = getComputedStyle(preview);
+  if (style.position === "sticky") {
+    // Keep the preview pinned even when the target is near the end of the grid.
+    const gridBottom = preview.parentElement!.getBoundingClientRect().bottom;
+    const lastTop = gridBottom - preview.getBoundingClientRect().height;
+    window.scrollBy(0, Math.min(row.getBoundingClientRect().top, lastTop) - parseFloat(style.top));
+  } else {
+    row.scrollIntoView({ block: "center" });
+  }
+  row.focus({ preventScroll: true });
+  row.animate({ backgroundColor: ["var(--selection)", "var(--selection)", "transparent"] }, 500);
 }
 function toggleDeleted() {
   selectedFaceIds.value = [];
@@ -288,7 +312,7 @@ const reviewIssues = computed(() => {
 watch(
   () => active.value?.id,
   () => {
-    box.value = "";
+    stopDrawing();
     boxPerson.value = null;
     facePeople.value = {};
     moreFace.value = null;
@@ -585,7 +609,7 @@ async function deleteImages(ids: number[]) {
       action: "delete", ids: targets, scope_token: preview.scope_token,
     });
     recycled = true;
-    box.value = "";
+    stopDrawing();
     sourceEdit.value = null;
     newPersonFace.value = null;
     boxPerson.value = null;
@@ -606,15 +630,19 @@ async function deleteImages(ids: number[]) {
   }
 }
 
+function stopDrawing() {
+  drawing.value = false;
+  box.value = "";
+}
 async function addBox() {
-  if (savingBox.value || !active.value || !box.value) return;
+  if (!drawing.value || navigationDisabled.value || !active.value || !box.value) return;
   savingBox.value = true;
   try {
     await send(`/admin/images/${active.value.id}/faces`, {
       box: box.value.split(",").map(Number),
       person_id: boxPerson.value,
     });
-    box.value = "";
+    stopDrawing();
     message.success("人脸框已保存");
     await loadCurrent();
   } catch (e) {
@@ -642,7 +670,7 @@ async function saveSource() {
 async function refresh() {
   if ((dirty.value || Object.keys(facePeople.value).length) && !await confirm("有未保存的修改，确定刷新并放弃吗？")) return;
   const previousImageId = active.value?.id;
-  box.value = "";
+  stopDrawing();
   boxPerson.value = null;
   sourceEdit.value = null;
   newPersonFace.value = null;
@@ -795,7 +823,7 @@ onMounted(load);
         {{ reviewIssues.join("；") }}
       </n-alert>
       <div class="review-columns">
-        <section class="review-preview" aria-label="图片与补框">
+        <section ref="reviewPreview" class="review-preview" aria-label="图片与补框">
           <div
             class="review-stage"
             :style="{ '--review-image-ratio': active.width / active.height }"
@@ -803,14 +831,14 @@ onMounted(load);
             <FaceBoxEditor
               :key="active.id"
               :image="editorImage"
-              :selected-ids="selectedFaceIds"
+              :selected-ids="showDeleted ? undefined : selectedFaceIds"
+              :hovered-id="hoveredFaceId"
+              :drawing="drawing"
               v-model="box"
-              :disabled="savingBox || savingFaces"
+              :disabled="navigationDisabled"
+              @activate="activateFace"
             />
           </div>
-          <p class="hint">
-            直接在图片上拖拽补框，可向任意方向框选；按 Escape 取消
-          </p>
 
           <n-alert v-if="active.error" type="error">{{ active.error }}</n-alert>
           <div class="review-box-controls">
@@ -821,15 +849,19 @@ onMounted(load);
               :disabled="savingBox || savingFaces"
             />
             <div class="inline-form">
-              <n-button class="stable-loading-button"
-                :disabled="!box || savingBox || savingFaces"
+              <n-button v-if="!drawing" :disabled="navigationDisabled" @click="drawing = true">
+                <template #icon><Plus :size="16" /></template>框选人脸
+              </n-button>
+              <n-button v-else-if="box" type="primary"
+                :disabled="navigationDisabled"
                 :loading="savingBox"
                 @click="addBox"
-                >补框与标签</n-button
               >
-              <n-button v-if="box" :disabled="savingBox || savingFaces" @click="box = ''"
-                >取消补框</n-button
-              >
+                <template #icon><Save :size="16" /></template>保存人脸框
+              </n-button>
+              <n-button v-if="drawing" :disabled="navigationDisabled" @click="stopDrawing">
+                <template #icon><X :size="16" /></template>取消框选
+              </n-button>
             </div>
           </div>
         </section>
@@ -868,8 +900,10 @@ onMounted(load);
               </n-button>
             </div>
             <template v-if="showDeleted">
-              <div v-for="(face, index) in deletedFaces" :key="face.id" class="deleted-face">
-                <img class="face-crop" :src="`/api/v1/admin/faces/${face.id}/crop`" alt="" loading="lazy" />
+              <div v-for="(face, index) in deletedFaces" :key="face.id" class="deleted-face"
+                :id="`review-face-${face.id}`" tabindex="-1">
+                <img class="face-crop" :src="`/api/v1/admin/faces/${face.id}/crop`" alt="" loading="lazy"
+                  @pointerenter="hoveredFaceId = face.id" @pointerleave="hoveredFaceId = null" />
                 <span>已删除 #{{ index + 1 }}</span>
                 <n-button :disabled="navigationDisabled" :aria-label="`恢复人脸框 #${index + 1}`" @click="restoreFace(face)">
                   <template #icon><ArchiveRestore :size="16" /></template>恢复
@@ -880,6 +914,7 @@ onMounted(load);
               v-for="(face, index) in showDeleted ? [] : visibleFaces"
               :key="face.id"
               class="face-review"
+              :id="`review-face-${face.id}`" tabindex="-1"
             >
               <div class="face-identity">
                 <img
@@ -887,6 +922,7 @@ onMounted(load);
                   :src="`/api/v1/admin/faces/${face.id}/crop`"
                   alt="目标人脸"
                   loading="lazy"
+                  @pointerenter="hoveredFaceId = face.id" @pointerleave="hoveredFaceId = null"
                 />
                 <div class="face-selection">
                   <h4><n-checkbox :checked="selectedFaceIds.includes(face.id)" :disabled="navigationDisabled"
@@ -1201,17 +1237,11 @@ onMounted(load);
   width: min(100%, calc(52dvh * var(--review-image-ratio)));
   max-width: none;
 }
-.review-preview > .hint {
-  margin-top: 12px;
-}
 .review-box-controls {
   @apply grid gap-3 mt-4;
 }
-.review-box-controls .inline-form,
-.review-box-controls .hint {
-  margin: 0;
-}
 .review-box-controls .inline-form {
+  margin: 0;
   flex-wrap: wrap;
 }
 .review-details {

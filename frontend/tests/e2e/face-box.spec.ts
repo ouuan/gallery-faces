@@ -6,7 +6,7 @@ async function setup(page: Page) {
   let fail = true;
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
-    if (path.includes("/admin/media/"))
+    if (path.includes("/admin/media/") || path.endsWith("/crop"))
       return route.fulfill({
         contentType: "image/svg+xml",
         body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600"><rect width="1200" height="600" fill="#8799aa"/></svg>',
@@ -31,7 +31,9 @@ async function setup(page: Page) {
           id,
           width: 1200,
           height: 600,
-          faces: [],
+          faces: [11, 22, 33, 44].map((id, index) => ({
+            id, box: [180 + index * 250, 90, 120, 120], candidates: [],
+          })),
           sources: [],
         })),
       });
@@ -79,11 +81,19 @@ test("drag boxes scale to original pixels, retry, clamp, cancel and reset on ima
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const saved = await setup(page);
-  const save = page.getByRole("button", { name: "补框与标签", exact: true });
+  const start = page.getByRole("button", { name: "框选人脸", exact: true });
+  const save = page.getByRole("button", { name: "保存人脸框", exact: true });
+  const cancel = page.getByRole("button", { name: "取消框选", exact: true });
   await expect(page.getByPlaceholder("补框：左,上,宽,高（像素）")).toHaveCount(
     0,
   );
-  await expect(save).toBeDisabled();
+  await drag(page, [0.5, 0.6], [0.25, 0.2]);
+  await expect(page.locator(".draft-box")).toHaveCount(0);
+  await start.click();
+  await expect(cancel).toBeVisible();
+  await page.keyboard.press("Escape");
+  await start.click();
+  await expect(save).toHaveCount(0);
   await drag(page, [0.5, 0.6], [0.25, 0.2]);
   await expect(page.locator(".draft-box")).toBeVisible();
   await page.screenshot({
@@ -104,9 +114,11 @@ test("drag boxes scale to original pixels, retry, clamp, cancel and reset on ima
   await expect(page.locator(".draft-box")).toBeVisible();
   await save.click();
   await expect(page.locator(".draft-box")).toHaveCount(0);
+  await expect(start).toBeVisible();
   expect(saved).toEqual([
     { image: 1, box: [300, 120, 300, 240], person_id: 7 },
   ]);
+  await start.click();
   await drag(page, [0.8, 0.8], [1.1, 1.1]);
   await save.click();
   expect(saved[1]).toEqual({
@@ -114,18 +126,78 @@ test("drag boxes scale to original pixels, retry, clamp, cancel and reset on ima
     box: [960, 480, 240, 120],
     person_id: 7,
   });
+  await start.click();
   await drag(page, [0.2, 0.2], [0.2, 0.2]);
-  await expect(save).toBeDisabled();
+  await expect(save).toHaveCount(0);
   await drag(page, [0.2, 0.2], [0.4, 0.4]);
+  await expect(save).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(page.locator(".draft-box")).toHaveCount(0);
+  await start.click();
   await drag(page, [0.2, 0.2], [0.4, 0.4]);
-  await page.getByRole("button", { name: "取消补框", exact: true }).click();
+  await cancel.click();
   await expect(page.locator(".draft-box")).toHaveCount(0);
+  await start.click();
   await drag(page, [0.2, 0.2], [0.4, 0.4]);
   await page.getByRole("button", { name: "下一张", exact: true }).click();
   await expect(page.locator(".draft-box")).toHaveCount(0);
-  await expect(save).toBeDisabled();
+  await expect(start).toBeVisible();
+});
+
+test("each face click toggles batch selection and reveals the row", async ({ page }) => {
+  await setup(page);
+  const boxes = page.locator(".face-box");
+  const first = page.getByRole("checkbox", { name: "人脸 #1", exact: true });
+  const last = page.getByRole("checkbox", { name: "人脸 #4", exact: true });
+  await boxes.first().click();
+  await boxes.last().click();
+  await expect(first).toBeChecked();
+  await expect(last).toBeChecked();
+  const row = page.locator(".face-review").last();
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport();
+  await first.uncheck();
+  await expect(boxes.first()).toHaveAttribute("aria-pressed", "false");
+  await boxes.last().click();
+  await expect(last).not.toBeChecked();
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport();
+});
+
+test("jumping between faces keeps the desktop preview pinned", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await setup(page);
+  const preview = page.locator(".review-preview");
+  const stickyTop = await preview.evaluate(el => parseFloat(getComputedStyle(el).top));
+  const rows = page.locator(".face-review");
+  for (const index of [0, 1, 3, 0]) {
+    await page.locator(".face-box").nth(index).click();
+    const row = rows.nth(index);
+    await expect(row).toBeFocused();
+    await expect(row).toBeInViewport();
+    expect(Math.abs((await preview.boundingBox())!.y - stickyTop)).toBeLessThan(1);
+    if (index === 0) {
+      expect(Math.abs((await row.boundingBox())!.y - stickyTop)).toBeLessThan(1);
+    }
+  }
+});
+
+test("only hovering a face crop highlights its box without changing selection", async ({ page }) => {
+  await setup(page);
+  const rows = page.locator(".face-review");
+  const boxes = page.locator(".face-box");
+  const first = rows.first().getByRole("checkbox");
+  await first.check();
+  await rows.nth(1).locator(".face-crop").hover();
+  await expect(boxes.nth(1)).toHaveClass(/hovered/);
+  await expect(boxes.nth(1)).toHaveAttribute("aria-pressed", "false");
+  await rows.first().locator(".face-crop").hover();
+  await expect(boxes.first()).toHaveClass(/hovered/);
+  await expect(boxes.nth(1)).not.toHaveClass(/hovered/);
+  await first.hover();
+  await expect(page.locator(".face-box.hovered")).toHaveCount(0);
+  await expect(boxes.first()).toHaveClass(/selected/);
+  await expect(first).toBeChecked();
 });
 
 test("mobile touch drawing and pointer cancellation", async ({ browser, baseURL }) => {
@@ -137,6 +209,12 @@ test("mobile touch drawing and pointer cancellation", async ({ browser, baseURL 
   const page = await context.newPage();
   try {
     await setup(page);
+    const box = page.locator(".face-box").last();
+    await box.tap();
+    await expect(page.locator(".face-review").last()).toBeFocused();
+    await expect(page.locator(".face-review").last()).toBeInViewport();
+    await expect(box).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "框选人脸", exact: true }).tap();
     const editor = page.locator(".face-box-editor");
     await editor.scrollIntoViewIfNeeded();
     const bounds = (await editor.boundingBox())!;
@@ -172,7 +250,7 @@ test("mobile touch drawing and pointer cancellation", async ({ browser, baseURL 
     await touch("touchCancel");
     await expect(page.locator(".draft-box")).toHaveAttribute("style", first!);
     await expect(
-      page.getByRole("button", { name: "补框与标签", exact: true }),
+      page.getByRole("button", { name: "保存人脸框", exact: true }),
     ).toBeEnabled();
     expect(
       await page.evaluate(

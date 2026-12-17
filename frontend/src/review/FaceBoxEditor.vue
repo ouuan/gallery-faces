@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import LoadingOverlay from "../shared/LoadingOverlay.vue";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useReviewImages } from "./use-review-images";
 
 const props = defineProps<{
   image: { id: number; width: number; height: number; faces: any[] };
   modelValue: string;
+  drawing: boolean;
   disabled?: boolean;
   selectedIds?: number[];
+  hoveredId: number | null;
 }>();
-const emit = defineEmits<{ "update:modelValue": [value: string] }>();
+const emit = defineEmits<{
+  "update:modelValue": [value: string];
+  activate: [faceId: number];
+}>();
 const { urls, failed } = useReviewImages(() => [props.image.id]);
 const photo = ref<HTMLImageElement>();
 const surface = ref<HTMLDivElement>();
@@ -54,6 +59,7 @@ function point(event: PointerEvent): [number, number] {
 }
 function start(event: PointerEvent) {
   if (
+    !props.drawing ||
     props.disabled ||
     !urls.value.has(props.image.id) ||
     failed.value.has(props.image.id) ||
@@ -108,10 +114,10 @@ function cancelDrag(event: PointerEvent) {
   emit("update:modelValue", drag.value.previous);
   release();
 }
-function clear() {
-  release();
-  emit("update:modelValue", "");
-}
+watch(() => props.drawing, drawing => {
+  if (drawing) surface.value?.focus({ preventScroll: true });
+  else release();
+}, { flush: "post" });
 </script>
 
 <template>
@@ -120,17 +126,16 @@ function clear() {
     class="annotated-image face-box-editor"
     :style="{ aspectRatio: `${image.width} / ${image.height}` }"
     :aria-busy="!urls.has(image.id) && !failed.has(image.id)"
-    :class="{ disabled }"
-    tabindex="0"
+    :class="{ disabled, drawing }"
+    :tabindex="drawing ? 0 : undefined"
     role="group"
-    aria-label="拖拽框选人脸；按 Escape 取消"
+    :aria-label="drawing ? '拖拽框选人脸；按 Escape 取消' : '人脸框'"
     :aria-disabled="disabled"
     @pointerdown="start"
     @pointermove="move"
     @pointerup="finish"
     @pointercancel="cancelDrag"
     @lostpointercapture="cancelDrag"
-    @keydown.esc.stop.prevent="!disabled && clear()"
   >
     <img
       :key="image.id"
@@ -141,13 +146,18 @@ function clear() {
       @error="urls.has(image.id) && failed.add(image.id)"
     />
     <LoadingOverlay :show="failed.has(image.id) || !urls.has(image.id)" center :error="failed.has(image.id)" :label="failed.has(image.id) ? '图片加载失败' : '正在加载图片…'" />
-    <span
+    <button
       v-for="(face, index) in image.faces"
       :key="face.id"
+      type="button"
+      :disabled="drawing || disabled"
+      :aria-label="`人脸框 #${index + 1}`"
+      :aria-pressed="selectedIds?.includes(face.id)"
+      @click="emit('activate', face.id)"
       class="face-box"
-      :class="{ ignored: face.ignored, selected: selectedIds?.includes(face.id) }"
+      :class="{ ignored: face.ignored, selected: selectedIds?.includes(face.id), hovered: hoveredId === face.id }"
       :style="style(face.box)"
-      ><span class="box-number">#{{ index + 1 }}</span></span
+      ><span class="box-number">#{{ index + 1 }}</span></button
     >
     <span v-if="draft" class="face-box draft-box" :style="style(draft)"
       ><span>待保存</span></span
@@ -157,14 +167,23 @@ function clear() {
 
 <style scoped>
 .face-box-editor {
+  user-select: none;
+}
+.face-box-editor.drawing {
   cursor: crosshair;
   touch-action: none;
-  user-select: none;
 }
 .face-box-editor.disabled {
   cursor: wait;
 }
-.face-box-editor .face-box {
+button.face-box {
+  display: flex;
+  align-items: flex-start;
+  padding: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+button.face-box:disabled, .draft-box {
   pointer-events: none;
 }
 .draft-box {
@@ -174,10 +193,18 @@ function clear() {
   outline: 2px solid white;
   z-index: 1;
 }
+.face-box.hovered {
+  border-color: #ffda47;
+  background: rgb(255 218 71 / 24%);
+  outline: 2px solid rgb(0 0 0 / 75%);
+  z-index: 2;
+}
+.box-number {
+  padding: 0 2px;
+}
 .face-box.selected .box-number, .face-box.ignored .box-number {
   background: var(--accent);
   color: white;
-  padding: 0 2px;
 }
 .face-box.ignored {
   border-style: dashed;
