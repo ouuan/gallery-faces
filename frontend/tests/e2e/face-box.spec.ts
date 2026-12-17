@@ -146,6 +146,55 @@ test("drag boxes scale to original pixels, retry, clamp, cancel and reset on ima
   await expect(start).toBeVisible();
 });
 
+test("wheel zoom anchors the face and panning preserves annotation sizes and drawing coordinates", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const saved = await setup(page);
+  const editor = page.locator(".face-box-editor");
+  const photo = editor.locator("img");
+  const face = editor.locator(".face-box").first();
+  const label = face.locator(".box-number");
+  await editor.scrollIntoViewIfNeeded();
+  const view = (await editor.boundingBox())!;
+  const original = (await face.boundingBox())!;
+  const number = (await label.boundingBox())!;
+  await face.hover();
+  await page.mouse.wheel(0, -347);
+  await expect.poll(async () => (await photo.boundingBox())!.width).toBeGreaterThan(view.width * 1.99);
+  const enlarged = (await face.boundingBox())!;
+  expect(enlarged.width / original.width).toBeCloseTo(2, 2);
+  expect(Math.abs(enlarged.x + enlarged.width / 2 - original.x - original.width / 2)).toBeLessThan(2);
+  await expect(face).toHaveCSS("border-top-width", "2px");
+  await expect(label).toHaveCSS("font-size", "12px");
+  expect(await label.boundingBox()).toMatchObject({ width: number.width, height: number.height });
+  await drag(page, [0.2, 0.25], [0.65, 0.7]);
+  await expect(face).toHaveAttribute("aria-pressed", "false");
+  const moved = (await photo.boundingBox())!;
+  expect(moved.x).toBeCloseTo(view.x);
+  expect(moved.y).toBeCloseTo(view.y);
+  expect((await face.boundingBox())!.x).toBeCloseTo(moved.x + moved.width * 0.15, 1);
+
+  await page.getByRole("button", { name: "框选人脸", exact: true }).click();
+  await drag(page, [0.2, 0.2], [0.6, 0.6]);
+  const draft = editor.locator(".draft-box");
+  await expect(draft.locator("span")).toHaveCSS("font-size", "12px");
+  const draftLabel = (await draft.locator("span").boundingBox())!;
+  await page.mouse.wheel(0, 2000);
+  await expect.poll(() => photo.boundingBox()).toEqual(await editor.boundingBox());
+  expect(await draft.locator("span").boundingBox()).toMatchObject({ width: draftLabel.width, height: draftLabel.height });
+  const save = page.getByRole("button", { name: "保存人脸框", exact: true });
+  await save.click();
+  await expect(page.getByText("保存失败，请重试", { exact: true })).toBeVisible();
+  await save.click();
+  await expect(draft).toHaveCount(0);
+  expect(saved[0].box).toEqual([120, 60, 240, 120]);
+
+  await editor.hover();
+  await page.mouse.wheel(0, -2000);
+  await expect.poll(async () => (await photo.boundingBox())!.width).toBeCloseTo(view.width * 8, 0);
+  await page.getByRole("button", { name: "下一张", exact: true }).click();
+  await expect.poll(async () => (await photo.boundingBox())!.width).toBe(view.width);
+});
+
 test("holding the hide button previews the photo without losing selection", async ({ page }) => {
   await setup(page);
   const hide = page.getByRole("button", { name: "隐藏人脸框", exact: true });
@@ -224,6 +273,52 @@ test("only hovering a face crop highlights its box without changing selection", 
   await expect(page.locator(".face-box.hovered")).toHaveCount(0);
   await expect(boxes.first()).toHaveClass(/selected/);
   await expect(first).toBeChecked();
+});
+
+test.describe("touch gestures", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("pinch and pan without selecting a face or replacing a draft", async ({ page }) => {
+    await setup(page);
+    const editor = page.locator(".face-box-editor");
+    const photo = editor.locator("img");
+    const cdp = await page.context().newCDPSession(page);
+    await editor.scrollIntoViewIfNeeded();
+    let view = (await editor.boundingBox())!;
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", ...points: number[][]) =>
+      cdp.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: points.map(([x, y], id) => ({ id, x: view.x + x * view.width, y: view.y + y * view.height })),
+      });
+    await touch("touchStart", [0.2, 0.25], [0.6, 0.25]);
+    await touch("touchMove", [0.1, 0.25], [0.9, 0.25]);
+    await touch("touchEnd");
+    const enlarged = (await photo.boundingBox())!;
+    expect(enlarged.width / view.width).toBeCloseTo(2, 1);
+    expect((enlarged.x - view.x) / view.width).toBeCloseTo(-0.3, 1);
+    await touch("touchStart", [0.1, 0.25]);
+    await touch("touchMove", [0.3, 0.25]);
+    await touch("touchEnd");
+    expect(((await photo.boundingBox())!.x - view.x) / view.width).toBeCloseTo(-0.1, 1);
+    await expect(editor.locator(".selected")).toHaveCount(0);
+
+    await page.getByRole("button", { name: "框选人脸", exact: true }).click();
+    await expect(editor).toHaveClass(/drawing/);
+    await editor.scrollIntoViewIfNeeded();
+    view = (await editor.boundingBox())!;
+    await touch("touchStart", [0.2, 0.2]);
+    await touch("touchMove", [0.4, 0.5]);
+    await touch("touchEnd");
+    const draft = editor.locator(".draft-box");
+    const first = await draft.getAttribute("style");
+    await touch("touchStart", [0.3, 0.3]);
+    await touch("touchMove", [0.4, 0.6]);
+    await touch("touchStart", [0.4, 0.6], [0.6, 0.6]);
+    await touch("touchMove", [0.2, 0.6], [0.8, 0.6]);
+    await touch("touchCancel");
+    await expect(draft).toHaveAttribute("style", first!);
+    expect((await photo.boundingBox())!.width).toBeGreaterThan(enlarged.width);
+  });
 });
 
 test("mobile touch drawing and pointer cancellation", async ({ browser, baseURL }) => {
