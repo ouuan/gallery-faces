@@ -14106,7 +14106,7 @@
           "grid": {
             "type": "boolean",
             "title": "Grid",
-            "default": true
+            "default": false
           },
           "grid_size": {
             "type": "integer",
@@ -14173,7 +14173,7 @@
           "grid": {
             "type": "boolean",
             "title": "Grid",
-            "default": true
+            "default": false
           },
           "grid_size": {
             "type": "integer",

@@ -25,9 +25,11 @@ def test_equivalent_rules_use_the_same_board():
 def test_only_active_grid_settings_distinguish_boards():
     def board(game, **settings):
         return game_boards.board_for(game, game_boards.BoardRules(settings=settings), main.parse_people_publishers, main.date_bounds)
-    assert board('face-game', grid=True, grid_size=8).id != board('face-game', grid=True, grid_size=10).id
-    assert board('face-game', grid_size=8, grid_cells=64).id == board('face-game', grid_size=8).id
-    assert board('face-game', grid_size=8, grid_cells=32).id != board('face-game', grid_size=8).id
+    full_grid = board('face-game', grid=True, grid_size=8).id
+    assert board('face-game', grid=True, grid_size=10).id != full_grid
+    assert board('face-game', grid=True, grid_size=8, grid_cells=64).id == full_grid
+    assert board('face-game', grid=True, grid_size=8, grid_cells=32).id != full_grid
+    assert board('face-game', grid_size=8, grid_cells=32).id == board('face-game', grid=False).id
     assert board('face-game', grid=False, grid_cells=1).id == board('face-game', grid=False).id
     assert board('history-quiz', grid=True, grid_size=8).id == board('history-quiz', cropped=False).id
     assert board('history-quiz', cropped=True).id != board('history-quiz').id

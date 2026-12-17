@@ -4557,7 +4557,7 @@ export interface components {
             allow_late_join: boolean;
             /**
              * Grid
-             * @default true
+             * @default false
              */
             grid: boolean;
             /**
@@ -4607,7 +4607,7 @@ export interface components {
             allow_late_join: boolean;
             /**
              * Grid
-             * @default true
+             * @default false
              */
             grid: boolean;
             /**

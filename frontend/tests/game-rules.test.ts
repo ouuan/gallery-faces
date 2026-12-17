@@ -10,7 +10,7 @@ describe('game sharing links', () => {
     for (const history of [false, true]) for (const suffix of ['', '/rooms', '/boards/current']) {
       const path = (history ? '/history-quiz' : '/face-game') + suffix;
       const router = createRouter({ history: createMemoryHistory(), routes: [...gameQrRoutes, { path, component: {} }] });
-      for (const input of [{}, { people: '1-3', publishers: 'x:alice', n: history ? '5' : 'life', crop: '1', cells: '32', next: '0', t: '30' }]) {
+      for (const input of [{}, { people: '1-3', publishers: 'x:alice', n: history ? '5' : 'life', crop: '1', grid: '10x0.2', cells: '32', next: '0', t: '30' }]) {
         const query = ruleQuery(parseRules(input, history), fromQuery(input), history, suffix === '/rooms');
         const compact = compactQrRoute(path, query);
         expect(compact.path).toMatch(/^\/Q1\/[A-Z2-7]+$/);
@@ -43,7 +43,7 @@ describe('game sharing links', () => {
     for (const history of [false, true]) for (const multiplayer of [false, true]) {
       const settings = parseRules({}, history);
       const encoded = ruleQuery(settings, emptyFilter(), history, multiplayer);
-      expect(encoded).toEqual({ n: '25', t: '15', ...(!history && { crop: '1', grid: '10x0.2' }),
+      expect(encoded).toEqual({ n: '25', t: '15', ...(!history && { crop: '1', grid: 'off' }),
         ...(multiplayer && { next: '10', join: '1' }) });
       expect(parseRules(encoded, history)).toEqual(settings);
     }

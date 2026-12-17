@@ -26,7 +26,7 @@ test('quick setup shares rules with the full editor and unions overlapping color
   const begin = page.getByRole('button', { name: '开始挑战' });
   const first = page.getByRole('button', { name: '一组 2 人' });
   const second = page.getByRole('button', { name: '二组 2 人' });
-  await expect(page.getByRole('radio', { name: /困难/ })).toBeChecked();
+  await expect(page.getByRole('radio', { name: /简单/ })).toBeChecked();
   await expect(page.getByRole('radio', { name: '25 题' })).toBeChecked();
   await expect(page.getByRole('button', { name: /其他/ })).toHaveCount(0);
   await expect(page.getByRole('link', { name: '返回图库' })).toHaveCount(0);
@@ -66,7 +66,7 @@ test('quick setup shares rules with the full editor and unions overlapping color
   await dialog.getByRole('button', { name: '确认' }).click();
   await expect(page.getByRole('radio', { name: '25 题' })).toBeChecked();
   await page.getByText('15 题', { exact: true }).click();
-  await expect(page.getByLabel('开局摘要')).toHaveText('困难 · 15 题 · 1 个分组');
+  await expect(page.getByLabel('开局摘要')).toHaveText('简单 · 15 题 · 1 个分组');
   await expect(page).toHaveURL(/people=1-2&n=15&t=15/);
   await page.reload();
   await expect(quickTab).toHaveAttribute('aria-selected', 'true');
@@ -209,6 +209,7 @@ test('an empty colored roster can play without a person filter', async ({ guests
   const page = guests[0]!;
   await page.route('**/api/v1/groups', route => route.fulfill({ json: [] }));
   await page.goto('/face-game/rooms');
+  await expect(page.getByRole('radio', { name: /简单/ })).toBeChecked();
   await setNickname(page, '甲');
   await expect(page.getByText(/暂无已设色的人物分组/)).toBeVisible();
   const create = page.getByRole('button', { name: '创建并进入' });

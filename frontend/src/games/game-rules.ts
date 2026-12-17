@@ -24,12 +24,14 @@ export function parseRules(query: Record<string, unknown>, history: boolean): Se
   }
   const life = !history && query.n === 'life';
   const grid = typeof query.grid === 'string' && /^(\d+)x(\d+(?:\.\d+)?)$/.exec(query.grid);
-  const size = number(grid && grid[1], defaultGrid.grid_size, 2, 16);
+  const size = number(grid && grid[1], 0, 2, 16);
+  const seconds = number(grid && grid[2], 0, 0.1, 60, false);
+  const useGrid = !history && size > 0 && seconds > 0;
   return { single_life: life, round_limit: life ? 0 : number(query.n, 25, 0, 999),
     answer_seconds: number(query.t, 15, 3, 300), cropped: history ? query.crop === '1' : query.crop !== '0',
-    grid: !history && query.grid !== 'off', grid_size: size,
-    grid_cells: number(!history && query.grid !== 'off' && query.cells, size ** 2, 1, size ** 2),
-    grid_seconds: number(grid && grid[2], defaultGrid.grid_seconds, 0.1, 60, false),
+    grid: useGrid, grid_size: useGrid ? size : defaultGrid.grid_size,
+    grid_cells: useGrid ? number(query.cells, size ** 2, 1, size ** 2) : defaultGrid.grid_size ** 2,
+    grid_seconds: useGrid ? seconds : defaultGrid.grid_seconds,
     continue_seconds: number(query.next, 10, 0, 300), allow_late_join: !life && query.join !== '0' };
 }
 

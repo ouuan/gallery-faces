@@ -43,7 +43,7 @@ test('admin refreshes the current filtered snapshot manually', async ({ guests }
 
 test('admin sees the default nickname and accuracy of a solo grid player', async ({ guests }) => {
   const player = guests[0]!, admin = guests[1]!;
-  await player.goto('/face-game?people=1,2&t=90');
+  await player.goto('/face-game?people=1,2&t=90&grid=10x0.2');
   await player.getByRole('button', { name: '开始挑战' }).click();
   await expect(player.getByRole('button', { name: '结束本局' })).toBeVisible();
   await admin.goto('/admin/game-matches');

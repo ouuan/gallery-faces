@@ -81,6 +81,9 @@ test('board access follows the active rules and empty lists retain their filters
   const filters = page.getByRole('region', { name: '筛选照片' });
   await expect(filters).toHaveCSS('border-top-width', '0px');
   await expect(filters).toHaveCSS('border-bottom-width', '0px');
+  await expect(boards).toHaveAttribute('href', /boards\/current\?/);
+  await page.getByText('逐格显示', { exact: true }).click();
+  await expect(boards).toHaveAttribute('href', /boards\/filters\?/);
   await expect(current).toHaveCount(0);
   await boards.click();
   await expect(page.getByRole('link', { name: '同题库榜单' })).toHaveAttribute('aria-current', 'page');

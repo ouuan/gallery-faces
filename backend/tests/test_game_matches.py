@@ -10,6 +10,7 @@ def test_blank_nickname_is_solo_only(client):
     for nickname, expected in [('  ', ''), (' 我 ', '我')]:
         member = client.post(base, json={'solo': True, 'nickname': nickname}).json()
         view = client.get(f"{base}/{member['code']}", headers={'X-Room-Token': member['token']}).json()
+        assert view['settings']['grid'] is False
         detail = client.get(f"/api/v1/admin/game-matches/{view['match_id']}").json()
         assert detail['players'][0]['name'] == expected
     assert client.post(base, json={'nickname': '  '}).status_code == 422
@@ -23,7 +24,7 @@ def test_solo_restores_original_question_and_deadline(client, monkeypatch):
     with db.connect(True) as conn:
         seed(conn)
     base = '/api/v1/face-game/rooms'
-    member = client.post(base, json={'solo': True, 'nickname': '我', 'settings': {'single_life': True}}).json()
+    member = client.post(base, json={'solo': True, 'nickname': '我', 'settings': {'single_life': True, 'grid': True}}).json()
     path = f"{base}/{member['code']}"
     headers = {'X-Room-Token': member['token']}
     def read():
