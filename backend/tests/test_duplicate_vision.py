@@ -210,7 +210,7 @@ def test_unaligned_scored_result_enters_review(client, monkeypatch, pending):
 
 def seed_verifier_rechecks(connection):
     for migration in ('0011_local_edit_rechecks', '0012_blur_precision_rechecks', '0014_uncertain_rechecks',
-                      '0017_unregistered_rechecks'):
+                      '0017_unregistered_rechecks', '0021_distinct_rechecks'):
         import_module(f'app.migrations.versions.{migration}').seed_rechecks(connection)
 
 
@@ -238,6 +238,25 @@ def test_unregistered_rechecks_only_unresolved_pairs(client):
                 fixture_sql(conn, 'INSERT INTO duplicate_decisions VALUES(%s,%s,%s,.9)', (a, b, decision))
         seed(conn.connection)
         assert [row[0] for row in fixture_sql(conn, 'SELECT b FROM duplicate_rechecks ORDER BY b')] == others[:2]
+
+
+def test_distinct_rechecks(client):
+    seed = import_module('app.migrations.versions.0021_distinct_rechecks').seed_rechecks
+    with db.connect(True) as conn:
+        a, *others = [image(conn) for _ in range(8)]
+        cases = [(['distinct'], .5, None), (['no_geometry'], .49, 'pending'),
+                 (['distinct', 'crop'], .6, None), (['no_geometry'], .5, 'pending'),
+                 (['distinct'], .8, 'separate'), (['burst'], .1, None), (['distinct'], .57, None)]
+        for b, (tags, score, decision) in zip(others, cases):
+            fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,tags,ssim,outcome)
+                        VALUES(%s,%s,10,%s,%s,%s)""", (a, b, tags, score, decision or 'excluded'))
+            if decision:
+                fixture_sql(conn, 'INSERT INTO duplicate_decisions VALUES(%s,%s,%s,%s)', (a, b, decision, score))
+        fixture_sql(conn, 'INSERT INTO duplicate_alignments(a,b,matrix) VALUES(%s,%s,ARRAY[1,0,0,1,0,0])',
+                    (a, others[-1]))
+        seed(conn.connection)
+        rows = fixture_sql(conn, 'SELECT b FROM duplicate_rechecks WHERE version=11 ORDER BY b')
+        assert [row[0] for row in rows] == others[:2]
 
 
 def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
@@ -294,12 +313,23 @@ def test_unaligned_photos_with_a_flat_background():
     assert duplicate_vision.verify(left, right, first, second).tags == ['distinct']
     assert duplicate_vision.verify(right, left, second, first).tags == ['distinct']
 
-    sparse = duplicate_vision.Features(first.rect, first.trimmed_hash, first.points[:63], first.descriptors[:63])
-    assert duplicate_vision.verify(left, right, sparse, second).tags == ['no_geometry']
-    second.descriptors[:3] = first.descriptors[:3]
-    assert duplicate_vision.verify(left, right, first, second).tags == ['distinct']
-    second.descriptors[3] = first.descriptors[3]
-    assert duplicate_vision.verify(left, right, first, second).tags == ['no_geometry']
+    sparse = duplicate_vision.Features(first.rect, first.trimmed_hash, first.points[:1], first.descriptors[:1])
+    assert duplicate_vision.verify(left, right, sparse, second).tags == ['distinct']
+
+
+@pytest.mark.parametrize('score,fewer,matches,tag', [
+    (.499, 0, 0, 'no_geometry'), (.499, 1, 0, 'distinct'),
+    (.499, 40, 4, 'no_geometry'), (.499, 41, 4, 'distinct'),
+    (.499, 90, 7, 'distinct'), (.5, 90, 7, 'no_geometry'), (.499, 90, 8, 'no_geometry'),
+])
+def test_distinct_thresholds(score, fewer, matches, tag):
+    descriptors = np.eye(100, 128, dtype=np.uint8)
+    first = duplicate_vision.Features((0, 0, 32, 32), None, np.zeros((100, 2)), descriptors)
+    other = descriptors[:fewer].copy()
+    other[matches:] = 0
+    second = duplicate_vision.Features(first.rect, None, first.points[:fewer], other)
+    assert duplicate_vision.unregistered_match(first, second, score).tags == [tag]
+    assert duplicate_vision.unregistered_match(second, first, score).tags == [tag]
 
 
 def test_caption_filter_crop_and_shared_sticker_with_motion():

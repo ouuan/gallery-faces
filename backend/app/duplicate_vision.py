@@ -6,7 +6,7 @@ from PIL import Image
 
 
 FEATURE_VERSION = 1
-VERSION = 10
+VERSION = 11
 PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
@@ -334,11 +334,16 @@ def distributed_mismatch(gray_a, gray_b, similarity):
 
 
 def unregistered_match(first, second, score):
-    if min(len(first.points), len(second.points)) < 64:
+    fewer = min(len(first.points), len(second.points))
+    if score is None or score >= .5 or fewer == 0:
         return Match(['no_geometry'], score)
+    # A single descriptor cannot pass a two-neighbor ratio test in both directions.
+    if fewer == 1:
+        return Match(['distinct'], score)
     forward = {(m.queryIdx, m.trainIdx) for m in descriptor_matches(first, second)}
     reverse = {(m.trainIdx, m.queryIdx) for m in descriptor_matches(second, first)}
-    return Match(['distinct'] if len(forward & reverse) <= 3 else ['no_geometry'], score)
+    distinct = len(forward & reverse) < min(8, fewer / 10)
+    return Match(['distinct'] if distinct else ['no_geometry'], score)
 
 
 def grid_phases(gray, changed, axis):
