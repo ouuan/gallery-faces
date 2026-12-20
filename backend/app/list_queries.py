@@ -4,12 +4,14 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import aliased
 
 from .schema import Account, Post, PublicGroup, PublicGroupPerson, PublicGroupPost
 
 
 SPARSE_LIMIT = 512
+POST_PLATFORMS = ('x', 'instagram')
 
 
 @dataclass(frozen=True)
@@ -141,7 +143,7 @@ def post_matches(db, people, match, source, include_no_faces):
 
     posts = probe(sa.select(Post.id).where(*source.conditions())) if source else None
     groups = probe(matching_groups(PublicGroupPerson, people, match)) if people and (posts is None or len(posts) > 32) else None
-    supported = Post.platform.in_(['x', 'instagram'])
+    supported = Post.platform.in_(POST_PLATFORMS)
     if posts is not None and (groups is None or len(posts) <= len(groups)):
         chosen = sa.select(Post).where(supported, Post.id.in_(posts), eligible(Post))
     elif groups is not None:
@@ -166,10 +168,26 @@ def post_rows(db, people, match, source, include_no_faces, order, edge, limit):
 
 
 def heatmap_days(db, people, match, source, include_no_faces, zone):
-    photos = gallery_matches(people, match, source, include_no_faces).subquery()
-    posts = post_matches(db, people, match, source, include_no_faces).subquery()
-    activity = sa.union_all(sa.select(photos.c.stamp, sa.literal(1).label('photos'), sa.literal(0).label('posts')),
+    eligible = gallery_matches(people, match, None, include_no_faces)
+    # Share expensive person matching when both counts read the group index.
+    groups = eligible.cte('eligible') if people and not source else eligible.subquery()
+    links = (sa.select(PublicGroupPost.group_id, Post.id, Post.published_at, Post.platform, Post.embed_id)
+             .select_from(groups).join(PublicGroupPost, PublicGroupPost.group_id == groups.c.group_id)
+             .join(Post, Post.id == PublicGroupPost.post_id).where(*source.conditions()).cte('links'))
+
+    # A source filter can change which post first introduced a photo.
+    if source:
+        photos = sa.select(sa.func.min(links.c.published_at).label('stamp')).group_by(links.c.group_id)
+    else:
+        photos = sa.select(groups.c.stamp)
+    # Match post_matches, sorting the high-cardinality ASCII embed IDs bytewise first.
+    identity = (links.c.embed_id.collate('C'), links.c.platform, sa.case((links.c.embed_id.is_(None), links.c.id)))
+    posts = (sa.select(links.c.published_at).where(links.c.platform.in_(POST_PLATFORMS))
+             .ext(distinct_on(*identity)).order_by(*identity, links.c.id).subquery())
+    activity = sa.union_all(photos.add_columns(sa.literal(1).label('photos'), sa.literal(0).label('posts')),
                             sa.select(posts.c.published_at, sa.literal(0), sa.literal(1))).subquery()
-    day = sa.func.to_char(sa.func.timezone(zone.key, activity.c.stamp), 'YYYY-MM-DD').label('date')
-    return db.connection.execute(sa.select(day, sa.func.sum(activity.c.photos).label('new_photos'), sa.func.sum(activity.c.posts).label('posts'))
-                                 .group_by(day).order_by(day)).mappings().all()
+    day = sa.func.date(sa.func.timezone(zone.key, activity.c.stamp))
+    query = (sa.select(sa.func.to_char(day, 'YYYY-MM-DD').label('date'),
+                       sa.func.sum(activity.c.photos).label('new_photos'), sa.func.sum(activity.c.posts).label('posts'))
+             .group_by(day).order_by(day))
+    return db.connection.execute(query).mappings().all()

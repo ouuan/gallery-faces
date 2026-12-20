@@ -33,6 +33,12 @@ This builds temporary 10,000- and 50,000-image databases, including duplicate gr
 
 Reference run at 50,000 images: posts first/next page 4.7/4.1 ms, gallery first/next page 115/15 ms, sparse-publisher gallery continuation 16 ms, and all-dates-tied gallery continuation 13 ms. Page reads for recognition review, trash and duplicate review used 5, 8 and 6 business queries respectively; listing 500 people used 4. The default gallery first page still includes an exact count.
 
+Run the same command with `--heatmap-only --sizes 100000 --repeats 10`. This mode populates the public indexes and posts directly with 100,000 groups, one post per group, 150 people and ten years of activity. It traces one warmup request per filter and reports in-process HTTP times and HTTP 503 counts for the timed requests. The default case also runs in batches of four.
+
+With PostgreSQL 18.7 limited to one CPU, each filter used one SQL read. Median response times were 345 ms by default, 435 ms with a wide date range and 600 ms with the same range and all 150 people selected in subset mode. All 40 concurrent default requests succeeded with a median of 1,417 ms and a maximum of 2,070 ms. The two-second timeout applies to each SQL statement, while the HTTP timings include request handling and serialization.
+
+On a separate 100,000-image fixture with duplicate groups and trashed images, daily results matched the previous heatmap query for all 18 filter combinations tested. Five-run medians fell from 531 to 234 ms for the default view and from 1,610 to 413 ms for a wide date range. Requiring both of two popular people who appeared together in just 75 groups took 81 ms, up from 38 ms.
+
 Verification passed on Python 3.14.10, OpenCV 5.0.0, Node 26 and the current pinned frontend dependencies. Twenty-nine backend tests, six unit tests and nine Chromium workflow tests passed; the production frontend build passed.
 
 The implementation is tested with an isolated temporary data directory. No demonstration photographs, models, cookies, passwords or runtime database are committed.

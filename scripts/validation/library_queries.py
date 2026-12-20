@@ -1,6 +1,7 @@
 """Benchmark complete list responses using synthetic metadata, without touching an existing library."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -37,13 +38,7 @@ def seed(size):
         fixture_sql(conn, "INSERT INTO duplicate_decisions(a,b,decision,score) SELECT id-1,id,'auto',.99 FROM samples WHERE id%%5=0")
 
 
-def measure(client, name, endpoint, repeats, **params):
-    times = []
-    for _ in range(repeats):
-        start = perf_counter()
-        response = client.get('/api/v1/' + endpoint, params=params)
-        times.append((perf_counter() - start) * 1000)
-        response.raise_for_status()
+def read_count(client, endpoint, params, *, allow_busy=False):
     statements = []
 
     @contextmanager
@@ -53,16 +48,77 @@ def measure(client, name, endpoint, repeats, **params):
             yield conn
 
     with patch.object(main, 'connect', traced):
-        client.get('/api/v1/' + endpoint, params=params).raise_for_status()
-    reads = sum(sql.lstrip().upper().startswith(('SELECT', 'WITH')) and 'FROM sessions ' not in sql for sql in statements)
+        response = client.get('/api/v1/' + endpoint, params=params)
+        if not (allow_busy and response.status_code == 503):
+            response.raise_for_status()
+    return sum(sql.lstrip().upper().startswith(('SELECT', 'WITH')) and 'FROM sessions ' not in sql for sql in statements)
+
+
+def measure(client, name, endpoint, repeats, **params):
+    times = []
+    for _ in range(repeats):
+        start = perf_counter()
+        response = client.get('/api/v1/' + endpoint, params=params)
+        times.append((perf_counter() - start) * 1000)
+        response.raise_for_status()
+    reads = read_count(client, endpoint, params)
     print(f'{name:24} {median(times):9.2f} {reads:6} {len(response.content):10}', flush=True)
     return response.json()
 
 
-def benchmark(size, repeats):
+def seed_heatmap(size):
+    # Populate just the public indexes and posts, spanning ten years and 150 people.
+    with db.connect() as conn:
+        fixture_sql(conn, """INSERT INTO posts(id,platform,post_key,author,url,published_at,post_text)
+            SELECT id,'x',id::text,'u'||(id%%400),'https://x.com/u/status/'||id,
+                   timestamptz '2016-01-01 00:00+00' + (id*7919%%5259600)*interval '1 minute',repeat('a',180)
+            FROM generate_series(1::bigint,%s) id""", (size,))
+        fixture_sql(conn, """INSERT INTO public_groups(group_id,representative,has_face,first_post,stamp)
+            SELECT id,id,id%%10<>0,id,published_at FROM posts""")
+        fixture_sql(conn, "INSERT INTO public_group_posts(group_id,post_id) SELECT id,id FROM posts")
+        fixture_sql(conn, """INSERT INTO public_group_people(group_id,person_id)
+            SELECT DISTINCT group_id,CASE WHEN k=1 AND group_id%%3=0 THEN 1
+                ELSE 2+abs(hashint8(group_id*10+k)::bigint)%%149 END
+            FROM public_groups CROSS JOIN generate_series(1,4) k WHERE has_face AND k<=1+group_id%%4""")
+        for table in ('posts', 'public_groups', 'public_group_posts', 'public_group_people'):
+            fixture_sql(conn, f'ANALYZE {table}')
+
+
+def benchmark_heatmap(client, size, repeats):
+    seed_heatmap(size)
+    endpoint = 'gallery/heatmap'
+
+    def request(params):
+        before = perf_counter()
+        response = client.get('/api/v1/' + endpoint, params=params)
+        if response.status_code != 503:
+            response.raise_for_status()
+        return (perf_counter() - before) * 1000, response.status_code
+
+    start = '2016-02-01T00:00:00Z'
+    cases = [('default', {}), ('wide date', dict(start=start)), ('publisher', dict(publishers='x:u314')),
+             ('popular person', dict(people='1')), ('wide subset', dict(people='1-150', match='subset', start=start))]
+    print(f'\n{size} public groups\n{"heatmap":20} {"median ms":>10} {"max ms":>10} {"reads":>6} {"503s":>8}')
+    for name, filters in cases:
+        params = dict(timezone='Asia/Shanghai', **filters)
+        reads = read_count(client, endpoint, params, allow_busy=True)
+        for concurrency in ([1, 4] if not filters else [1]):
+            results = []
+            with ThreadPoolExecutor(concurrency) as pool:
+                for _ in range(repeats):
+                    batch = [pool.submit(request, params) for _ in range(concurrency)]
+                    results.extend(task.result() for task in batch)
+            times, statuses = zip(*results)
+            label = f'{name} x{concurrency}'
+            print(f'{label:20} {median(times):10.2f} {max(times):10.2f} {reads:6} {statuses.count(503):4}/{len(times)}', flush=True)
+
+
+def benchmark(size, repeats, heatmap_only=False):
     with postgres_schema(), TemporaryDirectory(prefix='gallery-query-benchmark-') as directory, patch.object(db, 'DATA', Path(directory)), \
             patch.object(main, 'DATA', Path(directory)), patch.dict(os.environ, {'ADMIN_PASSWORD': 'benchmark', 'COOKIE_SECURE': 'false'}), \
             TestClient(main.app) as client:
+        if heatmap_only:
+            return benchmark_heatmap(client, size, repeats)
         client.post('/api/v1/login', json={'password': 'benchmark'}).raise_for_status()
         seed(size)
         print(f'\n{size} images\n{"endpoint":24} {"median ms":>9} {"reads":>6} {"bytes":>10}')
@@ -92,8 +148,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sizes', type=int, nargs='+', default=[10_000, 50_000])
     parser.add_argument('--repeats', type=int, default=3)
+    parser.add_argument('--heatmap-only', action='store_true', help='benchmark heatmap filters and four concurrent default reads')
     args = parser.parse_args()
     if args.repeats < 1 or any(size < 100 for size in args.sizes):
         parser.error('use at least one repeat and at least 100 images')
     for size in args.sizes:
-        benchmark(size, args.repeats)
+        benchmark(size, args.repeats, args.heatmap_only)
