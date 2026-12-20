@@ -190,6 +190,7 @@ def import_sqlite(source, destination):
     import_module('.migrations.versions.0017_unregistered_rechecks', __package__).seed_rechecks(destination)
     import_module('.migrations.versions.0021_distinct_rechecks', __package__).seed_rechecks(destination)
     import_module('.migrations.versions.0022_registration_rechecks', __package__).seed_rechecks(destination)
+    import_module('.migrations.versions.0023_distinct_threshold_rechecks', __package__).seed_rechecks(destination)
     copied['duplicate_checks'] = destination.scalar(select(func.count()).select_from(metadata.tables['duplicate_checks']))
     with Session(bind=destination) as session:
         refresh(Database(session))

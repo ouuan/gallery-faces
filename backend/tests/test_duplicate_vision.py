@@ -217,7 +217,8 @@ def test_unaligned_scored_result_enters_review(client, monkeypatch, pending):
 
 def seed_verifier_rechecks(connection):
     for migration in ('0011_local_edit_rechecks', '0012_blur_precision_rechecks', '0014_uncertain_rechecks',
-                      '0017_unregistered_rechecks', '0021_distinct_rechecks', '0022_registration_rechecks'):
+                      '0017_unregistered_rechecks', '0021_distinct_rechecks', '0022_registration_rechecks',
+                      '0023_distinct_threshold_rechecks'):
         import_module(f'app.migrations.versions.{migration}').seed_rechecks(connection)
 
 
@@ -356,19 +357,21 @@ def test_unaligned_photos_with_a_flat_background():
     assert duplicate_vision.verify(right, left, second, first).tags == ['distinct']
 
     sparse = duplicate_vision.Features(first.rect, first.trimmed_hash, first.points[:1], first.descriptors[:1])
-    assert duplicate_vision.verify(left, right, sparse, second).tags == ['distinct']
+    assert duplicate_vision.verify(left, right, sparse, second).tags == ['no_geometry']
 
 
-@pytest.mark.parametrize('score,fewer,matches,tag', [
-    (.499, 0, 0, 'no_geometry'), (.499, 1, 0, 'distinct'),
-    (.499, 40, 4, 'no_geometry'), (.499, 41, 4, 'distinct'),
-    (.499, 90, 7, 'distinct'), (.5, 90, 7, 'no_geometry'), (.499, 90, 8, 'no_geometry'),
+@pytest.mark.parametrize('score,fewer,direct,mirrored,tag', [
+    (None, 64, 0, 0, 'no_geometry'), (.7, 64, 0, 0, 'no_geometry'),
+    (.499, 0, 0, 0, 'no_geometry'), (.499, 1, 0, 0, 'no_geometry'),
+    (.499, 63, 0, 0, 'no_geometry'), (.699, 64, 4, 4, 'distinct'),
+    (.699, 64, 5, 0, 'no_geometry'), (.699, 64, 0, 5, 'no_geometry'),
 ])
-def test_distinct_thresholds(score, fewer, matches, tag):
-    descriptors = np.eye(100, 128, dtype=np.uint8)
-    first = duplicate_vision.Features((0, 0, 32, 32), None, np.zeros((100, 2)), descriptors)
-    other = descriptors[:fewer].copy()
-    other[matches:] = 0
+def test_distinct_thresholds(score, fewer, direct, mirrored, tag):
+    descriptors = np.eye(80, 128, dtype=np.uint8)
+    first = duplicate_vision.Features((0, 0, 32, 32), None, np.zeros((80, 2)), descriptors)
+    other = np.zeros_like(descriptors[:fewer])
+    other[:direct] = descriptors[:direct]
+    other[direct:direct + mirrored] = first.mirrored_descriptors()[:mirrored]
     second = duplicate_vision.Features(first.rect, None, first.points[:fewer], other)
     assert duplicate_vision.unregistered_match(first, second, score).tags == [tag]
     assert duplicate_vision.unregistered_match(second, first, score).tags == [tag]

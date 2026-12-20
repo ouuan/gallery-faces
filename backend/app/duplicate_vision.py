@@ -6,7 +6,7 @@ from PIL import Image
 
 
 FEATURE_VERSION = 1
-VERSION = 12
+VERSION = 13
 PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
@@ -346,16 +346,19 @@ def distributed_mismatch(gray_a, gray_b, similarity):
     return np.sum(poor) >= 6 and np.all(np.any(poor, axis=0)) and np.all(np.any(poor, axis=1))
 
 
-def unregistered_match(first, second, score):
-    fewer = min(len(first.points), len(second.points))
-    if score is None or score >= .5 or fewer == 0:
-        return Match(['no_geometry'], score)
-    # A single descriptor cannot pass a two-neighbor ratio test in both directions.
-    if fewer == 1:
-        return Match(['distinct'], score)
+def mutual_match_count(first, second):
     forward = {(m.queryIdx, m.trainIdx) for m in descriptor_matches(first, second)}
     reverse = {(m.trainIdx, m.queryIdx) for m in descriptor_matches(second, first)}
-    distinct = len(forward & reverse) < min(8, fewer / 10)
+    return len(forward & reverse)
+
+
+def unregistered_match(first, second, score):
+    if score is None or score >= .7 or min(len(first.points), len(second.points)) < 64:
+        return Match(['no_geometry'], score)
+    if mutual_match_count(first, second) >= 5:
+        return Match(['no_geometry'], score)
+    mirrored = Features(first.rect, None, first.points, first.mirrored_descriptors())
+    distinct = mutual_match_count(mirrored, second) < 5
     return Match(['distinct'] if distinct else ['no_geometry'], score)
 
 
