@@ -60,7 +60,8 @@ const memberships = computed(() => {
   return new Map(library.people.map(member => {
     const groups = member.groups;
     const colored = groups.filter(group => manual.has(group.id));
-    return [member.id, { primary: colored[0] ?? groups[0], groups, colored, ids: new Set(groups.map(group => group.id)) }];
+    const groupNames = groups.map(group => group.name).join('、');
+    return [member.id, { primary: colored[0] ?? groups[0], groups, groupNames, colored, ids: new Set(groups.map(group => group.id)) }];
   }));
 });
 function sharedGroup(first: number, second: number) {
@@ -261,7 +262,7 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
                 </g></g>
                 <g>
                 <g v-for="node in paintView.visible.values()" :key="node.id" class="node" role="button" :tabindex="localView.visible.has(node.id) ? 0 : -1" :aria-hidden="!localView.visible.has(node.id) || undefined" :style="{ pointerEvents: localView.visible.has(node.id) ? undefined : 'none' }" :opacity="(opacity.get(node.id) ?? 1) * (reducedMotion ? 1 : paintView.boundaryOpacity.get(node.id) ?? 1)" :aria-label="`${node.name}，入镜 ${node.photos} 张`" :transform="`translate(${node.x * zoom + offset.x} ${node.y * zoom + offset.y})`" @pointerenter="!moving && (highlighted = node.id)" @pointerleave="highlighted = null" @focus="highlighted = node.id" @blur="highlighted = null" @click="activateNode(node.id)" @keydown.enter.prevent="activateNode(node.id)" @keydown.space.prevent="activateNode(node.id)">
-                  <title>{{ node.name }} · {{ memberships.get(node.id)?.primary?.name ?? '未分组' }} · {{ number(node.photos) }} 张</title><circle r="22" fill="transparent" />
+                  <title>{{ node.name }} · {{ memberships.get(node.id)?.groupNames || '未分组' }} · {{ number(node.photos) }} 张</title><circle r="22" fill="transparent" />
                   <circle v-if="node.id === focus" :r="node.radius + 4" fill="none" :stroke="color(memberships.get(node.id)?.primary?.id)" />
                   <circle :r="node.radius" :fill="color(memberships.get(node.id)?.primary?.id)" stroke="var(--panel)" stroke-width="2" />
                   <text text-anchor="middle" :y="node.radius + 16">{{ node.name }}</text>

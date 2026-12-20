@@ -9,6 +9,7 @@ for (const scenario of [
   { name: 'multiple shared automatic groups and different manual colors', left: [4, 1, 2], right: [4, 1, 3], expected: 0, sharedNames: '组4、组1' },
   { name: 'only one person with an explicit color', left: [1, 2], right: [1], expected: 1, sharedNames: '组1' },
   { name: 'no shared groups', left: [2], right: [3], expected: 0, sharedNames: '' },
+  { name: 'an ungrouped person', left: [], right: [1], expected: 0, sharedNames: '' },
 ]) {
   test(`styles relationship edges with ${scenario.name}`, async ({ page }) => {
     const groups = [null, '#aa3344', '#3355aa', null].map((color, index) => ({ id: index + 1, name: `组${index + 1}`, color }));
@@ -25,8 +26,9 @@ for (const scenario of [
     for (const person of people) {
       const primary = person.groups.find(group => group.color) ?? person.groups[0];
       const node = page.locator('.node').filter({ hasText: person.name });
-      await expect(node.locator('title')).toHaveText(`${person.name} · ${primary.name} · 10 张`);
-      await expect(node.locator('circle').last()).toHaveAttribute('fill', groupColors(groups, false).get(primary.id)!);
+      const names = person.groups.map(group => group.name).join('、') || '未分组';
+      await expect(node.locator('title')).toHaveText(`${person.name} · ${names} · 10 张`);
+      await expect(node.locator('circle').last()).toHaveAttribute('fill', primary ? groupColors(groups, false).get(primary.id)! : 'var(--muted)');
     }
     const line = page.locator('line.ink');
     const groupLabel = scenario.sharedNames ? `共同分组：${scenario.sharedNames}` : '';
