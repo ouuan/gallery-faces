@@ -121,6 +121,9 @@ const drawnLinks = computed(() => settledView.value.links.map(link => {
   const sharedNames = left && right ? left.groups.filter(group => right.ids.has(group.id)).map(group => group.name).join('、') : '';
   return { ...link, group: edgeGroups.value.get(link.edge), sharedNames };
 }));
+function edgeWidth(weight: number) {
+  return .8 + (8 - .8) * weight ** 1.8;
+}
 const canvasColors = computed(() => {
   const colors = palette.value;
   const style = getComputedStyle(document.documentElement);
@@ -147,7 +150,7 @@ watchPostEffect(() => {
     context.strokeStyle = active ? accent : (group && colors.get(group.id)) || muted;
     const visibility = alpha.size ? Math.min(alpha.get(from.id) ?? 1, alpha.get(to.id) ?? 1) : 1;
     context.globalAlpha = visibility * (fadeBoundary ? boundaryOpacity : 1) * (active ? 1 : edgeOpacity(weight, openness));
-    context.lineWidth = .55 + 5.45 * weight ** 1.8;
+    context.lineWidth = edgeWidth(weight);
     context.setLineDash(group == null ? dashed : solid);
     context.beginPath();
     context.moveTo(x1 * scale + origin.x, y1 * scale + origin.y);
@@ -257,7 +260,7 @@ onMounted(() => library.load().catch(cause => message.error(cause.message)));
                 <g v-for="link in drawnLinks" :key="link.edge.first + ':' + link.edge.second" class="edge" :opacity="reducedMotion ? undefined : link.boundaryOpacity" role="button" tabindex="0" :aria-label="`${name(link.edge.first)}与${name(link.edge.second)}，同框 ${link.edge.photos} 张${link.sharedNames ? `，共同分组：${link.sharedNames}` : ''}`" @click="selectEdge(link.edge)" @keydown.enter.prevent="selectEdge(link.edge)" @keydown.space.prevent="selectEdge(link.edge)">
                   <title>{{ name(link.edge.first) }} × {{ name(link.edge.second) }} · {{ link.edge.photos }} 张{{ link.sharedNames ? ` · 共同分组：${link.sharedNames}` : '' }}</title>
                   <line :x1="link.from.x" :y1="link.from.y" :x2="link.to.x" :y2="link.to.y" stroke="transparent" stroke-width="16" />
-                  <line class="ink" :class="{ chosen: selected?.first === link.edge.first && selected?.second === link.edge.second }" :x1="link.x1" :y1="link.y1" :x2="link.x2" :y2="link.y2" :stroke="color(link.group?.id)" :stroke-dasharray="link.group == null ? '5 4' : undefined" :opacity="highlighted === null ? edgeOpacity(link.weight, settledView.openness) : highlighted === link.from.id || highlighted === link.to.id ? .85 : .025" :stroke-width=".55 + 5.45 * link.weight ** 1.8" />
+                  <line class="ink" :class="{ chosen: selected?.first === link.edge.first && selected?.second === link.edge.second }" :x1="link.x1" :y1="link.y1" :x2="link.x2" :y2="link.y2" :stroke="color(link.group?.id)" :stroke-dasharray="link.group == null ? '5 4' : undefined" :opacity="highlighted === null ? edgeOpacity(link.weight, settledView.openness) : highlighted === link.from.id || highlighted === link.to.id ? .85 : .025" :stroke-width="edgeWidth(link.weight)" />
                 </g>
                 </g></g>
                 <g>
