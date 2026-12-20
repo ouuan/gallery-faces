@@ -2865,7 +2865,7 @@ def duplicate_backfill_status(_: None = Depends(admin)):
 @app.get("/api/v1/admin/duplicates", response_model=list[DuplicateCandidate] | DuplicatePage)
 def duplicates(
     decision: DuplicateStatus | None = None,
-    detection: list[DetectionTag] = Query(default=[], description="Match any selected detection tag."),
+    detection: list[DetectionTag] = Query(default=[], description="Match all selected detection tags."),
     image_id: int | None = Query(None, ge=1, description="Limit results to the active image's current group."),
     pair: list[int] = Query(default=[], max_length=2, description="Anchor image IDs (a, b). Without a direction, locate the pair or fall back to the requested page."),
     direction: Literal['next', 'previous', 'advance', 'restore'] | None = Query(None, description=(

@@ -5348,11 +5348,11 @@
                 ],
                 "type": "string"
               },
-              "description": "Match any selected detection tag.",
+              "description": "Match all selected detection tags.",
               "default": [],
               "title": "Detection"
             },
-            "description": "Match any selected detection tag."
+            "description": "Match all selected detection tags."
           },
           {
             "name": "image_id",

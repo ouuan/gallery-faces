@@ -58,8 +58,9 @@ def scored_decisions(groups):
 def evidence_condition(rows, tags):
     if not tags:
         return sa.true()
-    matches = rows.c.tags.overlap(tags)
-    return sa.or_(matches, rows.c.tags.is_(None)) if 'no_record' in tags else matches
+    if 'no_record' in tags:
+        return rows.c.tags.is_(None) if set(tags) == {'no_record'} else sa.false()
+    return rows.c.tags.contains(tags)
 
 
 def review_order(fields):
@@ -103,7 +104,7 @@ def matching(group, decision, tags=()):
         groups = (sa.func.least(left.group_id, right.group_id), sa.func.greatest(left.group_id, right.group_id))
         representatives = sa.select(c.a, c.b, c.review_score).select_from(members).where(
             ~left.hidden, ~right.hidden, c.outcome.in_(['excluded', 'withdrawn']), ~decided,
-            c.tags.overlap(tags) if tags else sa.true()).ext(distinct_on(*groups)).order_by(*groups, *review_order(c)).subquery()
+            evidence_condition(checks, tags)).ext(distinct_on(*groups)).order_by(*groups, *review_order(c)).subquery()
         queries.append(sa.select(representatives.c.a, representatives.c.b, sa.literal('excluded').label('decision'),
                                  sa.cast(sa.null(), sa.Double).label('score'), representatives.c.review_score))
     return (sa.union_all(*queries) if len(queries) > 1 else queries[0]).subquery()

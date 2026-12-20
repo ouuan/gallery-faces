@@ -70,6 +70,9 @@ def test_alignment_backfill_preserves_review_and_retries(client, monkeypatch):
     assert not duplicate_backfill.alignment_step()
     item, = client.get('/api/v1/admin/duplicates?decision=separate').json()
     assert (item['score'], item['tags'], item['alignment']) == (.75, ['no_record'], None)
+    url = '/api/v1/admin/duplicates?decision=separate&detection=no_record'
+    assert client.get(url).json() == [item]
+    assert client.get(url + '&detection=crop').json() == []
 
 
 def test_unexplained_local_change_retains_legacy_review(client, tmp_path):
@@ -125,7 +128,7 @@ def test_filter_before_group_ranking_and_paging(client):
     with db.connect(True) as conn:
         a, b, c = [image(conn) for _ in range(3)]
         a2 = image(conn, group=fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (a,)).fetchone()[0])
-        for left, right, score, tags in [(a, b, .94, ['whole']), (b, a2, .95, ['crop','edge']), (a, c, .97, ['crop','edge'])]:
+        for left, right, score, tags in [(a, b, .94, ['whole']), (b, a2, .95, ['crop','edge']), (a, c, .97, ['crop','edge','rotation'])]:
             fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.99)", (left, right))
             fixture_sql(conn, """INSERT INTO duplicate_checks(a,b,version,outcome,tags,ssim)
                                 VALUES(%s,%s,2,'pending',%s,%s)""", (left, right, tags, score))
@@ -137,6 +140,9 @@ def test_filter_before_group_ranking_and_paging(client):
         assert (item['a'], item['b'], item['tags']) == (b, a2, ['crop','edge'])
     whole, = client.get('/api/v1/admin/duplicates', params=dict(decision='pending', detection='whole')).json()
     assert (whole['a'], whole['b']) == (a, b)
+    rotated, = client.get('/api/v1/admin/duplicates', params=dict(
+        decision='pending', detection=['crop', 'rotation'])).json()
+    assert (rotated['a'], rotated['b']) == (a, c)
 
 
 def test_excluded_pages_keep_group_representative_and_position(client):
@@ -161,6 +167,7 @@ def test_excluded_pages_keep_group_representative_and_position(client):
         assert [(r['a'], r['b']) for r in result['items']] == [(b,a2), (a,d)]
     filtered = fetch(1, tags=['burst'])
     assert [(r['a'], r['b']) for r in filtered['items']] == [(a,b), (a,c)]
+    assert fetch(1, tags=['burst', 'distinct'])['total'] == 0
     empty = fetch(100, tags=['crop'])
     assert (empty['items'], empty['page'], empty['total']) == ([], 1, 0)
 

@@ -8213,7 +8213,7 @@ export interface operations {
         parameters: {
             query?: {
                 decision?: ("pending" | "auto" | "merge" | "separate" | "excluded") | null;
-                /** @description Match any selected detection tag. */
+                /** @description Match all selected detection tags. */
                 detection?: ("whole" | "crop" | "padding" | "rotation" | "flip" | "edge" | "overlay" | "filter" | "blur" | "distinct" | "burst" | "no_geometry" | "uncertain" | "legacy_difference" | "no_record")[];
                 /** @description Limit results to the active image's current group. */
                 image_id?: number | null;
