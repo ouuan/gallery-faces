@@ -1,6 +1,7 @@
 import type { components } from '../api/schema';
 import { forceTargets } from './relationship-forces';
 import { extendFocus } from './relationship-radial';
+import { overviewSelection } from './relationship-selection';
 
 export type Graph = components['schemas']['RelationshipGraph'];
 export type Person = Graph['nodes'][number];
@@ -13,8 +14,9 @@ export const byScore = (left: Edge, right: Edge) => right.score - left.score || 
 export const partner = (edge: Edge, id: number) => edge.first === id ? edge.second : edge.first;
 export const fmtScore = (score: number) => score.toLocaleString('zh-CN', { maximumSignificantDigits: 3 });
 
-function layerBudget(width: number, scale: number) {
-  return Math.round((width < 480 ? 9 : width < 800 ? 15 : 23) * scale ** 1.8);
+function layerBudget(width: number, scale: number, focus: number | null) {
+  if (focus !== null) return Math.round((width < 480 ? 9 : width < 800 ? 15 : 23) * scale ** 1.8);
+  return Math.round((width < 480 ? 10 : width < 800 ? 16 : 25) * scale ** 1.9);
 }
 
 export function layoutPlan(graph: Graph, width: number, height: number, focus: number | null, labelWidths: Map<number, number>) {
@@ -29,17 +31,20 @@ export function layoutPlan(graph: Graph, width: number, height: number, focus: n
     const radius = 5 + 13 * Math.sqrt(node.photos / maxPhotos);
     return { ...node, radius, halfWidth: Math.max(radius + 4, (labelWidths.get(id) ?? node.name.length * 14) / 2 + 3) };
   });
-  return { width, height, ranked, focus, candidates, scores };
+  const overview = focus === null ? overviewSelection(candidates, ranked) : null;
+  return { width, height, ranked, focus, candidates, scores, overview };
 }
 
 export function extendLayer(plan: ReturnType<typeof layoutPlan>, previous: LayoutPoint[], scale: number, last = false): Layer {
-  const { width, height, candidates } = plan;
+  const { width, height, candidates, overview } = plan;
   const positions = [...previous];
+  if (!width || !height) return { width, height, positions };
+  const budget = last ? candidates.length : layerBudget(width, scale, plan.focus);
+  if (!overview) return extendFocus(plan, positions, scale, budget);
   const placed = new Set(positions.map(node => node.id));
-  const budget = last ? candidates.length : layerBudget(width, scale);
-  if (plan.focus !== null && width && height) return extendFocus(plan, positions, scale, budget);
-  const additions = candidates.filter(node => !placed.has(node.id)).slice(0, Math.max(0, budget - previous.length));
-  if (!additions.length || !width || !height) return { width, height, positions };
+  const additions = overview.select(budget).filter(node => !placed.has(node.id));
+  if (!additions.length) return { width, height, positions };
+  const thorough = scale === 1 || last;
   const targets = forceTargets(plan, previous, additions, scale);
   for (const node of additions) {
     const target = targets.get(node.id)!;
@@ -56,11 +61,11 @@ export function extendLayer(plan: ReturnType<typeof layoutPlan>, previous: Layou
       placed.add(node.id); positions.push(point);
       return true;
     }
-    for (let attempt = 0; attempt < (last ? 1600 : 220); attempt++) {
+    for (let attempt = 0; attempt < (thorough ? 1600 : 220); attempt++) {
       const radius = Math.sqrt(attempt) * 9 / scale, angle = attempt * 2.39996 + node.id * .73;
       if (tryPlace(cx + radius * Math.cos(angle), cy + radius * Math.sin(angle))) break;
     }
-    if (last && !placed.has(node.id)) {
+    if (thorough && !placed.has(node.id)) {
       for (let y = marginY; y <= height && !placed.has(node.id); y += 24 / scale) {
         for (let x = marginX; x <= width; x += 24 / scale) if (tryPlace(x, y)) break;
       }

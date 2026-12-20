@@ -1,6 +1,76 @@
 import { expect, it } from 'vitest';
 import { emptyFilter, relationshipPhotos } from '../src/filters/filters';
 import { byScore, edgeOpacity, extendLayer, hiddenInViewport, layoutPlan, viewportRelations, type Graph } from '../src/relationships/relationship-layout';
+import { overviewSelection } from '../src/relationships/relationship-selection';
+
+const people = (count: number) => Array.from({ length: count }, (_, id) => ({ id, name: String(id), photos: id + 1 })).reverse();
+const tie = (first: number, second: number, score: number) => ({ first, second, score, photos: 1, duos: 1, posts: 1 });
+
+it('breaks equal community gains by ID and leaves isolated people separate', () => {
+  const nodes = people(4), edges = [tie(1, 2, 1), tie(0, 1, 1)];
+  const communities = () => layoutPlan({ nodes, edges }, 800, 600, null, new Map()).overview!.community;
+  expect(communities()).toEqual(new Map([[0, 0], [1, 0], [2, 2], [3, 3]]));
+  nodes.reverse();
+  edges.reverse();
+  expect(communities()).toEqual(new Map([[0, 0], [1, 0], [2, 2], [3, 3]]));
+});
+
+it('weights a pair by both people’s total scores and orders each batch by photos', () => {
+  const edges = [tie(0, 1, 10), tie(2, 3, 9), tie(2, 4, 8), tie(3, 5, 8)];
+  const { select } = overviewSelection(people(6), edges);
+  expect(select(2).map(n => n.id)).toEqual([3, 2]);
+  expect(select(4).map(n => n.id)).toEqual([3, 2, 1, 0]);
+  expect(select(6).map(n => n.id)).toEqual([3, 2, 1, 0, 5, 4]);
+});
+
+it('balances communities across layers and never splits a pair to fill the last slot', () => {
+  const edges = [tie(3, 4, 13), tie(0, 1, 10), tie(0, 2, 10), tie(1, 2, 10)];
+  const { select } = overviewSelection(people(6), edges);
+  expect(select(2).map(n => n.id)).toEqual([1, 0]);
+  // The triangle's remaining edge now scores 200 / 1.5, below the other pair's 169.
+  expect(select(4).map(n => n.id)).toEqual([1, 0, 4, 3]);
+  const other = overviewSelection(people(6), edges);
+  expect(other.select(3).map(n => n.id)).toEqual([2, 1, 0]);
+  expect(other.select(4).map(n => n.id)).toEqual([2, 1, 0, 5]);
+});
+
+it.each([[479, 10, 22], [480, 16, 35], [799, 16, 35], [800, 25, 54]])(
+  'uses the canvas width %i for overview budgets and falls back to photos without edges', (width, first, second) => {
+    const nodes = people(60);
+    const plan = layoutPlan({ nodes, edges: [] }, width, 900, null, new Map());
+    const start = extendLayer(plan, [], 1).positions;
+    const next = extendLayer(plan, start, 1.5).positions;
+    expect(start.map(n => n.id)).toEqual(nodes.slice(0, first).map(n => n.id));
+    expect(next.map(n => n.id)).toEqual(nodes.slice(0, second).map(n => n.id));
+    expect(next.slice(0, first)).toEqual(start);
+  });
+
+it('retries a selected person whose label cannot fit until the next layer', () => {
+  const graph = { nodes: people(30), edges: [tie(0, 1, 100)] };
+  const plan = layoutPlan(graph, 360, 600, null, new Map([[0, 400]]));
+  const start = extendLayer(plan, [], 1).positions;
+  expect(start.map(n => n.id)).toEqual([29, 28, 27, 26, 25, 24, 23, 22, 1]);
+  const next = extendLayer(plan, start, 1.5).positions;
+  expect(next.slice(0, start.length)).toEqual(start);
+  expect(next[start.length].id).toBe(0);
+  expect(next).toHaveLength(22);
+});
+
+it('searches beyond the local neighborhood to fit the first ten labels on a phone', () => {
+  const nodes = people(10);
+  const edges = nodes.slice(0, -1).map(n => tie(n.id - 1, n.id, 1));
+  const plan = layoutPlan({ nodes, edges }, 356, 400, null, new Map(nodes.map(n => [n.id, 78])));
+  const { positions } = extendLayer(plan, [], 1);
+  expect(positions).toHaveLength(10);
+  for (const [index, node] of positions.entries()) {
+    expect(node.x - node.halfWidth).toBeGreaterThanOrEqual(4);
+    expect(node.x + node.halfWidth).toBeLessThanOrEqual(352);
+    for (const other of positions.slice(0, index)) {
+      expect(Math.abs(node.x - other.x) >= node.halfWidth + other.halfWidth + 16 ||
+        Math.abs(node.y - other.y) >= node.radius + other.radius + 38).toBe(true);
+    }
+  }
+});
 
 it('keeps an independent inclusion requirement when drilling through an existing people filter', () => {
   const filter = { ...emptyFilter(), people: [2, 3], publishers: ['x:alice'] };

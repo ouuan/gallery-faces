@@ -5,7 +5,7 @@ import type { LayoutPoint, layoutPlan } from './relationship-layout';
 type Plan = ReturnType<typeof layoutPlan>;
 type Position = { x: number; y: number };
 type Body = Position & { id: number; anchor: Position; radius: number; fx?: number; fy?: number };
-type Link = SimulationLinkDatum<Body> & { weight: number };
+type Link = SimulationLinkDatum<Body> & { distance: number; strength: number };
 
 function fit(nodes: Position[], width: number, height: number, inset: number) {
   for (const [axis, size] of [['x', width], ['y', height]] as const) {
@@ -21,6 +21,8 @@ export function forceTargets(plan: Plan, previous: LayoutPoint[], additions: Pla
   const byId = new Map([...previous, ...additions].map(node => [node.id, node]));
   const weighted = new Map<number, { x: number; y: number; total: number }>();
   const links: Link[] = [];
+  const community = scale === 1 ? plan.overview?.community : undefined;
+  const maxWeight = Math.log1p(ranked[0]?.score || 1);
   for (const edge of ranked) {
     if (!byId.has(edge.first) || !byId.has(edge.second)) continue;
     const first = fixed.get(edge.first), second = fixed.get(edge.second);
@@ -32,7 +34,15 @@ export function forceTargets(plan: Plan, previous: LayoutPoint[], additions: Pla
       sum.x += anchor.x * weight; sum.y += anchor.y * weight; sum.total += weight;
       weighted.set(id, sum);
     }
-    links.push({ source: edge.first, target: edge.second, weight: Math.log1p(edge.score) / Math.log1p(ranked[0].score || 1) });
+    const w = Math.log1p(edge.score) / maxWeight;
+    const source = edge.first, target = edge.second;
+    if (!community) {
+      links.push({ source, target, distance: (225 - 142 * w) / scale, strength: .012 + .39 * w ** 2 });
+    } else if (community.get(source) === community.get(target)) {
+      links.push({ source, target, distance: 120 - 60 * w, strength: .1 + .4 * w ** 2 });
+    } else {
+      links.push({ source, target, distance: 180 - 80 * w, strength: .2 * w ** 2 });
+    }
   }
   const middle = { x: width / 2, y: height / 2 };
   const bodies: Body[] = previous.map(node => ({ ...node, fx: node.x, fy: node.y, anchor: node }));
@@ -45,7 +55,7 @@ export function forceTargets(plan: Plan, previous: LayoutPoint[], additions: Pla
   }
   forceSimulation(bodies).stop()
     .force('links', forceLink<Body, Link>(links).id(node => node.id)
-      .distance(link => (225 - 142 * link.weight) / scale).strength(link => .012 + .39 * link.weight ** 2))
+      .distance(link => link.distance).strength(link => link.strength))
     .force('charge', forceManyBody().strength(-530 / scale ** 2))
     .force('collide', forceCollide<Body>().radius(node => (24 + node.radius / 2) / scale))
     .force('x', forceX<Body>(node => node.anchor.x).strength(.14))
