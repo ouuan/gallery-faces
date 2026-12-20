@@ -41,6 +41,43 @@ def test_feed_matching_images_and_complete_post(client):
     assert client.get('/api/v1/posts/x:1').status_code == 404
 
 
+def test_posts_and_feed_show_their_own_versions(client):
+    with db.connect(True) as conn:
+        image(conn)
+        image(conn, group=1)
+        fixture_sql(conn, 'UPDATE images SET width=240, height=160 WHERE id=2')
+        fixture_sql(conn, "INSERT INTO people(id,name) VALUES(1,'Alice')")
+        fixture_sql(conn, 'UPDATE faces SET person_id=1 WHERE image_id=1')
+    client.cookies.clear()
+    assert client.get('/api/v1/gallery/1').json()['image_id'] == 1
+    feed = XML.fromstring(client.get('/api/v1/gallery/rss.xml?people=1').content)
+    descriptions = {item.findtext('guid'): item.findtext('description') for item in feed.findall('.//item')}
+    for version, size in [(1, (100, 100)), (2, (240, 160))]:
+        picture, = client.get(f'/api/v1/posts/x:{version}').json()['images']
+        assert picture['id'] == 1
+        assert (picture['width'], picture['height']) == size
+        assert picture['image_url'] == f'/api/v1/media/{version}'
+        assert picture['thumbnail_url'] == f'/api/v1/media/{version}?thumbnail=true'
+        assert picture['people'] == [{'id': 1, 'name': 'Alice'}]
+        description = descriptions[f'http://testserver/posts/x:{version}']
+        assert f'src="http://testserver/api/v1/media/{version}"' in description
+
+
+def test_post_keeps_first_visible_version_per_group(client):
+    with db.connect(True) as conn:
+        image(conn)
+        image(conn, group=1)
+        image(conn, group=1)
+        fixture_sql(conn, "INSERT INTO sources(image_id,post_id,media_key) VALUES(3,2,'second'),(1,2,'third')")
+    picture, = client.get('/api/v1/posts/x:2').json()['images']
+    assert picture['image_url'] == '/api/v1/media/2'
+    with db.connect(True) as conn:
+        fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=2')
+    (db.DATA / 'thumbs' / f'{2:064x}.jpg').write_bytes(b'thumbnail')
+    picture, = client.get('/api/v1/posts/x:2').json()['images']
+    assert picture['image_url'] == '/api/v1/media/3'
+
+
 def test_post_retains_only_eligible_trash_thumbnails(client):
     with db.connect(True) as conn:
         for _ in range(7):

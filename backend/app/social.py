@@ -52,18 +52,19 @@ def picture_rows(db, post_ids, conditions=(), *, include_trashed=False):
     seeds = sa.select(Post.id, Post.platform, Post.embed_id).where(Post.id.in_(post_ids)).cte('seeds')
     aliases = sa.union_all(sa.select(seeds.c.id.label('root'), seeds.c.id).where(seeds.c.embed_id.is_(None)),
                            sa.select(seeds.c.id, Post.id).join(Post, sa.and_(Post.platform == seeds.c.platform, Post.embed_id == seeds.c.embed_id))).cte('aliases')
-    selected = sa.case((Image.hidden, Image.id), else_=PublicGroup.representative).label('selected_id')
     eligible = sa.or_(Image.hidden, PublicGroup.representative.is_not(None)) if include_trashed else ~Image.hidden
-    pictures = (sa.select(aliases.c.root, selected, sa.func.min(Source.id).label('position')).select_from(aliases)
+    pictures = (sa.select(aliases.c.root, Image, PublicGroup.representative).select_from(aliases)
                 .join(Post, Post.id == aliases.c.id).join(Source, Source.post_id == Post.id).join(Image, Image.id == Source.image_id)
                 .join(PublicGroup, PublicGroup.group_id == Image.group_id, isouter=include_trashed)
                 .where(eligible, Image.detection == 'done', Post.author.is_not(None), Post.published_at.is_not(None), Post.url.is_not(None), *conditions)
-                .group_by(aliases.c.root, selected).subquery())
-    rows = db.execute(sa.select(pictures.c.root, Image).join(Image, Image.id == pictures.c.selected_id).order_by(pictures.c.root, pictures.c.position))
+                .order_by(aliases.c.root, Source.id))
     chosen = {}
-    for row in rows:
+    for row in db.execute(pictures):
         key = row['root'], row['group_id']
-        if not row['hidden'] or (key not in chosen and thumbnails.available(row)):
+        if row['hidden']:
+            if key not in chosen and thumbnails.available(row):
+                chosen[key] = row
+        elif key not in chosen or chosen[key]['hidden']:
             chosen[key] = row
     return chosen.values()
 
@@ -81,7 +82,7 @@ def hydrate(db, post_ids, media_urls, gallery_labels, people=(), match='any', so
     elif not include_no_faces:
         conditions.append(PublicGroup.has_face)
     rows = picture_rows(db, post_ids, conditions, include_trashed=include_trashed)
-    labels = gallery_labels(db, list({row['id'] for row in rows if not row['hidden']})) if rows else {}
+    labels = gallery_labels(db, list({row['representative'] for row in rows if not row['hidden']})) if rows else {}
     for row in rows:
         post = posts[row['root']]
         if row['hidden']:
@@ -89,7 +90,7 @@ def hydrate(db, post_ids, media_urls, gallery_labels, people=(), match='any', so
         else:
             urls = media_urls(row)
         post['images'].append(dict(id=row['group_id'], width=row['width'], height=row['height'],
-            image_url=urls['image_url'], thumbnail_url=urls['thumbnail_url'], people=labels.get(row['id'], [])))
+            image_url=urls['image_url'], thumbnail_url=urls['thumbnail_url'], people=[] if row['hidden'] else labels[row['representative']]))
     return [posts[identifier] for identifier in post_ids]
 
 
