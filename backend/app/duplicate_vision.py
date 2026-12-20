@@ -6,7 +6,7 @@ from PIL import Image
 
 
 FEATURE_VERSION = 1
-VERSION = 11
+VERSION = 12
 PHASH_CANDIDATE_DISTANCE = 10
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
@@ -109,19 +109,32 @@ def registration(first, second, shapes):
     if min(len(first.points), len(second.points)) < 8:
         return None
     good = descriptor_matches(first, second)
-    if len({match.trainIdx for match in good}) < 8:
+    target_count = len({match.trainIdx for match in good})
+    if target_count < 8:
         return None
-    source = first.points[[match.queryIdx for match in good]]
-    target = second.points[[match.trainIdx for match in good]]
     tolerance = 2 * max(1, max(shapes[1]) / FEATURE_SIDE)
-    matrix, mask = cv2.estimateAffinePartial2D(source, target, ransacReprojThreshold=tolerance)
-    if matrix is None:
-        return None
-    indices = mask.ravel().astype(bool)
-    source, target = source[indices], target[indices]
-    if len(source) < 8:
-        return None
-    return matrix, source, target
+    for retry in (False, True):
+        if retry:
+            # Many-to-one matches can give a collapsed transform the most inliers.
+            if target_count == len(good):
+                return None
+            closest = {}
+            for match in good:
+                if match.trainIdx not in closest or match.distance < closest[match.trainIdx].distance:
+                    closest[match.trainIdx] = match
+            good = [match for match in good if closest[match.trainIdx] is match]
+        source = first.points[[match.queryIdx for match in good]]
+        target = second.points[[match.trainIdx for match in good]]
+        matrix, mask = cv2.estimateAffinePartial2D(source, target, ransacReprojThreshold=tolerance)
+        if matrix is None:
+            return None
+        indices = mask.ravel().astype(bool)
+        source, target = source[indices], target[indices]
+        if len(source) < 8:
+            return None
+        if all(cv2.contourArea(cv2.convexHull(points)) > 0 for points in (source, target)):
+            return matrix, source, target
+    return None
 
 
 def axis_geometry(source, target, shapes):

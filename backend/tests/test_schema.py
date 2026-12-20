@@ -5,6 +5,7 @@ from contextlib import closing
 from alembic import command
 from sqlalchemy import select
 
+from app import duplicate_vision
 from app.database import engine
 from app.migrate import GROUP_INDEXES, import_sqlite, unpack_words
 from app.migration_config import config
@@ -164,6 +165,32 @@ def test_filter_upgrade_rechecks_old_evidence():
             (2, 6, False), (3, 6, False), (7, 6, True)]
 
 
+def test_registration_recheck_upgrade():
+    with postgres_schema(), engine().begin() as connection:
+        cfg = config(connection)
+        command.downgrade(cfg, '0021')
+        sql = connection.exec_driver_sql
+        sql('INSERT INTO duplicate_groups(id) VALUES (1)')
+        sql("""INSERT INTO images(id,sha256,width,height,group_id)
+               SELECT i,sha256(convert_to(i::text,'UTF8')),100,100,1 FROM generate_series(1,13) i""")
+        sql('UPDATE images SET trashed_at=now() WHERE id=11')
+        sql("""INSERT INTO duplicate_checks(a,b,version,tags,ssim,outcome) VALUES
+               (1,2,11,'{no_geometry}',.8,'pending'), (1,3,11,'{distinct}',.1,'excluded'),
+               (1,4,10,'{distinct}',NULL,'withdrawn'), (1,5,11,'{no_geometry}',.2,'pending'),
+               (1,6,11,'{distinct}',.3,'excluded'), (1,7,11,'{no_geometry}',.7,'pending'),
+               (1,8,11,'{distinct}',.2,'excluded'), (1,9,11,'{distinct}',.2,'excluded'),
+               (1,10,11,'{no_geometry}',.4,'pending'), (1,11,11,'{distinct}',.2,'excluded'),
+               (1,12,12,'{distinct}',.2,'excluded'), (1,13,11,'{burst}',.3,'excluded')""")
+        sql("""INSERT INTO duplicate_decisions(a,b,decision) VALUES
+               (1,2,'pending'), (1,8,'merge'), (1,9,'auto'), (1,10,'separate')""")
+        sql("""INSERT INTO duplicate_alignments(a,b,matrix) VALUES
+               (1,3,NULL), (1,6,ARRAY[1,0,0,1,0,0]), (1,7,ARRAY[1,0,0,1,0,0])""")
+        sql("INSERT INTO duplicate_rechecks(a,b,version,retry_at) VALUES (1,5,11,'2030-01-01 UTC'), (2,3,11,NULL)")
+        command.upgrade(cfg, '0022')
+        assert sql('SELECT a,b,version,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY a,b').all() == [
+            (1,2,12,False), (1,3,12,False), (1,4,12,False), (1,5,12,True), (2,3,12,False)]
+
+
 def test_sqlite_import_preserves_json_values():
     with closing(sqlite3.connect(':memory:')) as source, postgres_schema(), engine().begin() as destination:
         source.executescript('''
@@ -203,7 +230,8 @@ def test_sqlite_import_preserves_json_values():
         assert destination.exec_driver_sql('SELECT person_id FROM person_groups ORDER BY group_id,display_order').scalars().all() == [2,6,6]
         assert destination.exec_driver_sql('SELECT words FROM duplicate_word_lists').scalar_one() == [1,3]
         assert destination.exec_driver_sql('SELECT b,tags FROM duplicate_checks').all() == [(2, ['whole'])]
-        assert destination.exec_driver_sql('SELECT b,version FROM duplicate_rechecks ORDER BY b').all() == [(2, 10), (3, 10)]
+        assert destination.exec_driver_sql('SELECT b,version FROM duplicate_rechecks ORDER BY b').all() == [
+            (2, duplicate_vision.VERSION), (3, duplicate_vision.VERSION)]
         assert destination.scalar(select(PublisherRule.blocked)) == ['posts']
         assert destination.scalar(select(GameBoard.settings)) == {'rounds': 5}
         assert destination.scalar(select(DownloadAccount.test_result.is_(None)))

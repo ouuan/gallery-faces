@@ -217,7 +217,7 @@ def test_unaligned_scored_result_enters_review(client, monkeypatch, pending):
 
 def seed_verifier_rechecks(connection):
     for migration in ('0011_local_edit_rechecks', '0012_blur_precision_rechecks', '0014_uncertain_rechecks',
-                      '0017_unregistered_rechecks', '0021_distinct_rechecks'):
+                      '0017_unregistered_rechecks', '0021_distinct_rechecks', '0022_registration_rechecks'):
         import_module(f'app.migrations.versions.{migration}').seed_rechecks(connection)
 
 
@@ -310,6 +310,41 @@ def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
         f'Duplicate recheck resuming version={duplicate_vision.VERSION} completed=3/4 pending=1 deferred=0',
         f'Duplicate recheck complete version={duplicate_vision.VERSION} completed=4/4 pending=0 deferred=0',
     ]
+
+
+def test_registration_recovers_flipped_crop_without_changing_valid_fit():
+    photo = data.coffee()
+    first = duplicate_vision.extract(photo)
+    flipped = cv2.flip(cv2.resize(photo[50:350, 75:525], (144, 96), interpolation=cv2.INTER_AREA), 1)
+    # Many source descriptors match a single target, collapsing the first fit.
+    match = duplicate_vision.verify(photo, flipped, first, duplicate_vision.extract(flipped))
+    assert {'crop', 'flip'} <= set(match.tags)
+    assert match.matrix is not None and match.score > .95
+
+    # Deduplicating before the first fit disrupts this crop's correct alignment.
+    crop = cv2.resize(photo[80:320, 120:480], (192, 128), interpolation=cv2.INTER_AREA)
+    match = duplicate_vision.verify(photo, crop, first, duplicate_vision.extract(crop))
+    assert match.tags == ['crop'] and match.score > .99
+
+
+@pytest.mark.parametrize('collinear', ['source', 'target'])
+def test_registration_rejects_degenerate_retry(monkeypatch, collinear):
+    points = np.float32([(i, i % 2) for i in range(9)])
+    line = np.float32([(i, 0) for i in range(9)])
+    first = SimpleNamespace(points=line if collinear == 'source' else points)
+    second = SimpleNamespace(points=line if collinear == 'target' else points)
+    matches = [cv2.DMatch(i, i, 1.) for i in range(8)] + [cv2.DMatch(8, 0, .5)]
+    monkeypatch.setattr(duplicate_vision, 'descriptor_matches', lambda *_: matches)
+    attempts = []
+
+    def estimate(source, target, **kwargs):
+        attempts.append(source)
+        return np.eye(2, 3), np.ones((len(source), 1), np.uint8)
+
+    monkeypatch.setattr(cv2, 'estimateAffinePartial2D', estimate)
+    assert duplicate_vision.registration(first, second, ((32, 32), (32, 32))) is None
+    assert [len(source) for source in attempts] == [9, 8]
+    assert set(attempts[1][:, 0]) == set(range(1, 9))
 
 
 def test_unaligned_photos_with_a_flat_background():
