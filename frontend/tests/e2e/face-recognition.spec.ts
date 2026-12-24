@@ -33,7 +33,7 @@ test('选定分组后提交范围，清空后恢复全部人物', async ({ page 
     scopes.push(new URL(route.request().url()).searchParams.getAll('person_id'));
     return route.fulfill({ status: 202, json: { token: 'test-ticket' } });
   });
-  await page.route('**/api/v1/face-recognition/status', route => route.fulfill({ json: { status: 'done', faces: [] } }));
+  await page.route('**/api/v1/face-recognition/status', route => route.fulfill({ json: { status: 'done', faces: [], duplicates: [] } }));
   await page.goto('/face-recognition');
   const picker = page.getByLabel('匹配范围');
   await picker.click();
@@ -45,6 +45,7 @@ test('选定分组后提交范围，清空后恢复全部人物', async ({ page 
   const submit = page.getByRole('button', { name: '开始识别' });
   await submit.click();
   await expect(page.getByRole('heading', { name: '识别结果' })).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole('button', { name: /相似图片/ })).toHaveCount(0);
   await picker.hover();
   await picker.locator('.n-base-clear').click();
   await expect(page.getByRole('heading', { name: '识别结果' })).toBeHidden();
@@ -135,5 +136,79 @@ for (const width of [390, 1280]) {
       await expect(page.locator('.person-name')).toHaveText('人物甲');
       await expect(page.locator('.crop image').first()).toHaveAttribute('href', originalCrop!);
     }
+  });
+}
+
+for (const width of [390, 768, 1280, 1440]) {
+  test(`相似图片按需对比并返回识别结果 (${width})`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await page.emulateMedia({ colorScheme: width === 768 || width === 1440 ? 'dark' : 'light' });
+    const loaded = new Set<string>();
+    const duplicates = [1, 2].map(id => ({
+      sources: [{ key: 'x:' + id, platform: 'x', author: 'alice' + id, published_at: '2026-01-01T12:00:00Z',
+        url: 'https://x.com/alice' + id + '/status/' + id }],
+      group_id: id + 10, image_id: id, width: 600, height: 400,
+      image_url: `/candidate/${id}`, thumbnail_url: `/candidate/${id}-thumb`,
+      alignment: [1, 0, 0, 1, 0, 0], ssim: id === 1 ? 1 : .93,
+    }));
+    await page.route('**/candidate/**', route => {
+      loaded.add(new URL(route.request().url()).pathname);
+      return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#abc"/></svg>' });
+    });
+    await page.route('**/api/v1/face-recognition', route => route.fulfill({ status: 202, json: { token: 'ticket' } }));
+    await page.route('**/api/v1/face-recognition/status', route => route.fulfill({
+      json: { status: 'done', faces: [], duplicates, duplicates_incomplete: width === 768 },
+    }));
+    await page.route('**/api/v1/posts/x%3A2', route => route.fulfill({
+      json: { ...duplicates[1].sources[0], coauthors: [], images: [] },
+    }));
+    await page.goto('/face-recognition');
+    const buffer = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 600;
+      canvas.height = 400;
+      const context = canvas.getContext('2d')!;
+      context.fillStyle = '#abc';
+      context.fillRect(0, 0, 600, 400);
+      return canvas.toDataURL().split(',')[1];
+    });
+    const upload = { name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from(buffer, 'base64') };
+    await page.getByLabel('选择图片').setInputFiles(upload);
+    await page.getByRole('button', { name: '开始识别' }).click();
+    const entry = page.getByRole('button', { name: '相似图片（2）' });
+    await expect(entry).toBeVisible({ timeout: 10000 });
+    if (width === 768) await expect(page.getByText('部分图片未能比对，可重新识别')).toBeVisible();
+    expect(loaded.size).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await entry.click();
+    const dialog = page.getByRole('dialog', { name: '相似图片对比' });
+    await expect(dialog.locator('header').getByText('SSIM 1.000')).toBeVisible();
+    await expect(dialog.locator('.caption strong')).toHaveText(['上传图片', '图库图片']);
+    await expect(dialog.getByText('图库详情')).toHaveCount(0);
+    await expect(dialog.getByRole('link', { name: /X · alice1/ })).toBeVisible();
+    expect(await dialog.locator('header').evaluate(el => el.clientHeight)).toBeLessThanOrEqual(60);
+    await expect.poll(() => loaded.has('/candidate/1')).toBeTruthy();
+    expect(loaded.has('/candidate/2')).toBeFalsy();
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBeTruthy();
+    const compare = dialog.getByRole('button', { name: /按住对比/ });
+    await compare.focus();
+    await page.keyboard.down('Space');
+    await expect(dialog.locator('.aligned-view').first()).toBeVisible();
+    await page.keyboard.up('Space');
+    await dialog.getByRole('button', { name: '下一张' }).click();
+    await expect(dialog.getByText('SSIM 0.930')).toBeVisible();
+    await dialog.getByRole('link', { name: /X · alice2/ }).click();
+    const detail = page.getByRole('dialog', { name: '帖子详情' });
+    await expect(detail.getByText('@alice2')).toBeVisible();
+    await detail.getByRole('button', { name: '返回' }).click();
+    await expect(detail).toBeHidden();
+    await expect(dialog.getByText('2 / 2')).toBeVisible();
+    await dialog.getByRole('button', { name: '上一张' }).click();
+    await expect(dialog.getByText('1 / 2')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(entry).toBeFocused();
+    await page.getByLabel('选择图片').setInputFiles({ ...upload, name: 'next.png' });
+    await expect(entry).toBeHidden();
   });
 }

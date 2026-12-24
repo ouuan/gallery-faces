@@ -8,20 +8,23 @@ import logging
 import secrets
 import shutil
 import time
+import zlib
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
+import cv2
 import sqlalchemy as sa
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import db as storage
+from . import db as storage, duplicate_index, duplicate_vision, social
+from .representatives import public_image
 from .request_guard import client_key
-from .schema import Person, PrivateConfig, RecognitionClaim as Claim, ReferenceImage, Task
-from .vision import DetectionCancelled, MODEL_VERSION, Vision, candidates
+from .schema import Image as Photo, Person, Post, PrivateConfig, RecognitionClaim as Claim, ReferenceImage, Source, Task
+from .vision import DetectionCancelled, MODEL_VERSION, Vision, candidates, phash
 
 
 router = APIRouter(prefix='/api/v1/face-recognition')
@@ -108,9 +111,33 @@ class RecognitionFace(BaseModel):
     portrait: str | None = None
 
 
+class RecognitionSource(BaseModel):
+    key: str
+    platform: str
+    author: str
+    author_name: str | None = None
+    published_at: datetime
+    url: str
+
+
+class RecognitionDuplicate(BaseModel):
+    group_id: int
+    image_id: int
+    width: int
+    height: int
+    image_url: str
+    thumbnail_url: str
+    sources: list[RecognitionSource]
+    ssim: float
+    alignment: tuple[float, float, float, float, float, float] = Field(
+        description='SVG matrix mapping oriented upload pixels to the matched image.')
+
+
 class RecognitionStatus(BaseModel):
     status: Literal['queued', 'running', 'done', 'failed', 'cancelled']
     faces: list[RecognitionFace] | None = None
+    duplicates: list[RecognitionDuplicate] | None = None
+    duplicates_incomplete: bool | None = None
 
 
 @router.post('', status_code=202, response_model=RecognitionTicket, openapi_extra={'requestBody': {'required': True, 'content': {
@@ -160,10 +187,90 @@ def poll(response: Response, authorization: str = Header(default='')):
         response.headers.update(HEADERS)
         if status == 'done':
             try:
-                return {'status': status, 'faces': json.loads((directory(digest) / 'result').read_bytes())}
+                result = json.loads((directory(digest) / 'result').read_bytes())
             except FileNotFoundError:
                 deny(410, '结果已过期，请重新上传')
+            if isinstance(result, list):  # In-flight ticket from an older worker.
+                return {'status': status, 'faces': result}
+            result['duplicates'] = public_duplicates(db, result['duplicates'])
+            return {'status': status, **result}
         return {'status': status}
+
+
+def public_duplicates(db, matches):
+    from .main import media_urls
+
+    if not matches:
+        return []
+    ids = [match['image_id'] for match in matches]
+    rows = {row['id']: row for row in db.execute(sa.select(Photo).where(Photo.id.in_(ids), public_image(Photo)))}
+    groups = {}
+    for match in matches:
+        row = rows.get(match['image_id'])
+        if row and row['group_id'] not in groups:
+            groups[row['group_id']] = RecognitionDuplicate(**match, group_id=row['group_id'], sources=[],
+                width=row['width'], height=row['height'], **media_urls(row))
+    selected = {item.image_id: item for item in groups.values()}
+    posts = (sa.select(Source.image_id, Post.id, Post.platform, Post.embed_id, Post.author, Post.author_name,
+                       Post.published_at, Post.url)
+             .join(Post, Post.id == Source.post_id)
+             .where(Source.image_id.in_(selected), Post.author.is_not(None), Post.published_at.is_not(None),
+                    Post.url.is_not(None))
+             .distinct().order_by(Post.published_at, Post.id))
+    for post in db.execute(posts):
+        selected[post['image_id']].sources.append(RecognitionSource(key=social.post_key(post), **post))
+    return list(groups.values())
+
+
+def find_duplicates(path, task_id, deadline):
+    from .worker import cancelled
+
+    matches = []
+    incomplete = False
+    exact = None
+
+    def expired():
+        if cancelled(task_id):
+            raise DetectionCancelled()
+        return time.monotonic() >= deadline
+
+    try:
+        digest = storage.file_hash(path)
+        with storage.connect() as db:
+            exact = db.connection.scalar(sa.select(Photo.id).where(Photo.sha256 == digest, public_image(Photo)))
+        if exact is not None:
+            matches.append(dict(image_id=exact, ssim=1., alignment=[1, 0, 0, 1, 0, 0]))
+        if expired():
+            return matches, True
+        pixels = duplicate_index.decode(path)
+        descriptor = duplicate_vision.extract(pixels)
+        image_hash = phash(path)
+        if expired():
+            return matches, True
+        with storage.connect() as db:
+            ids = duplicate_index.retrieve(db, image_hash, descriptor, exclude=exact, visibility=public_image(Photo))
+            rows = db.execute(sa.select(Photo).where(Photo.id.in_(ids), public_image(Photo)).order_by(Photo.id)).fetchall()
+        for row in rows:
+            if expired():
+                incomplete = True
+                break
+            try:
+                # A visitor search must not trigger remote restores or write index entries.
+                other = duplicate_index.pixels(row, local=True)
+                features = duplicate_index.features(row, image=other, persist=False)
+                match = duplicate_vision.verify(pixels, other, descriptor, features, similarity_only=True)
+            except (OSError, ValueError, cv2.error, zlib.error):
+                incomplete = True
+                continue
+            if match:
+                matches.append(dict(image_id=row['id'], ssim=match.score, alignment=match.matrix))
+    except DetectionCancelled:
+        raise
+    except Exception as error:
+        logging.getLogger(__name__).warning('Public image comparison incomplete for task %s (%s)', task_id, type(error).__name__)
+        incomplete = True
+    matches.sort(key=lambda item: (item['image_id'] != exact, -item['ssim'], item['image_id']))
+    return matches, incomplete
 
 
 def run(task_id, person_ids):
@@ -208,7 +315,9 @@ def run(task_id, person_ids):
                 raise DetectionCancelled()
         if stopped():
             raise DetectionCancelled()
-        (path / 'result').write_text(json.dumps(faces, allow_nan=False))
+        duplicates, incomplete = find_duplicates(path / 'input', task_id, deadline)
+        result = dict(faces=faces, duplicates=duplicates, duplicates_incomplete=incomplete)
+        (path / 'result').write_text(json.dumps(result, allow_nan=False))
     finally:
         (path / 'input').unlink(missing_ok=True)
 

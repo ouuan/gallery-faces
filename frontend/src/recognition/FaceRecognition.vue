@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue';
 import { NButton, NSpin, NUpload, NUploadDragger, type UploadFileInfo } from 'naive-ui';
-import { Check, ImagePlus, ShieldCheck } from '@lucide/vue';
+import { Check, ImagePlus, Images, ShieldCheck } from '@lucide/vue';
 import { usePageTitle } from '../shared/page-title';
 import RecognitionMatch from './RecognitionMatch.vue';
 import PeopleMultiSelect from '../people/PeopleMultiSelect.vue';
@@ -9,12 +9,13 @@ import { useLibrary } from '../shared/store';
 import type { components } from '../api/schema';
 
 usePageTitle('人脸识别');
+const SimilarImages = defineAsyncComponent(() => import('./SimilarImages.vue'));
 type Face = components['schemas']['RecognitionFace'];
 function centerX(face: Face) { return face.box[0] + face.box[2] / 2; }
 const steps = [
   { label: '上传照片', title: '正在上传照片', hint: '上传完成后会自动排队' },
   { label: '等待处理', title: '照片已上传，正在排队', hint: '请保留此页面，无需再次提交' },
-  { label: '识别人脸', title: '正在识别人脸', hint: '正在与图库人物比对，结果会自动显示' },
+  { label: '识别照片', title: '正在识别照片', hint: '正在匹配人物并查找相似图片，结果会自动显示' },
 ] as const;
 const phase = ref<0 | 1 | 2 | null>(null), reconnecting = ref(false);
 const busy = computed(() => phase.value !== null);
@@ -24,7 +25,9 @@ function measurePhoto(event: Event) {
   photoSize.value = [image.naturalWidth, image.naturalHeight];
 }
 const file = ref<File>(), preview = ref(''), message = ref('');
-const resultFaces = ref<Face[]>();
+const results = ref<components['schemas']['RecognitionStatus']>();
+const duplicates = computed(() => results.value?.duplicates ?? []);
+const comparing = ref(false);
 const library = useLibrary(), selectedPeople = ref<string[]>([]);
 const peopleState = ref<'loading' | 'ready' | 'error'>('loading');
 async function loadPeople() {
@@ -38,15 +41,16 @@ onMounted(() => {
 });
 function selectPeople(values: string[]) {
   selectedPeople.value = values;
-  resultFaces.value = undefined;
+  results.value = undefined;
   if (file.value) message.value = '';
 }
-const faces = computed(() => resultFaces.value ?? []);
+const faces = computed(() => results.value?.faces ?? []);
 let timer: ReturnType<typeof setTimeout>, controller = new AbortController();
 function reset() {
   clearTimeout(timer); controller.abort(); controller = new AbortController();
   if (preview.value) URL.revokeObjectURL(preview.value);
-  resultFaces.value = undefined;
+  results.value = undefined;
+  comparing.value = false;
   preview.value = ''; phase.value = null; reconnecting.value = false; message.value = '';
 }
 const imageTypes = ['image/jpeg', 'image/png', 'image/webp'];
@@ -65,7 +69,7 @@ function choose({ file: info }: { file: UploadFileInfo }) {
   return false;
 }
 function pastePhoto(event: ClipboardEvent) {
-  if (busy.value || event.defaultPrevented || !event.clipboardData) return;
+  if (busy.value || comparing.value || event.defaultPrevented || !event.clipboardData) return;
   const target = event.target;
   if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, [role="textbox"], [role="dialog"]'))) return;
   const photo = Array.from(event.clipboardData.files).find(item => imageTypes.includes(item.type));
@@ -85,7 +89,8 @@ async function poll(token: string, signal: AbortSignal) {
       phase.value = null;
       if (!response.ok) message.value = result?.detail || `查询失败（${response.status}）`;
       else if (result?.status === 'done' && Array.isArray(result.faces)) {
-        resultFaces.value = result.faces.sort((left: Face, right: Face) => centerX(left) - centerX(right));
+        result.faces.sort((left: Face, right: Face) => centerX(left) - centerX(right));
+        results.value = result;
         message.value = faces.value.length ? `检测到 ${faces.value.length} 张人脸` : '未检测到人脸';
       } else message.value = result?.status === 'cancelled' ? '任务已取消，请重新提交' : '识别失败，请重新提交';
       return;
@@ -120,8 +125,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="recognition" :class="{ paired: busy || resultFaces }">
-    <header><h1>人脸识别</h1><p>上传一张照片，在图库收录的人物范围内识别人脸</p></header>
+  <main class="recognition" :class="{ paired: busy || results }">
+    <header><h1>人脸识别</h1><p>上传一张照片，识别人脸并在公开图库中查找相似图片</p></header>
     <div class="workspace">
       <section class="photo" aria-label="识别照片">
         <div v-if="preview" class="stage"><div class="preview">
@@ -142,7 +147,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="mt-5 flex flex-col gap-3 sm:flex-row sm:items-start">
           <div class="scope">
-            <div class="scope-label"><span>匹配范围</span><small v-if="selectedPeople.length">已选 {{ selectedPeople.length }} 位人物</small></div>
+            <div class="scope-label"><span>人物匹配范围</span><small v-if="selectedPeople.length">已选 {{ selectedPeople.length }} 位人物</small></div>
             <PeopleMultiSelect aria-label="匹配范围" placeholder="全部人物" :people="library.people" :groups="library.groups"
               :disabled="busy || peopleState !== 'ready' || !library.people.length" :model-value="selectedPeople" @update:model-value="selectPeople" />
             <p v-if="peopleState === 'error'" class="scope-note" role="status">人物列表未能加载 <n-button text @click="loadPeople">重试</n-button></p>
@@ -164,13 +169,20 @@ onBeforeUnmount(() => {
           <p>{{ reconnecting ? '暂时无法查询进度，将自动重试，无需重新上传' : steps[phase].hint }}</p>
         </div>
       </aside>
-      <aside v-else-if="resultFaces" class="results" aria-label="识别结果">
-        <h2>识别结果</h2>
+      <aside v-else-if="results" class="results" aria-label="识别结果">
+        <div class="result-heading">
+          <h2>识别结果</h2>
+          <n-button v-if="duplicates.length" secondary type="primary" aria-haspopup="dialog" @click="comparing = true">
+            <template #icon><Images :size="18" aria-hidden="true" /></template>相似图片（{{ duplicates.length }}）
+          </n-button>
+        </div>
+        <p v-if="results.duplicates_incomplete" class="scope-note" role="status">部分图片未能比对，可重新识别</p>
         <p v-if="!faces.length">未检测到人脸</p>
         <RecognitionMatch v-for="(face, index) in faces" :key="index" :number="index + 1" :photo="preview" :size="photoSize" :face="face" />
       </aside>
     </div>
   </main>
+  <SimilarImages v-if="comparing && duplicates.length" :photo="preview" :size="photoSize" :matches="duplicates" @close="comparing = false" />
 </template>
 <style scoped>
 .recognition { width: min(100%, 800px); margin-inline: auto; padding: clamp(24px, 5vw, 64px) clamp(16px, 4vw, 48px); }
@@ -195,7 +207,10 @@ header p { @apply mt-1.5 text-muted; }
 .preview img { display: block; max-width: 100%; max-height: 65vh; }
 aside { min-width: 0; } aside h2 { font-size: 20px; }
 .results { display: grid; grid-template-columns: max-content minmax(0, max-content) max-content minmax(0, 1fr); container-type: inline-size; }
-.results > h2, .results > p { grid-column: 1 / -1; }
+.result-heading, .results > p { grid-column: 1 / -1; }
+.result-heading { @apply flex items-center justify-between gap-2 flex-wrap; }
+.result-heading .n-button { @apply min-h-11 px-3; }
+.results > p { margin-top: 8px; }
 .match { padding-block: 16px; border-bottom: 1px solid var(--line); }
 h3 { font-size: 16px; }
 @screen md { .paired .workspace { grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr); gap: 32px; } }

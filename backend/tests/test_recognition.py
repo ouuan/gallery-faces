@@ -45,7 +45,7 @@ def test_submit_poll_cleanup(client, monkeypatch, tmp_path):
     monkeypatch.setattr(recognition, 'Vision', Detector)
     monkeypatch.setattr(recognition, 'candidates', lambda *args, **kwargs: [])
     worker.execute(task)
-    assert poll().json() == {'status': 'done', 'faces': [{'box':[.05, .2, .1, .3], 'candidates':[]}]}
+    assert poll().json() == {'status': 'done', 'duplicates': [], 'duplicates_incomplete': False, 'faces': [{'box':[.05, .2, .1, .3], 'candidates':[]}]}
     assert not list((tmp_path/'recognition-tmp').glob('*/input'))
     assert 'no-store' in poll().headers['cache-control']
     with db.connect() as conn:
@@ -130,3 +130,83 @@ def test_allowlist_and_restore(tmp_path, database):
         archive.add(media/'unknown', arcname='legacy')
     invoke('restore', tmp_path/'old', legacy.getvalue())
     assert (tmp_path/'old/legacy/data').is_file()
+
+
+def test_public_duplicates(client, monkeypatch, tmp_path):
+    from skimage import data
+    from app import importer, duplicate_vision
+    from app.schema import Image as Photo, DuplicateFeature, DuplicateDecision, DuplicateCheck
+
+    photo = data.astronaut()
+    def add(number, pixels):
+        path = tmp_path / f'{number}.png'
+        Image.fromarray(pixels).save(path)
+        return importer.import_file(path, {'category': 'twitter', 'tweet_id': str(number), 'num': 1,
+                                           'date': '2026-01-01', 'user': {'name': 'alice'}})
+
+    padded = add(1, np.pad(photo, ((20, 50), (10, 25), (0, 0)), constant_values=240))
+    exact = add(2, photo)
+    crop = add(3, photo[100:409, 57:381])
+    pending = add(4, np.rot90(photo))
+    with db.connect() as conn:
+        conn.execute(sa.update(Photo).where(Photo.id != pending).values(detection='done'))
+        conn.execute(sa.delete(DuplicateFeature).where(DuplicateFeature.image_id == crop))
+
+    def counts():
+        with db.connect() as conn:
+            return [conn.connection.scalar(sa.select(sa.func.count()).select_from(table))
+                    for table in (Photo, DuplicateFeature, DuplicateDecision, DuplicateCheck)]
+
+    before = counts()
+    monkeypatch.setattr(recognition.Vision, '__init__', lambda self: None)
+    monkeypatch.setattr(recognition.Vision, 'detect', lambda *args, **kwargs: [])
+    for method in ('moving_subject', 'edited_match', 'correct_tone'):
+        monkeypatch.setattr(duplicate_vision, method, lambda *a, **k: pytest.fail('unneeded classification'))
+    client.cookies.clear()
+    path = '/api/v1/face-recognition'
+    response = client.post(path + '?person_id=7', content=(tmp_path / '2.png').read_bytes())
+    headers = {'Authorization': 'Bearer ' + response.json()['token']}
+    task = worker.claim()
+    worker.execute(task)
+    def poll():
+        return client.get(path + '/status', headers=headers).json()
+    result = poll()
+    assert result['faces'] == [] and not result['duplicates_incomplete']
+    assert [item['image_id'] for item in result['duplicates']] == [exact, crop]
+    first, second = result['duplicates']
+    assert [source['url'] for source in first['sources']] == ['https://x.com/alice/status/2']
+    assert [source['url'] for source in second['sources']] == ['https://x.com/alice/status/3']
+    assert client.get('/api/v1/posts/' + second['sources'][0]['key']).status_code == 200
+    assert first['ssim'] == 1 and first['alignment'] == [1, 0, 0, 1, 0, 0]
+    assert second['alignment'] == pytest.approx([1, 0, 0, 1, -57, -100], abs=1)
+    assert client.get(second['image_url']).status_code == 200
+    assert counts() == before
+    expired, incomplete = recognition.find_duplicates(tmp_path / '2.png', task['id'], deadline=0)
+    assert incomplete and [item['image_id'] for item in expired] == [exact]
+    with db.connect() as conn:
+        conn.execute(sa.update(Photo).where(Photo.id == exact).values(trashed_at=datetime.now(timezone.utc)))
+        conn.execute(sa.update(Photo).where(Photo.id == crop).values(detection='pending'))
+    assert [item['image_id'] for item in poll()['duplicates']] == [padded]
+
+
+def test_similarity_without_classification(monkeypatch):
+    from skimage import data
+    from app import duplicate_vision as vision
+
+    photo = data.astronaut()
+    moved = photo.copy()
+    moved[175:245, 175:265] = photo[180:250, 185:275]
+    first = vision.extract(photo)
+    def match(other):
+        return vision.verify(photo, other, first, vision.extract(other), similarity_only=True)
+    for method in ('edited_match', 'moving_subject', 'correct_tone', 'clipped_content'):
+        monkeypatch.setattr(vision, method, lambda *a, **k: pytest.fail('unneeded classification'))
+    for other in (moved, np.rot90(moved[:, ::-1]), photo[20:400, 80:500]):
+        result = match(other)
+        assert result.matrix and result.score > .9 and not result.tags
+    assert match(data.coffee()) is None
+    monkeypatch.setattr(vision, 'registration', lambda *args: None)
+    assert match(photo).score == 1
+    assert match(np.pad(photo, ((30, 20), (20, 30), (0, 0)), constant_values=255)).score == 1
+    assert match(photo[::-1]) is None
+    assert match(moved) is None  # No registration and the direct pixel comparison fails.

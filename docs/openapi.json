@@ -12989,6 +12989,85 @@
         ],
         "title": "RecognitionCandidate"
       },
+      "RecognitionDuplicate": {
+        "properties": {
+          "group_id": {
+            "type": "integer",
+            "title": "Group Id"
+          },
+          "image_id": {
+            "type": "integer",
+            "title": "Image Id"
+          },
+          "width": {
+            "type": "integer",
+            "title": "Width"
+          },
+          "height": {
+            "type": "integer",
+            "title": "Height"
+          },
+          "image_url": {
+            "type": "string",
+            "title": "Image Url"
+          },
+          "thumbnail_url": {
+            "type": "string",
+            "title": "Thumbnail Url"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/RecognitionSource"
+            },
+            "type": "array",
+            "title": "Sources"
+          },
+          "ssim": {
+            "type": "number",
+            "title": "Ssim"
+          },
+          "alignment": {
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 6,
+            "title": "Alignment",
+            "description": "SVG matrix mapping oriented upload pixels to the matched image."
+          }
+        },
+        "type": "object",
+        "required": [
+          "group_id",
+          "image_id",
+          "width",
+          "height",
+          "image_url",
+          "thumbnail_url",
+          "sources",
+          "ssim",
+          "alignment"
+        ],
+        "title": "RecognitionDuplicate"
+      },
       "RecognitionFace": {
         "properties": {
           "box": {
@@ -13037,6 +13116,51 @@
         ],
         "title": "RecognitionFace"
       },
+      "RecognitionSource": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "platform": {
+            "type": "string",
+            "title": "Platform"
+          },
+          "author": {
+            "type": "string",
+            "title": "Author"
+          },
+          "author_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author Name"
+          },
+          "published_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Published At"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "platform",
+          "author",
+          "published_at",
+          "url"
+        ],
+        "title": "RecognitionSource"
+      },
       "RecognitionStatus": {
         "properties": {
           "status": {
@@ -13063,6 +13187,31 @@
               }
             ],
             "title": "Faces"
+          },
+          "duplicates": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RecognitionDuplicate"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duplicates"
+          },
+          "duplicates_incomplete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duplicates Incomplete"
           }
         },
         "type": "object",

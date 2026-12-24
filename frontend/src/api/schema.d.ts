@@ -4148,6 +4148,37 @@ export interface components {
             /** Score */
             score: number;
         };
+        /** RecognitionDuplicate */
+        RecognitionDuplicate: {
+            /** Group Id */
+            group_id: number;
+            /** Image Id */
+            image_id: number;
+            /** Width */
+            width: number;
+            /** Height */
+            height: number;
+            /** Image Url */
+            image_url: string;
+            /** Thumbnail Url */
+            thumbnail_url: string;
+            /** Sources */
+            sources: components["schemas"]["RecognitionSource"][];
+            /** Ssim */
+            ssim: number;
+            /**
+             * Alignment
+             * @description SVG matrix mapping oriented upload pixels to the matched image.
+             */
+            alignment: [
+                number,
+                number,
+                number,
+                number,
+                number,
+                number
+            ];
+        };
         /** RecognitionFace */
         RecognitionFace: {
             /** Box */
@@ -4162,6 +4193,24 @@ export interface components {
             /** Portrait */
             portrait?: string | null;
         };
+        /** RecognitionSource */
+        RecognitionSource: {
+            /** Key */
+            key: string;
+            /** Platform */
+            platform: string;
+            /** Author */
+            author: string;
+            /** Author Name */
+            author_name?: string | null;
+            /**
+             * Published At
+             * Format: date-time
+             */
+            published_at: string;
+            /** Url */
+            url: string;
+        };
         /** RecognitionStatus */
         RecognitionStatus: {
             /**
@@ -4171,6 +4220,10 @@ export interface components {
             status: "queued" | "running" | "done" | "failed" | "cancelled";
             /** Faces */
             faces?: components["schemas"]["RecognitionFace"][] | null;
+            /** Duplicates */
+            duplicates?: components["schemas"]["RecognitionDuplicate"][] | null;
+            /** Duplicates Incomplete */
+            duplicates_incomplete?: boolean | null;
         };
         /** RecognitionTicket */
         RecognitionTicket: {

@@ -155,4 +155,6 @@ The Chinese site posts a raw JPEG, PNG, or WebP body to `POST /api/v1/face-recog
 
 The optional repeated `person_id` query parameter limits matching to those people’s eligible reference images before ranking. Omitting it matches against the whole library. A selected scope with no eligible references returns detected faces with empty candidate lists.
 
+The same ticket searches public photos independently of the selected people and detected faces. The worker checks exact bytes, retrieves visual candidates from the duplicate indexes and scores aligned regions with SSIM. It skips edit and burst classification and uses local media without scheduling restores or persisting new features. Each poll checks current visibility and returns the best matching version per group in `duplicates`, with exact matches first. The alignment maps the oriented upload to that version. `duplicates_incomplete` indicates a partial search, including unavailable media or an exhausted compute budget.
+
 The browser polls every three seconds. Waiting claims expire after 30 seconds without a poll; the worker checks its separate 60-second compute deadline while detecting and matching faces. Finished results expire after five minutes. Only task metadata and a daily keyed network identifier remain. Inputs and results live under `recognition-tmp/` outside the media backup allowlist.

@@ -183,15 +183,10 @@ def sampling_agrees(first, second, region):
     return True
 
 
-def compare(left, right, rects, transforms):
-    left, right = crop(left, rects[0]), crop(right, rects[1])
-    height, width = np.minimum(left.shape[:2], right.shape[:2]).tolist()
-    left, right = [cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA) for image in (left, right)]
-    if np.array_equal(left, right):
-        return Match(transforms, 1., rects), False
+def pixel_score(left, right, *, resampled_crop=False):
+    height, width = left.shape[:2]
     total = 0.
     local_difference = False
-    resampled_crop = transforms == ['crop']
     for top in range(0, height, 384):
         for start in range(0, width, 384):
             end, bottom = min(width, start + 384), min(height, top + 384)
@@ -213,6 +208,16 @@ def compare(left, right, rects, transforms):
                         resampled_crop = sampling_agrees(first, second, significant[labels])
             total += fine[top-area[1]:bottom-area[1], start-area[0]:end-area[0]].sum(dtype=np.float64)
     score = float(np.clip(total / (width * height), -1, 1))
+    return score, local_difference, resampled_crop
+
+
+def compare(left, right, rects, transforms):
+    left, right = crop(left, rects[0]), crop(right, rects[1])
+    height, width = np.minimum(left.shape[:2], right.shape[:2]).tolist()
+    left, right = [cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA) for image in (left, right)]
+    if np.array_equal(left, right):
+        return Match(transforms, 1., rects), False
+    score, local_difference, resampled_crop = pixel_score(left, right, resampled_crop=transforms == ['crop'])
     if score < .82 or local_difference:
         return Match(['uncertain'], score, rects), resampled_crop and local_difference and score >= .91
     # A mild color cast can pass the structural check at full resolution.
@@ -707,7 +712,33 @@ def aligned_previews(left, right, rects, matrix, scale, polygon):
     return a, b, valid
 
 
-def oriented_match(left, right, first, second, matrix, source, flip, rotation):
+def similarity_match(a, b, rects, matrix, *, valid=None):
+    """Score the shared pixels without classifying edits or motion."""
+    gray_a, gray_b = [cv2.cvtColor(im, cv2.COLOR_RGB2GRAY) for im in (a, b)]
+    similarity = ssim_map(gray_a, gray_b)
+    if valid is not None:
+        score = similarity[valid].mean()
+    else:
+        score = similarity.mean()
+        if min(gray_a.shape) >= 3 and distributed_mismatch(gray_a, gray_b, similarity):
+            return None
+    return Match([], float(np.clip(score, -1, 1)), rects, matrix)
+
+
+def axis_similarity(left, right, rects, *, direct=False):
+    crops = [crop(im, rect) for im, rect in zip((left, right), rects)]
+    size = comparison_size(*crops)
+    a, b = [cv2.resize(im, size, interpolation=cv2.INTER_AREA) for im in crops]
+    if direct:
+        # Without a feature fit, require the same pixel agreement as a whole-frame match.
+        score, local_difference, _ = pixel_score(a, b)
+        if score < .82 or local_difference:
+            return None
+        return Match([], score, rects, rect_matrix(rects))
+    return similarity_match(a, b, rects, rect_matrix(rects))
+
+
+def oriented_match(left, right, first, second, matrix, source, flip, rotation, *, similarity_only=False):
     # Work in pixel-edge coordinates for overlap and OpenCV pixel-center
     # coordinates for resampling.
     linear = matrix[:, :2]
@@ -736,6 +767,8 @@ def oriented_match(left, right, first, second, matrix, source, flip, rotation):
     if previews is None:
         return None
     a, b, valid = previews
+    if similarity_only:
+        return similarity_match(a, b, rects, matrix.T.ravel().tolist(), valid=valid)
     tags = []
     # Use corner displacement to capture clipping even for small rotations.
     both_clipped = all(area < full_area * .999 for full_area in areas)
@@ -785,7 +818,7 @@ def oriented_match(left, right, first, second, matrix, source, flip, rotation):
     return result
 
 
-def verify(left, right, first, second):
+def verify(left, right, first, second, *, similarity_only=False):
     shapes = (left.shape[:2], right.shape[:2])
     results = []
     for flip in (False, True):
@@ -803,18 +836,32 @@ def verify(left, right, first, second):
         if not rotation and not flip:
             aligned = axis_geometry(source, target, shapes)
             if aligned:
-                results.append(axis_match(left, right, first, second, aligned))
+                if similarity_only:
+                    rects = intersect_content(aligned, (first.rect, second.rect))
+                    match = axis_similarity(left, right, rects)
+                    if match:
+                        results.append(match)
+                else:
+                    results.append(axis_match(left, right, first, second, aligned))
                 continue
             if first.rect == bounds(left) and second.rect == bounds(right):
                 continue
         if flip:
             matrix[:, 2] += matrix[:, 0] * left.shape[1]
             matrix[:, 0] *= -1
-        match = oriented_match(left, right, first, second, matrix, source, flip, rotation)
+        match = oriented_match(left, right, first, second, matrix, source, flip, rotation,
+                               similarity_only=similarity_only)
         if match:
             results.append(match)
     if results:
         return max(results, key=lambda r: r.score)
+    if similarity_only:
+        whole = (bounds(left), bounds(right))
+        rects = (first.rect, second.rect)
+        result = axis_similarity(left, right, whole, direct=True)
+        if rects != whole and result is None:
+            result = axis_similarity(left, right, rects, direct=True)
+        return result
     result = axis_match(left, right, first, second, None)
     if result.rects:
         result.matrix = rect_matrix(result.rects)

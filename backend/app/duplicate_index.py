@@ -116,12 +116,14 @@ def load_features(saved):
                     np.frombuffer(descriptors, np.uint8).reshape(-1, 128))
 
 
-def features(row, *, local=False, image=None):
+def features(row, *, local=False, image=None, persist=True):
     with storage.connect() as db:
         saved = db.execute(sa.select(model.DuplicateFeature).where(model.DuplicateFeature.image_id == row['id'], model.DuplicateFeature.version == FEATURE_VERSION)).fetchone()
     if saved:
         return load_features(saved)
     result = extract(image if image is not None else pixels(row, local))
+    if not persist:
+        return result
     words = result.words()
     descriptors = zlib.compress(result.descriptors.tobytes())
     with storage.connect(True) as db:
@@ -173,19 +175,29 @@ def hash_candidates(db, hashes):
 
 
 def candidates(db, row, descriptor):
-    found = hash_candidates(db, (row['phash'], descriptor.trimmed_hash))
-    query = sa.text('''WITH postings AS MATERIALIZED (
+    return retrieve(db, row['phash'], descriptor, exclude=row['id'])
+
+
+def retrieve(db, phash, descriptor, *, exclude=None, visibility=None):
+    found = hash_candidates(db, (phash, descriptor.trimmed_hash))
+    votes = sa.text('''WITH postings AS MATERIALIZED (
         SELECT ARRAY(SELECT image_id FROM duplicate_word_lists WHERE words @> ARRAY[word] LIMIT 257) AS ids
-        FROM unnest(CAST(:words AS integer[])) word), votes AS (
+        FROM unnest(CAST(:words AS integer[])) word)
         SELECT image_id,sum(1.0/cardinality(ids)) AS score
         FROM postings CROSS JOIN unnest(ids) hit(image_id)
-        WHERE cardinality(ids) BETWEEN 1 AND 256 AND image_id<>:image_id
-        GROUP BY image_id HAVING count(*)>=3)
-        SELECT image_id FROM votes JOIN images active ON active.id=votes.image_id
-        WHERE active.hidden=false ORDER BY score DESC,image_id LIMIT 50''')
+        WHERE cardinality(ids) BETWEEN 1 AND 256
+        GROUP BY image_id HAVING count(*)>=3''').columns(image_id=sa.BigInteger, score=sa.Numeric).subquery()
+    query = (sa.select(votes.c.image_id).join(model.Image, model.Image.id == votes.c.image_id)
+             .where(~model.Image.hidden).order_by(votes.c.score.desc(), votes.c.image_id).limit(50))
+    if exclude is not None:
+        query = query.where(votes.c.image_id != exclude)
+        found.discard(exclude)
+    if visibility is not None:
+        query = query.where(visibility)
+        if found:
+            found = set(db.connection.scalars(sa.select(model.Image.id).where(model.Image.id.in_(found), visibility)))
     for mirrored in (False, True):
         words = descriptor.words(mirrored=mirrored)
         if words:
-            found.update(item[0] for item in db.execute(query, {'image_id': row['id'], 'words': words}))
-    found.discard(row['id'])
+            found.update(item[0] for item in db.execute(query, {'words': words}))
     return sorted(found)
