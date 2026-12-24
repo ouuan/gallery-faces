@@ -372,8 +372,8 @@ def test_authenticated_response(status, body, message):
 
 @pytest.mark.parametrize(('status', 'content_type', 'body', 'detail'), [
     (302, 'text/html', b'', '页面重定向'),
-    (200, 'text/html', b'<html>private</html>', '响应类型为 HTML'),
-    (200, 'application/json', b'{"form_data":{}}', '缺少有效的 form_data.username'),
+    (200, 'text/html', b'<html>private</html>', '首页缺少有效的登录身份'),
+    (200, 'application/json', b'{"user":{"username":"alice"}}', '首页未返回 HTML'),
     (200, 'application/json', b'[]', 'JSON 顶层不是对象'),
 ])
 def test_instagram_identity_diagnostics(status, content_type, body, detail):
@@ -397,28 +397,71 @@ def test_account_redirect_diagnosis(location, reason):
     assert credential_tests.check_response(response, 'instagram', True) == (reason, None)
 
 
-@pytest.mark.parametrize(('platform', 'cookie', 'url', 'body'), [
-    ('x', 'auth_token=example', 'https://x.com/i/api/1.1/account/multi/list.json',
-     {'users': [{'screen_name': 'alice', 'is_auth_valid': True}]}),
-    ('instagram', 'sessionid=example', 'https://www.instagram.com/api/v1/accounts/edit/web_form_data/',
-     {'form_data': {'username': 'alice'}}),
+def instagram_home(viewer, eimu='123456'):
+    modules = [['CurrentUserInitialData', [], {'IG_USER_EIMU': eimu}],
+               ['PolarisViewer', [], viewer]]
+    return '<script type="application/json">' + json.dumps({'define': modules}) + '</script>'
+
+
+@pytest.mark.parametrize('html', [
+    instagram_home({'id': '12345', 'data': {'username': 'alice'}}, '0'),
+    instagram_home({'id': None, 'data': None}),
+    instagram_home({'id': None}, '0'),
+    '["PolarisViewer",[],{"id":"12345","data":{"username":"alice"}}]',
+    '["CurrentUserInitialData",[],{"IG_USER_EIMU":"0"}],["PolarisViewer",[],{',
 ])
-def test_account_probe_uses_saved_cookie(monkeypatch, tmp_path, platform, cookie, url, body):
+def test_incomplete_instagram_identity_is_inconclusive(html):
+    message, hint = credential_tests.instagram_identity(html)
+    assert message.startswith('无法验证登录身份') and hint is None
+    assert message not in credential_tests.ACCOUNT_FAILURES
+
+
+@pytest.mark.parametrize(('platform', 'cookie', 'url', 'status', 'body', 'expected'), [
+    ('x', 'auth_token=example', 'https://x.com/i/api/1.1/account/multi/list.json', 200,
+     {'users': [{'screen_name': 'alice', 'is_auth_valid': True}]}, ('账号可用', '@a•••e')),
+    ('instagram', 'sessionid=example', 'https://www.instagram.com/', 200,
+     instagram_home({'id': '12345', 'data': {'username': 'alice'}}), ('账号可用', '@a•••e')),
+    ('instagram', 'sessionid=example', 'https://www.instagram.com/', 200,
+     instagram_home({'id': 12345, 'data': None}), ('账号可用', 'ID 1•••5')),
+    ('instagram', 'sessionid=example', 'https://www.instagram.com/', 200,
+     instagram_home({'id': None, 'data': None}, '0'), ('未登录', None)),
+    ('instagram', 'sessionid=example', 'https://www.instagram.com/', 200,
+     '<script>{"user":{"id":"12345","username":"someone"}}</script>',
+     ('无法验证登录身份（HTTP 200，首页缺少有效的登录身份）', None)),
+    ('instagram', 'sessionid=example', 'https://www.instagram.com/', 403,
+     instagram_home({'id': '12345', 'data': {'username': 'alice'}}), ('平台拒绝请求（HTTP 403）', None)),
+    ('instagram', 'sessionid=example', 'https://www.instagram.com/', 403,
+     {'message': 'challenge_required'}, ('需要额外验证', None)),
+    ('instagram', 'sessionid=example', 'https://www.instagram.com/', 403,
+     {'message': 'login_required'}, ('Cookie 已失效', None)),
+    ('instagram', 'sessionid=example', 'https://www.instagram.com/', 403,
+     {'message': 'Please wait a few minutes'}, ('平台限流', None)),
+])
+def test_account_probe_uses_saved_cookie(monkeypatch, tmp_path, platform, cookie, url, status, body, expected):
     from gallery_dl import config
 
     cookies = download_accounts.pasted_cookies(cookie, platform)
     download_accounts.snapshot(tmp_path, platform, download_accounts.Credentials(cookies, None))
+    requests_sent = []
 
     def send(session, request, **kwargs):
+        requests_sent.append(request.url)
         assert request.url == url
+        assert kwargs['allow_redirects'] is False
         assert cookie in request.headers['Cookie'].split('; ')
         response = requests.Response()
-        response.status_code = 200
-        response.headers['Content-Type'] = 'application/json'
-        response._content = json.dumps(body).encode()
+        response.status_code = status
+        response._content_consumed = True
+        if isinstance(body, str):
+            response.headers['Content-Type'] = 'text/html; charset=utf-8'
+            response._content = body.encode()
+        else:
+            response.headers['Content-Type'] = 'application/json'
+            response._content = json.dumps(body).encode()
         return response
 
     monkeypatch.setattr(requests.Session, 'send', send)
     monkeypatch.setattr('app.download_transport.install', lambda *args, **kwargs: None)
     with config.apply([((), 'extractor', {})]):
-        assert credential_tests.probe(platform, tmp_path, True) == ('账号可用', '@a•••e')
+        assert credential_tests.probe(platform, tmp_path, True) == expected
+    assert requests_sent == [url]

@@ -19,6 +19,31 @@ from .download_accounts import Credentials, PLATFORMS, TABLES, mask, pause_accou
 ACCOUNT_FAILURES = {'缺少登录 Cookie', '未登录', 'Cookie 已失效', '需要额外验证', '账号已停用'}
 
 
+def instagram_identity(html):
+    # A home page also contains other people's profiles. Only read the viewer modules.
+    modules = {}
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r'\[\s*"(CurrentUserInitialData|PolarisViewer)"\s*,\s*\[\s*\]\s*,\s*', html):
+        try:
+            value, _ = decoder.raw_decode(html, match.end())
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(value, dict):
+            modules[match[1]] = value
+    viewer = modules.get('PolarisViewer', {})
+    eimu = str(modules.get('CurrentUserInitialData', {}).get('IG_USER_EIMU'))
+    if eimu == '0' and viewer.get('id', '') is None and viewer.get('data', '') is None:
+        return '未登录', None
+    identifier = str(viewer.get('id'))
+    if not all(re.fullmatch(r'[1-9][0-9]{0,19}', value) for value in (identifier, eimu)):
+        return '无法验证登录身份（HTTP 200，首页缺少有效的登录身份）', None
+    user = viewer.get('data')
+    name = user.get('username') if isinstance(user, dict) else None
+    if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.]{1,30}', name):
+        return '账号可用', '@' + mask(name)
+    return '账号可用', 'ID ' + mask(identifier)
+
+
 def check_response(response, platform, authenticated):
     if response.status_code == 429:
         return '平台限流', None
@@ -61,36 +86,34 @@ def check_response(response, platform, authenticated):
         return '需要额外验证', None
     if response.status_code == 401 or data.get('message') == 'login_required' or error_codes.intersection((32, 89, 215)):
         return 'Cookie 已失效', None
-    if response.status_code != 200:
+    if response.status_code != 200 or (platform == 'instagram' and data.get('status', 'ok') != 'ok'):
         if error_codes:
             codes = '、'.join(map(str, sorted(error_codes)[:5]))
             return f'平台拒绝请求（{status}，平台错误码 {codes}）', None
         return f'平台拒绝请求（{status}）', None
+    if platform == 'instagram':
+        if 'text/html' not in content_type:
+            return f'无法验证登录身份（{status}，首页未返回 HTML）', None
+        return instagram_identity(response.text)
     if 'json' not in content_type:
         detail = '响应类型为 HTML' if 'text/html' in content_type else '非 JSON 响应'
         return f'无法验证登录身份（{status}，{detail}）', None
-    if platform == 'instagram':
-        user = data.get('form_data')
-        name = user.get('username') if isinstance(user, dict) else None
-        field = 'form_data.username'
-    else:
-        users = data.get('users')
-        if isinstance(users, list) and not users:
-            return '未登录', None
-        if isinstance(users, list) and len(users) > 1:
-            return '无法验证登录身份（返回了多个 X 账号）', None
-        user = users[0] if isinstance(users, list) and users and isinstance(users[0], dict) else {}
-        if user.get('is_auth_valid') is False:
-            return 'Cookie 已失效', None
-        if user.get('is_suspended') is True:
-            return '账号已停用', None
-        if user.get('is_auth_valid') is not True:
-            return '无法验证登录身份（缺少有效的 is_auth_valid）', None
-        field = 'users[0].screen_name'
-        name = user.get('screen_name')
+    users = data.get('users')
+    if isinstance(users, list) and not users:
+        return '未登录', None
+    if isinstance(users, list) and len(users) > 1:
+        return '无法验证登录身份（返回了多个 X 账号）', None
+    user = users[0] if isinstance(users, list) and users and isinstance(users[0], dict) else {}
+    if user.get('is_auth_valid') is False:
+        return 'Cookie 已失效', None
+    if user.get('is_suspended') is True:
+        return '账号已停用', None
+    if user.get('is_auth_valid') is not True:
+        return '无法验证登录身份（缺少有效的 is_auth_valid）', None
+    name = user.get('screen_name')
     if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.]{1,30}', name):
         return '账号可用', '@' + mask(name)
-    return f'无法验证登录身份（{status}，缺少有效的 {field}）', None
+    return f'无法验证登录身份（{status}，缺少有效的 users[0].screen_name）', None
 
 
 def probe(platform, directory, authenticated):
@@ -114,8 +137,8 @@ def probe(platform, directory, authenticated):
                 url = root + '/i/api/1.1/account/multi/list.json'
                 headers = {key: value for key, value in profile.api.headers.items() if value is not None}
             else:
-                url = root + '/api/v1/accounts/edit/web_form_data/'
-                headers = {'Accept': '*/*', 'X-IG-App-ID': '936619743392459'}
+                url = root + '/'
+                headers = {'Accept': 'text/html'}
         else:
             session = requests.Session()
             session.trust_env = False
