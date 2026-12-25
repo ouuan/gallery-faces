@@ -41,6 +41,7 @@ def test_submit_poll_cleanup(client, monkeypatch, tmp_path):
     assert task['kind'] == 'recognition' and poll().json() == {'status': 'running'}
     class Detector:
         def detect(self, *args, **kwargs):
+            kwargs['on_features']()
             return [([2, 4, 4, 6], None)]
     monkeypatch.setattr(recognition, 'Vision', Detector)
     monkeypatch.setattr(recognition, 'candidates', lambda *args, **kwargs: [])
@@ -53,6 +54,34 @@ def test_submit_poll_cleanup(client, monkeypatch, tmp_path):
     assert poll().status_code == 410
     recognition.sweep()
     assert not list((tmp_path/'recognition-tmp').iterdir())
+    history = client.get('/api/v1/admin/tasks?kind=recognition').json()['items'][0]
+    timings = history['result']['timings_ms']
+    assert set(timings) == {'references', 'image_info', 'models', 'face_detection', 'face_features',
+                            'face_matching', 'exact_match', 'image_features', 'candidate_search', 'result_write'}
+    assert all(value >= 0 for value in timings.values())
+
+
+def test_step_timings_accumulate_before_rounding(monkeypatch):
+    ticks = iter([0, 750_000, 2_000_000, 2_400_000, 5_000_000])
+    monkeypatch.setattr(recognition.time, 'monotonic_ns', lambda: next(ticks))
+    timings = recognition.StepTimings()
+    for step in ['candidate_load', 'candidate_verify'] * 2:
+        timings.step(step)
+    assert timings.finish() == {'candidate_load': 1.15, 'candidate_verify': 3.85}
+
+
+@pytest.mark.parametrize('error,status', [(ValueError, 'failed'), (recognition.DetectionCancelled, 'cancelled')])
+def test_interrupted_timings(client, monkeypatch, error, status):
+    class Detector:
+        def detect(self, *args, **kwargs):
+            raise error()
+
+    monkeypatch.setattr(recognition, 'Vision', Detector)
+    client.post('/api/v1/face-recognition', content=picture())
+    worker.execute(worker.claim())
+    history = client.get('/api/v1/admin/tasks?kind=recognition').json()['items'][0]
+    assert history['status'] == status
+    assert set(history['result']['timings_ms']) == {'references', 'image_info', 'models', 'face_detection'}
 
 
 def test_stale_queue(client, tmp_path):
@@ -171,6 +200,11 @@ def test_public_duplicates(client, monkeypatch, tmp_path):
     def poll():
         return client.get(path + '/status', headers=headers).json()
     result = poll()
+    with db.connect() as conn:
+        timings = conn.connection.scalar(sa.select(Task.result).where(Task.id == task['id']))['timings_ms']
+    assert {'candidate_load', 'candidate_verify'} <= timings.keys()
+    assert 'face_matching' not in timings
+    assert 'timings_ms' not in result
     assert result['faces'] == [] and not result['duplicates_incomplete']
     assert [item['image_id'] for item in result['duplicates']] == [exact, crop]
     first, second = result['duplicates']

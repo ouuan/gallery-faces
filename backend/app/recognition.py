@@ -222,7 +222,26 @@ def public_duplicates(db, matches):
     return list(groups.values())
 
 
-def find_duplicates(path, task_id, deadline):
+class StepTimings:
+    """Time consecutive worker steps, accumulating repeated faces and candidates."""
+
+    def __init__(self):
+        self.elapsed = {}
+        self.current = None
+
+    def step(self, name):
+        now = time.monotonic_ns()
+        if self.current is not None:
+            self.elapsed[self.current] = self.elapsed.get(self.current, 0) + now - self.started
+        self.current = name
+        self.started = now
+
+    def finish(self):
+        self.step(None)
+        return {name: round(ns / 1_000_000, 3) for name, ns in self.elapsed.items()}
+
+
+def find_duplicates(path, task_id, deadline, *, step=lambda name: None):
     from .worker import cancelled
 
     matches = []
@@ -235,6 +254,7 @@ def find_duplicates(path, task_id, deadline):
         return time.monotonic() >= deadline
 
     try:
+        step('exact_match')
         digest = storage.file_hash(path)
         with storage.connect() as db:
             exact = db.connection.scalar(sa.select(Photo.id).where(Photo.sha256 == digest, public_image(Photo)))
@@ -242,11 +262,13 @@ def find_duplicates(path, task_id, deadline):
             matches.append(dict(image_id=exact, ssim=1., alignment=[1, 0, 0, 1, 0, 0]))
         if expired():
             return matches, True
+        step('image_features')
         pixels = duplicate_index.decode(path)
         descriptor = duplicate_vision.extract(pixels)
         image_hash = phash(path)
         if expired():
             return matches, True
+        step('candidate_search')
         with storage.connect() as db:
             ids = duplicate_index.retrieve(db, image_hash, descriptor, exclude=exact, visibility=public_image(Photo))
             rows = db.execute(sa.select(Photo).where(Photo.id.in_(ids), public_image(Photo)).order_by(Photo.id)).fetchall()
@@ -256,8 +278,10 @@ def find_duplicates(path, task_id, deadline):
                 break
             try:
                 # A visitor search must not trigger remote restores or write index entries.
+                step('candidate_load')
                 other = duplicate_index.pixels(row, local=True)
                 features = duplicate_index.features(row, image=other, persist=False)
+                step('candidate_verify')
                 match = duplicate_vision.verify(pixels, other, descriptor, features, similarity_only=True)
             except (OSError, ValueError, cv2.error, zlib.error):
                 incomplete = True
@@ -273,7 +297,8 @@ def find_duplicates(path, task_id, deadline):
     return matches, incomplete
 
 
-def run(task_id, person_ids):
+def run(task_id, person_ids, step):
+    step('references')
     deadline = time.monotonic() + 60
     def stopped():
         if time.monotonic() >= deadline:
@@ -290,6 +315,7 @@ def run(task_id, person_ids):
         threshold = float(storage.settings(db)['detection_threshold'])
     path = directory(digest)
     try:
+        step('image_info')
         with Image.open(path / 'input') as image:
             width, height = image.size
             if image.getexif().get(274) in (5, 6, 7, 8):
@@ -297,10 +323,17 @@ def run(task_id, person_ids):
         names = {row['person_id']: row['name'] for row in refs}
         faces = []
         portraits = {}
-        for box, embedding in Vision().detect(path / 'input', cancel=stopped, threshold=threshold):
+        step('models')
+        vision = Vision()
+        step('face_detection')
+        detected = vision.detect(path / 'input', cancel=stopped, threshold=threshold,
+                                 on_features=lambda: step('face_features'))
+        for box, embedding in detected:
+            step('face_matching')
             ranked = candidates(embedding, refs, with_reference=True)
             winner = ranked[0]['reference_id'] if ranked else None
             if winner is not None and winner not in portraits:
+                step('portraits')
                 from .main import MediaRead, reference_crop
                 try:
                     with MediaRead() as reads:
@@ -315,7 +348,8 @@ def run(task_id, person_ids):
                 raise DetectionCancelled()
         if stopped():
             raise DetectionCancelled()
-        duplicates, incomplete = find_duplicates(path / 'input', task_id, deadline)
+        duplicates, incomplete = find_duplicates(path / 'input', task_id, deadline, step=step)
+        step('result_write')
         result = dict(faces=faces, duplicates=duplicates, duplicates_incomplete=incomplete)
         (path / 'result').write_text(json.dumps(result, allow_nan=False))
     finally:

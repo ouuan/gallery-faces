@@ -9,7 +9,7 @@ export interface TaskRecord {
   retry_info?: { count: number; task_ids: number[] } | null;
   download_accounts: { platform: string; id: number | null; alias: string | null }[];
   payload: { platform?: string; source?: string; username?: string; url?: string; directory?: string; start?: string; end?: string; hashtags?: string[]; scope?: Partial<FeedScope>; mode?: string; refresh_all?: boolean; below_threshold?: number };
-  result: { imported?: number; skipped_existing?: number; skipped_trashed?: number; restored?: number; failed?: number; space_skipped?: number; low_water?: boolean };
+  result: { timings_ms?: Record<string, number>; imported?: number; skipped_existing?: number; skipped_trashed?: number; restored?: number; failed?: number; space_skipped?: number; low_water?: boolean };
   done: number; total: number; speed: number; rounds?: number; cancel_requested?: number;
   created_at?: string; started_at?: string | null; round_started_at?: string | null; finished_at?: string; error?: string;
   elapsed_seconds?: number | null; round_seconds?: number | null;
@@ -28,6 +28,32 @@ defineEmits<{ action: [id: number, action: 'cancel' | 'retry'] }>();
 const expanded = ref<number | null>(null);
 const expandedScope = computed(() => describeScope(props.tasks.find(task => task.id === expanded.value)?.payload.scope));
 const finishLabels: Record<string, string> = { done: '完成时间', failed: '失败时间', cancelled: '取消时间' };
+const faceSteps = {
+  references: '加载参考数据', image_info: '读取图片信息', models: '准备模型', face_detection: '检测人脸',
+  face_features: '提取人脸特征', face_matching: '匹配人物', portraits: '读取参考头像',
+};
+const duplicateSteps = {
+  exact_match: '匹配相同文件', image_features: '提取图片特征', candidate_search: '检索候选图片',
+  candidate_load: '加载候选图片及特征', candidate_verify: '比对相似度',
+};
+const stepLabels = { ...faceSteps, ...duplicateSteps, result_write: '写入结果' };
+function milliseconds(ms: number) {
+  if (ms < 1) return '<1 毫秒';
+  return ms < 1000 ? `${Math.round(ms)} 毫秒` : `${(ms / 1000).toFixed(2)} 秒`;
+}
+function totalTime(times: Record<string, number>) {
+  return milliseconds(Object.values(times).reduce((sum, ms) => sum + ms, 0));
+}
+function recognitionSteps(task: TaskRecord) {
+  const times = task.result.timings_ms;
+  if (task.kind !== 'recognition' || !times) return [];
+  const steps = Object.entries(stepLabels).flatMap(([key, label]) =>
+    times[key] == null ? [] : [{ label, ms: times[key] }]);
+  if (task.started_at && task.created_at) {
+    steps.unshift({ label: '排队等待', ms: Date.parse(task.started_at) - Date.parse(task.created_at) });
+  }
+  return steps;
+}
 function title(task: TaskRecord) {
   if (task.kind === 'rematch' && !task.payload.refresh_all && task.payload.below_threshold != null) return '重新匹配低于阈值的图片';
   return taskSubtypeLabels[task.subtype] || taskSubtypeLabels[task.kind] || task.kind;
@@ -44,6 +70,7 @@ function stage(task: TaskRecord) {
   return parts.join(' · ');
 }
 function progress(task: TaskRecord) {
+  if (task.kind === 'recognition') return '';
   if (task.kind === 'credential_test') return task.status === 'done' ? '可在账号管理查看结果' : '';
   const unit = task.kind === 'rematch' ? '个人脸' : '张';
   if (task.total > 0) return `${task.done} / ${task.total} ${unit}`;
@@ -51,6 +78,14 @@ function progress(task: TaskRecord) {
   return '';
 }
 function outcome(task: TaskRecord) {
+  if (task.kind === 'recognition' && task.result.timings_ms) {
+    const times = task.result.timings_ms;
+    const summary = (label: string, steps: Record<string, string>) => {
+      const values = Object.keys(steps).filter(key => times[key] != null).map(key => times[key]);
+      return values.length ? `${label} ${milliseconds(values.reduce((sum, ms) => sum + ms))}` : '';
+    };
+    return [summary('人脸', faceSteps), summary('查重', duplicateSteps)].filter(Boolean).join(' · ');
+  }
   if (task.subtype === 'cache_restore') {
     const { restored = 0, failed = 0, space_skipped = 0, low_water } = task.result;
     return [`已恢复 ${restored} 张`, ...(failed ? [`失败 ${failed} 张`] : []), ...(space_skipped ? [`空间不足跳过 ${space_skipped} 张`] : []), ...(low_water ? ['已达到低水位'] : [])].join(' · ');
@@ -90,7 +125,8 @@ function duration(seconds: number) {
         </td>
         <td class="runtime" :title="task.round_started_at ? `第 ${task.rounds} 轮开始：${dateLabel(task.round_started_at)}` : task.started_at ? `任务开始：${dateLabel(task.started_at)}` : undefined">
           <span v-if="task.round_seconds != null">本轮 {{ duration(task.round_seconds) }}</span>
-          <span v-if="task.elapsed_seconds != null && (task.round_seconds == null || (task.rounds || 0) > 1)" :class="{ secondary: task.round_seconds != null }">{{ task.rounds && task.rounds > 1 ? '累计' : '已运行' }} {{ duration(task.elapsed_seconds) }}</span>
+          <span v-if="task.kind === 'recognition' && task.result.timings_ms">用时 {{ totalTime(task.result.timings_ms) }}</span>
+          <span v-else-if="task.elapsed_seconds != null && (task.round_seconds == null || (task.rounds || 0) > 1)" :class="{ secondary: task.round_seconds != null }">{{ task.rounds && task.rounds > 1 ? '累计' : '已运行' }} {{ duration(task.elapsed_seconds) }}</span>
         </td>
         <td class="summary">
           <span>{{ outcome(task) || progress(task) }}</span>
@@ -117,8 +153,13 @@ function duration(seconds: number) {
             <span v-if="task.started_at">任务开始：<time :datetime="task.started_at">{{ dateLabel(task.started_at) }}</time></span>
             <span v-if="task.round_started_at">第 {{ task.rounds }} 轮开始：<time :datetime="task.round_started_at">{{ dateLabel(task.round_started_at) }}</time></span>
             <span v-if="task.finished_at && finishLabels[task.status]">{{ finishLabels[task.status] }}：<time :datetime="task.finished_at">{{ dateLabel(task.finished_at) }}</time></span>
-          <span v-if="task.kind === 'recognition' && 'network' in task.payload">网络标识：{{ task.payload.network }}</span>
           </div>
+          <dl v-if="task.kind === 'recognition' && task.result.timings_ms" class="timings" aria-label="各步骤用时">
+            <div v-for="step in recognitionSteps(task)" :key="step.label">
+              <dt>{{ step.label }}</dt><dd>{{ milliseconds(step.ms) }}</dd>
+            </div>
+          </dl>
+          <span v-if="task.kind === 'recognition' && 'network' in task.payload">网络标识：{{ task.payload.network }}</span>
           <div class="facts">
             <span v-if="progress(task)">进度：{{ progress(task) }}</span>
             <span v-if="task.result.skipped_existing">跳过已收录 {{ task.result.skipped_existing }} 张</span>
@@ -155,6 +196,10 @@ small { @apply ms-1 whitespace-nowrap; }
 .detail { display: grid; gap: 4px; overflow-wrap: anywhere; font-size: 13px; }
 .facts { @apply flex flex-wrap gap-y-1 gap-x-5; }
 .facts:empty { display: none; }
+.timings { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 4px 28px; margin: 6px 0; }
+.timings div { display: flex; justify-content: space-between; gap: 8px; }
+.timings dt { color: var(--muted); }
+.timings dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
 @screen lt-md {
   .task-table, tbody { display: block; }
   thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }

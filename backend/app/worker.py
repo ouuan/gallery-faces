@@ -664,6 +664,7 @@ def execute(task):
     if uses_download_round(task):
         execute_download(task)
         return True
+    finish = sa.update(model.Task).where(model.Task.id == task['id']).values(finished_at=sa.func.statement_timestamp())
     try:
         if cancelled(task["id"]):
             raise DetectionCancelled()
@@ -671,8 +672,12 @@ def execute(task):
             rematch(task)
             return True
         if task['kind'] == 'recognition':
-            from .recognition import run
-            run(task['id'], task['payload'].get('person_ids'))
+            from .recognition import StepTimings, run
+            timings = StepTimings()
+            try:
+                run(task['id'], task['payload'].get('person_ids'), timings.step)
+            finally:
+                finish = finish.values(result=model.Task.result.concat({'timings_ms': timings.finish()}))
         elif task["kind"] == "detect":
             detect(task)
         elif task["kind"] == "restore":
@@ -688,13 +693,10 @@ def execute(task):
             import_task(task)
         with connect(True) as db:
             db.execute(
-                sa.update(model.Task)
-                .values(
+                finish.values(
                     status=sa.case((model.Task.cancel_requested.is_(True), 'cancelled'), else_='done'),
-                    finished_at=sa.func.statement_timestamp(),
                     stage=sa.case((model.Task.cancel_requested.is_(True), '已取消'), else_='已完成'),
-                )
-                .where(model.Task.id == task['id']),
+                ),
             )
     except download_accounts.AccountPaused as paused:
         with connect(True) as db:
@@ -706,17 +708,13 @@ def execute(task):
             )
     except DetectionCancelled:
         with connect(True) as db:
-            db.execute(
-                sa.update(model.Task).values(status='cancelled', finished_at=sa.func.statement_timestamp(), stage='已取消').where(model.Task.id == task['id']),
-            )
+            db.execute(finish.values(status='cancelled', stage='已取消'))
     except Exception as error:
         with connect(True) as db:
             message = (
                 str(error) if isinstance(error, ValueError) else type(error).__name__
             )
-            db.execute(
-                sa.update(model.Task).values(status='failed', finished_at=sa.func.statement_timestamp(), stage='处理失败', error=message).where(model.Task.id == task['id']),
-            )
+            db.execute(finish.values(status='failed', stage='处理失败', error=message))
             if task["kind"] == "detect":
                 db.execute(
                     sa.update(model.Image).values(detection='failed', error=message).where(model.Image.id == task['image_id']),

@@ -1,5 +1,39 @@
 import { test, expect } from "@playwright/test";
 
+test('public recognition shows worker timings separately from queue time', async ({ page }) => {
+  const task = {
+    kind: 'recognition', subtype: 'recognition', tier: 'interactive', status: 'done', stage: '已完成',
+    payload: { network: 'a'.repeat(64) }, download_accounts: [], done: 0, total: 0, speed: 0,
+    created_at: '2026-01-01T00:00:00Z', started_at: '2026-01-01T00:00:02Z', elapsed_seconds: 1,
+  };
+  const items = [
+    { ...task, id: 3, result: { timings_ms: {
+      candidate_verify: 1100, face_detection: 200, image_info: 0.2, candidate_search: 100, result_write: 10,
+    } } },
+    { ...task, id: 2, status: 'failed', error: '识别计算超时', result: { timings_ms: { models: 250 } } },
+    { ...task, id: 1, result: {} },
+  ];
+  await page.route('**/api/v1/**', route => route.fulfill({
+    json: new URL(route.request().url()).pathname.endsWith('/tasks') ? { items, total: 3, page: 1 } : [],
+  }));
+  await page.goto('/admin/import');
+  const rows = page.locator('.task-table tbody');
+  await expect(rows.first()).toContainText('用时 1.41 秒');
+  await expect(rows.first()).toContainText('人脸 200 毫秒 · 查重 1.20 秒');
+  await rows.first().getByRole('button').click();
+  const steps = page.getByLabel('各步骤用时');
+  await expect(steps.locator('dt')).toHaveText(['排队等待', '读取图片信息', '检测人脸', '检索候选图片', '比对相似度', '写入结果']);
+  await expect(steps.locator('dd')).toHaveText(['2.00 秒', '<1 毫秒', '200 毫秒', '100 毫秒', '1.10 秒', '10 毫秒']);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(steps).toBeVisible();
+  expect(await steps.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth)).toBe(true);
+  await rows.nth(1).getByRole('button').click();
+  await expect(steps.locator('dt')).toHaveText(['排队等待', '准备模型']);
+  await rows.last().getByRole('button').click();
+  await expect(steps).toHaveCount(0);
+  await expect(rows.last()).toContainText('已运行 1 秒');
+});
+
 test("task filters combine multiple values and survive polling, actions, errors and import", async ({ page }) => {
   const tasks = Array.from({ length: 85 }, (_, i) => ({
     id: 85 - i, kind: i % 2 ? "download" : "import", subtype: i % 2 ? 'account' : 'import', tier: 'bulk', imported: i % 4, payload: {}, result: {}, download_accounts: [],

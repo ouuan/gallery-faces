@@ -275,7 +275,7 @@ class Vision:
         validate_embedding(vector.tobytes())
         return (vector / np.linalg.norm(vector)).astype(np.float32).tobytes()
 
-    def detect(self, path, mode="auto", cancel=None, threshold=0.5):
+    def detect(self, path, mode="auto", cancel=None, threshold=0.5, *, on_features=None):
         if not 0 <= threshold <= 1:
             raise ValueError("人脸检测阈值必须在 0 到 1 之间")
         if mode not in ("auto", "highres"):
@@ -293,6 +293,8 @@ class Vision:
                 check_cancel(cancel)
                 highres = self._detect(image, 1280, threshold)
                 faces = merge_faces(highres, faces)
+        if faces and on_features:
+            on_features()
         result = []
         for box, points, *_ in faces:
             check_cancel(cancel)
