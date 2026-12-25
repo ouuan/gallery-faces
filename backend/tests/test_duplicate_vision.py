@@ -793,3 +793,35 @@ def test_crop_rechecks_sampling_at_each_strict_difference():
     assert duplicate_vision.verify(photo, other, first, duplicate_vision.extract(other)).tags == ['crop']
     cv2.putText(other, 'x', (600, 600), cv2.FONT_HERSHEY_SIMPLEX, .4, (255, 255, 255), 2)
     assert duplicate_vision.verify(photo, other, first, duplicate_vision.extract(other)).tags != ['crop']
+
+
+@pytest.mark.parametrize('kind', ['deduplicate', 'duplicate_recheck'])
+@pytest.mark.parametrize('count,unavailable', [(2, False), (1, False), (1, True)])
+def test_running_duplicate_task_cancellation(client, tmp_path, monkeypatch, kind, count, unavailable):
+    path = tmp_path / 'input.png'
+    Image.new('RGB', (32, 24), 'red').save(path)
+    first = importer.import_file(path, {'category': 'twitter', 'tweet_id': '1', 'num': 1,
+                                        'user': {'name': 'alice'}})
+    with db.connect(True) as conn:
+        others = [image(conn) for _ in range(count)]
+        if kind == 'duplicate_recheck':
+            for other in others:
+                fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)',
+                            (first, other, duplicate_vision.VERSION))
+    task = worker.claim((kind,))
+    calls = []
+
+    def compare(a, b, *args, **kwargs):
+        calls.append((a, b))
+        assert client.post(f"/api/v1/admin/tasks/{task['id']}/cancel").is_success
+        if unavailable:
+            raise FileNotFoundError(b)
+
+    monkeypatch.setattr(duplicate_index, 'candidates', lambda *args: others)
+    monkeypatch.setattr(importer, 'consider_pair', compare)
+    worker.execute(task)
+    assert calls == [(first, others[0])]
+    with db.connect() as conn:
+        row = fixture_sql(conn, 'SELECT status,finished_at,download_after FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert row['status'] == 'cancelled' and row['finished_at'] and row['download_after'] is None
+    assert worker.claim((kind,)) is None

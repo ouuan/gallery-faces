@@ -33,7 +33,7 @@ from .vision import (
 )
 from .importer import EXTENSIONS, import_file, safe_directory
 from .download_round import KINDS as DOWNLOAD_KINDS, ROUND_SECONDS, EMPTY_RESULT, STALL_LIMIT, RoundProgress, YieldRound, cleanup_ready, item_error_summary
-from .task_queue import priority
+from .task_queue import finish_compute_round, priority
 
 
 def rematch(task):
@@ -498,14 +498,11 @@ def uses_download_round(task):
 
 def importer_deduplicate(task):
     from .importer import deduplicate
-    complete = deduplicate(task['image_id'], local=task['tier'] == 'maintenance')
-    if not complete:
-        with connect(True) as db:
-            db.execute(sa.update(model.Task).where(model.Task.id == task['id']).values(
-                status='queued', stage='等待查重补查', download_after=sa.func.statement_timestamp() + sa.text("interval '1 hour'"),
-                finished_at=None, done=0, total=1,
-            ))
-    return complete
+    complete = deduplicate(task['image_id'], local=task['tier'] == 'maintenance', cancel=lambda: cancelled(task['id']))
+    with connect(True) as db:
+        finish_compute_round(db, task['id'], status='done' if complete else 'queued',
+                             stage='已完成' if complete else '等待查重补查', done=int(complete), total=1,
+                             download_after=None if complete else sa.func.statement_timestamp() + timedelta(hours=1))
 
 
 def claim(kinds=("recognition", "deduplicate", "detect", "rematch", "duplicate_recheck", "import", "download", "restore", "monitor", "avatar", "credential_test")):
@@ -689,14 +686,11 @@ def execute(task):
             rematch(task)
             return True
         if task["kind"] == "deduplicate":
-            complete = importer_deduplicate(task)
-            if complete:
-                with connect(True) as db:
-                    db.execute(finish.values(status='done', stage='已完成', done=1, total=1))
+            importer_deduplicate(task)
             return True
         if task["kind"] == "duplicate_recheck":
             from .duplicate_backfill import execute_recheck_task
-            execute_recheck_task(task)
+            execute_recheck_task(task, cancel=lambda: cancelled(task['id']))
             return True
         if task['kind'] == 'recognition':
             from .duplicate_stats import DuplicateStats
@@ -747,7 +741,10 @@ def execute(task):
             message = (
                 str(error) if isinstance(error, ValueError) else type(error).__name__
             )
-            db.execute(finish.values(status='failed', stage='处理失败', error=message))
+            if task['kind'] in ('deduplicate', 'duplicate_recheck'):
+                finish_compute_round(db, task['id'], status='failed', stage='处理失败', error=message)
+            else:
+                db.execute(finish.values(status='failed', stage='处理失败', error=message))
             if task["kind"] == "detect":
                 db.execute(
                     sa.update(model.Image).values(detection='failed', error=message).where(model.Image.id == task['image_id']),

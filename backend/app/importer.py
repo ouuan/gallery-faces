@@ -15,7 +15,7 @@ from . import schema as model
 from .upserts import replace_on_conflict
 from .db import DATA, IMPORT, connect, settings, file_hash
 from . import db as storage, thumbnails
-from .vision import phash
+from .vision import phash, check_cancel
 from .media_cache import Unavailable, stamp
 from . import duplicate_alignment, duplicate_index, duplicate_vision
 from .metadata import metadata, validate_url, source_image, save_source, in_date_range, publisher_blocked
@@ -424,7 +424,7 @@ def consider_pair(first, second, config, *, local=False, cached=None):
             return
 
 
-def deduplicate(image_id, *, local=False):
+def deduplicate(image_id, *, local=False, cancel=None):
     with connect() as db:
         current = db.execute(sa.select(model.Image).where(model.Image.id == image_id, model.Image.hidden.is_(False))).fetchone()
         if not current:
@@ -458,6 +458,7 @@ def deduplicate(image_id, *, local=False):
             )
     complete = True
     for other in sorted(others):
+        check_cancel(cancel)
         try:
             consider_pair(image_id, other, config, local=local, cached={image_id: (pixels, descriptor)})
         except (FileNotFoundError, Unavailable):

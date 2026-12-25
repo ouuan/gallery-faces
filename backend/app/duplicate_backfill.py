@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 from . import schema as model
 from . import db as storage, importer
 from .media_cache import Unavailable
+from .task_queue import finish_compute_round
 from .duplicate_vision import VERSION, rect_matrix
 
 
@@ -33,26 +34,26 @@ def ensure_recheck_task(db):
     return created or db.execute(current_recheck()).fetchone()['id']
 
 
-def execute_recheck_task(task):
+def execute_recheck_task(task, *, cancel):
     for _ in range(8):
-        if not recheck_step():
+        if cancel() or not recheck_step():
             break
     with storage.connect(True) as db:
         progress = recheck_progress(db)
         completed = max(0, progress['total'] - progress['pending'] - progress['deferred'])
         if progress['pending'] == 0 and progress['deferred'] == 0:
-            db.execute(sa.update(model.Task).where(model.Task.id == task['id']).values(
+            finish_compute_round(db, task['id'],
                 status='done', stage='已完成', done=completed, total=progress['total'],
-                finished_at=sa.func.statement_timestamp(), result={'completed': completed},
-            ))
+                result={'completed': completed},
+            )
         else:
             waiting = progress['pending'] == 0
             retry_at = sa.select(sa.func.min(jobs.retry_at)).where(jobs.version == VERSION).scalar_subquery()
-            db.execute(sa.update(model.Task).where(model.Task.id == task['id']).values(
+            finish_compute_round(db, task['id'],
                 status='queued', stage='等待复查重试' if waiting else '继续复查',
-                done=completed, total=progress['total'], finished_at=None,
+                done=completed, total=progress['total'],
                 download_after=retry_at if waiting else None,
-            ))
+            )
 
 
 def recheck_progress(db):
