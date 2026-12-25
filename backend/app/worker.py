@@ -575,6 +575,7 @@ def claim(kinds=("recognition", "deduplicate", "detect", "rematch", "duplicate_r
                 status='running',
                 runtime_seconds=sa.case((model.Task.started_at.is_(None), 0), else_=model.Task.runtime_seconds),
                 started_at=sa.func.coalesce(model.Task.started_at, sa.func.statement_timestamp()),
+                round_started_at=sa.func.statement_timestamp() if task['kind'] in ('deduplicate', 'duplicate_recheck') else None,
                 finished_at=None,
                 stage='检测人脸' if task['kind'] == 'detect' else '开始处理',
                 done=task['done'] if task['kind'] == 'duplicate_recheck' else 0,

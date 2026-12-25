@@ -103,6 +103,22 @@ def test_round_start_advances_independently(client, ready_accounts):
     assert row['elapsed_seconds'] == paused['elapsed_seconds'] + row['round_seconds']
 
 
+@pytest.mark.parametrize('kind', ['deduplicate', 'duplicate_recheck'])
+def test_duplicate_rounds_exclude_queue_time(client, kind):
+    from app.duplicate_vision import VERSION
+    with db.connect(True) as conn:
+        fixture_sql(conn, """INSERT INTO tasks(kind,payload,started_at,round_started_at,runtime_seconds)
+                    VALUES(%s,jsonb_build_object('version',%s),now()-interval '2 hours',now()-interval '1 hour',15)""",
+                    (kind, VERSION))
+    task = worker.claim((kind,))
+    running = record(client)
+    assert running['round_started_at'] > running['started_at']
+    assert running['elapsed_seconds'] == 15 + running['round_seconds']
+    with db.connect(True) as conn:
+        fixture_sql(conn, "UPDATE tasks SET status='done' WHERE id=%s", (task['id'],))
+    assert 15 <= record(client)['elapsed_seconds'] < 30
+
+
 def test_directory_task_has_no_round_time(client):
     with db.connect(True) as conn:
         fixture_sql(conn, "INSERT INTO tasks(kind) VALUES('import')")
