@@ -9,6 +9,9 @@ test('public recognition shows worker timings separately from queue time', async
   const items = [
     { ...task, id: 3, result: { timings_ms: {
       candidate_verify: 1100, face_detection: 200, image_info: 0.2, candidate_search: 100, result_write: 10,
+    }, duplicate_stats: {
+      counts: { phash: 3, visual_words: 12, candidates: 13, verified: 12, missing_features: 0 },
+      timings_ms: { phash: 25, visual_words: 70, registration: 75, ssim: 853 },
     } } },
     { ...task, id: 2, status: 'failed', error: '识别计算超时', result: { timings_ms: { models: 250 } } },
     { ...task, id: 1, result: {} },
@@ -24,10 +27,18 @@ test('public recognition shows worker timings separately from queue time', async
   const steps = page.getByLabel('各步骤用时');
   await expect(steps.locator('dt')).toHaveText(['排队等待', '读取图片信息', '检测人脸', '检索候选图片', '比对相似度', '写入结果']);
   await expect(steps.locator('dd')).toHaveText(['2.00 秒', '<1 毫秒', '200 毫秒', '100 毫秒', '1.10 秒', '10 毫秒']);
+  const details = page.getByRole('region', { name: '查重明细' });
+  await expect(details).toContainText('去重后候选 13 张');
+  await expect(details).toContainText('已比对 12 张');
+  await expect(details).toContainText('缺失特征 0 张');
+  await expect(details.locator('dt')).toHaveText(['pHash 检索', '视觉词检索', 'SIFT 配准', 'SSIM 计算']);
+  await expect(details.locator('dd')).toHaveText(['3 张 · 25 毫秒', '12 张 · 70 毫秒', '75 毫秒', '853 毫秒']);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(steps).toBeVisible();
   expect(await steps.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await details.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth)).toBe(true);
   await rows.nth(1).getByRole('button').click();
+  await expect(details).toHaveCount(0);
   await expect(steps.locator('dt')).toHaveText(['排队等待', '准备模型']);
   await rows.last().getByRole('button').click();
   await expect(steps).toHaveCount(0);

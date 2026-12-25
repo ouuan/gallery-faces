@@ -11,7 +11,7 @@ import sqlalchemy as sa
 
 from . import schema as model
 from .upserts import replace_on_conflict
-from . import db as storage, media_cache
+from . import db as storage, duplicate_stats, media_cache
 from .duplicate_vision import FEATURE_SIDE, FEATURE_VERSION, Features, PHASH_CANDIDATE_DISTANCE, POINTS_PER_CELL, extract
 from .schema import DuplicateWordList
 
@@ -80,6 +80,16 @@ def decode(path):
         return np.asarray(oriented.convert('RGB'))
 
 
+@duplicate_stats.measure('file_read')
+def open_candidate(path):
+    return path.open('rb')
+
+
+@duplicate_stats.measure('file_read')
+def matches_hash(handle, digest):
+    return hashlib.file_digest(handle, 'sha256').hexdigest() == digest
+
+
 def pixels(row, local):
     if not local:
         with media_cache.asset(row, 'image', descriptor=True) as path:
@@ -87,11 +97,11 @@ def pixels(row, local):
     display = media_cache.asset_path(row, 'image')
     if display:
         try:
-            with display.open('rb') as handle:
+            with open_candidate(display) as handle:
                 physical = media_cache.physical_variant(row, 'image')
-                if not row[physical + '_evicted'] or hashlib.file_digest(handle, 'sha256').hexdigest() == row['image_sha256']:
+                if not row[physical + '_evicted'] or matches_hash(handle, row['image_sha256']):
                     handle.seek(0)
-                    return decode(handle)
+                    return duplicate_stats.decode_candidate(handle, decode)
         except OSError:
             pass
     original = media_cache.asset_path(row, 'original')
@@ -100,10 +110,10 @@ def pixels(row, local):
     for path in paths:
         try:
             if path:
-                with path.open('rb') as handle:
-                    if hashlib.file_digest(handle, 'sha256').hexdigest() == row['sha256']:
+                with open_candidate(path) as handle:
+                    if matches_hash(handle, row['sha256']):
                         handle.seek(0)
-                        return decode(handle)
+                        return duplicate_stats.decode_candidate(handle, decode)
         except OSError:
             continue
     raise FileNotFoundError(row['id'])
@@ -117,11 +127,14 @@ def load_features(saved):
 
 
 def features(row, *, local=False, image=None, persist=True):
-    with storage.connect() as db:
+    with duplicate_stats.measure('feature_query'), storage.connect() as db:
         saved = db.execute(sa.select(model.DuplicateFeature).where(model.DuplicateFeature.image_id == row['id'], model.DuplicateFeature.version == FEATURE_VERSION)).fetchone()
     if saved:
-        return load_features(saved)
-    result = extract(image if image is not None else pixels(row, local))
+        with duplicate_stats.measure('feature_decode'):
+            return load_features(saved)
+    duplicate_stats.count('missing_features')
+    with duplicate_stats.measure('feature_extract'):
+        result = extract(image if image is not None else pixels(row, local))
     if not persist:
         return result
     words = result.words()
@@ -179,7 +192,20 @@ def candidates(db, row, descriptor):
 
 
 def retrieve(db, phash, descriptor, *, exclude=None, visibility=None):
-    found = hash_candidates(db, (phash, descriptor.trimmed_hash))
+    with duplicate_stats.measure('phash'):
+        found = hash_candidates(db, (phash, descriptor.trimmed_hash))
+        found.discard(exclude)
+        if visibility is not None and found:
+            found = set(db.connection.scalars(sa.select(model.Image.id).where(model.Image.id.in_(found), visibility)))
+    duplicate_stats.count('phash', len(found))
+    with duplicate_stats.measure('visual_words'):
+        words = word_candidates(db, descriptor, exclude, visibility)
+    duplicate_stats.count('visual_words', len(words))
+    return sorted(found | words)
+
+
+def word_candidates(db, descriptor, exclude, visibility):
+    found = set()
     votes = sa.text('''WITH postings AS MATERIALIZED (
         SELECT ARRAY(SELECT image_id FROM duplicate_word_lists WHERE words @> ARRAY[word] LIMIT 257) AS ids
         FROM unnest(CAST(:words AS integer[])) word)
@@ -191,13 +217,10 @@ def retrieve(db, phash, descriptor, *, exclude=None, visibility=None):
              .where(~model.Image.hidden).order_by(votes.c.score.desc(), votes.c.image_id).limit(50))
     if exclude is not None:
         query = query.where(votes.c.image_id != exclude)
-        found.discard(exclude)
     if visibility is not None:
         query = query.where(visibility)
-        if found:
-            found = set(db.connection.scalars(sa.select(model.Image.id).where(model.Image.id.in_(found), visibility)))
     for mirrored in (False, True):
         words = descriptor.words(mirrored=mirrored)
         if words:
             found.update(item[0] for item in db.execute(query, {'words': words}))
-    return sorted(found)
+    return found

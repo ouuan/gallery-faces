@@ -672,12 +672,18 @@ def execute(task):
             rematch(task)
             return True
         if task['kind'] == 'recognition':
+            from .duplicate_stats import DuplicateStats
             from .recognition import StepTimings, run
             timings = StepTimings()
+            stats = DuplicateStats()
             try:
-                run(task['id'], task['payload'].get('person_ids'), timings.step)
+                with stats.collect():
+                    run(task['id'], task['payload'].get('person_ids'), timings.step)
             finally:
-                finish = finish.values(result=model.Task.result.concat({'timings_ms': timings.finish()}))
+                result = {'timings_ms': timings.finish()}
+                if stats.elapsed or stats.counts:
+                    result['duplicate_stats'] = stats.result()
+                finish = finish.values(result=model.Task.result.concat(result))
         elif task["kind"] == "detect":
             detect(task)
         elif task["kind"] == "restore":

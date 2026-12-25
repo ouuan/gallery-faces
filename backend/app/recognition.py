@@ -20,7 +20,7 @@ from fastapi.concurrency import run_in_threadpool
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import db as storage, duplicate_index, duplicate_vision, social
+from . import db as storage, duplicate_index, duplicate_stats, duplicate_vision, social
 from .representatives import public_image
 from .request_guard import client_key
 from .schema import Image as Photo, Person, Post, PrivateConfig, RecognitionClaim as Claim, ReferenceImage, Source, Task
@@ -272,6 +272,9 @@ def find_duplicates(path, task_id, deadline, *, step=lambda name: None):
         with storage.connect() as db:
             ids = duplicate_index.retrieve(db, image_hash, descriptor, exclude=exact, visibility=public_image(Photo))
             rows = db.execute(sa.select(Photo).where(Photo.id.in_(ids), public_image(Photo)).order_by(Photo.id)).fetchall()
+        duplicate_stats.count('candidates', len(rows))
+        duplicate_stats.count('verified', 0)
+        duplicate_stats.count('missing_features', 0)
         for row in rows:
             if expired():
                 incomplete = True
@@ -283,6 +286,7 @@ def find_duplicates(path, task_id, deadline, *, step=lambda name: None):
                 features = duplicate_index.features(row, image=other, persist=False)
                 step('candidate_verify')
                 match = duplicate_vision.verify(pixels, other, descriptor, features, similarity_only=True)
+                duplicate_stats.count('verified')
             except (OSError, ValueError, cv2.error, zlib.error):
                 incomplete = True
                 continue

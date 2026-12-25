@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 from PIL import Image
 
-from app import db, recognition, worker
+from app import db, duplicate_stats, recognition, worker
 from app.schema import Person, RecognitionClaim, ReferenceImage, Task
 from test_workflows import client
 
@@ -55,6 +55,9 @@ def test_submit_poll_cleanup(client, monkeypatch, tmp_path):
     recognition.sweep()
     assert not list((tmp_path/'recognition-tmp').iterdir())
     history = client.get('/api/v1/admin/tasks?kind=recognition').json()['items'][0]
+    stats = history['result']['duplicate_stats']
+    assert stats['counts'] == dict(phash=0, visual_words=0, candidates=0, verified=0, missing_features=0)
+    assert set(stats['timings_ms']) == {'phash', 'visual_words'}
     timings = history['result']['timings_ms']
     assert set(timings) == {'references', 'image_info', 'models', 'face_detection', 'face_features',
                             'face_matching', 'exact_match', 'image_features', 'candidate_search', 'result_write'}
@@ -70,6 +73,15 @@ def test_step_timings_accumulate_before_rounding(monkeypatch):
     assert timings.finish() == {'candidate_load': 1.15, 'candidate_verify': 3.85}
 
 
+def test_candidate_read_time_excluded_from_decode(monkeypatch):
+    ticks = iter([0, 1, 3, 4, 7, 12])
+    monkeypatch.setattr(duplicate_stats.time, 'monotonic_ns', lambda: next(ticks) * 1_000_000)
+    stats = duplicate_stats.DuplicateStats()
+    with stats.collect():
+        assert duplicate_stats.decode_candidate(io.BytesIO(b'abc'), lambda f: f.read(1) + f.read()) == b'abc'
+    assert stats.result()['timings_ms'] == {'file_read': 5, 'image_decode': 7}
+
+
 @pytest.mark.parametrize('error,status', [(ValueError, 'failed'), (recognition.DetectionCancelled, 'cancelled')])
 def test_interrupted_timings(client, monkeypatch, error, status):
     class Detector:
@@ -81,6 +93,7 @@ def test_interrupted_timings(client, monkeypatch, error, status):
     worker.execute(worker.claim())
     history = client.get('/api/v1/admin/tasks?kind=recognition').json()['items'][0]
     assert history['status'] == status
+    assert 'duplicate_stats' not in history['result']
     assert set(history['result']['timings_ms']) == {'references', 'image_info', 'models', 'face_detection'}
 
 
@@ -201,7 +214,22 @@ def test_public_duplicates(client, monkeypatch, tmp_path):
         return client.get(path + '/status', headers=headers).json()
     result = poll()
     with db.connect() as conn:
-        timings = conn.connection.scalar(sa.select(Task.result).where(Task.id == task['id']))['timings_ms']
+        record = conn.connection.scalar(sa.select(Task.result).where(Task.id == task['id']))
+    timings = record['timings_ms']
+    stats = record['duplicate_stats']
+    assert 'duplicate_stats' not in result
+    assert stats['counts']['candidates'] == stats['counts']['verified'] == 2
+    assert stats['counts']['missing_features'] == 1
+    assert stats['counts']['visual_words'] == 2
+    assert 1 <= stats['counts']['phash'] <= 2
+    for parent, keys in {
+        'candidate_search': ['phash', 'visual_words'],
+        'candidate_load': ['file_read', 'image_decode', 'feature_query', 'feature_decode', 'feature_extract'],
+        'candidate_verify': ['registration', 'ssim'],
+    }.items():
+        values = [stats['timings_ms'][key] for key in keys]
+        assert all(value >= 0 for value in values)
+        assert sum(values) <= timings[parent] + .005
     assert {'candidate_load', 'candidate_verify'} <= timings.keys()
     assert 'face_matching' not in timings
     assert 'timings_ms' not in result

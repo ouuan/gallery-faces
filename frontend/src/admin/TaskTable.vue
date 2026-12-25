@@ -4,12 +4,16 @@ import { describeScope, type FeedScope } from './feeds/feed-scope';
 export const taskStatusLabels: Record<string, string> = {
   queued: "排队中", running: "执行中", done: "已完成", failed: "失败", cancelled: "已取消",
 };
+interface DuplicateStats {
+  counts: Record<string, number>;
+  timings_ms: Record<string, number>;
+}
 export interface TaskRecord {
   id: number; kind: string; subtype: string; tier: string; status: string; stage: string; image_id?: number;
   retry_info?: { count: number; task_ids: number[] } | null;
   download_accounts: { platform: string; id: number | null; alias: string | null }[];
   payload: { platform?: string; source?: string; username?: string; url?: string; directory?: string; start?: string; end?: string; hashtags?: string[]; scope?: Partial<FeedScope>; mode?: string; refresh_all?: boolean; below_threshold?: number };
-  result: { timings_ms?: Record<string, number>; imported?: number; skipped_existing?: number; skipped_trashed?: number; restored?: number; failed?: number; space_skipped?: number; low_water?: boolean };
+  result: { timings_ms?: Record<string, number>; duplicate_stats?: DuplicateStats; imported?: number; skipped_existing?: number; skipped_trashed?: number; restored?: number; failed?: number; space_skipped?: number; low_water?: boolean };
   done: number; total: number; speed: number; rounds?: number; cancel_requested?: number;
   created_at?: string; started_at?: string | null; round_started_at?: string | null; finished_at?: string; error?: string;
   elapsed_seconds?: number | null; round_seconds?: number | null;
@@ -37,6 +41,18 @@ const duplicateSteps = {
   candidate_load: '加载候选图片及特征', candidate_verify: '比对相似度',
 };
 const stepLabels = { ...faceSteps, ...duplicateSteps, result_write: '写入结果' };
+const duplicateDetails = {
+  phash: 'pHash 检索', visual_words: '视觉词检索', file_read: '读取候选文件', image_decode: '解码候选图片',
+  feature_query: '查询数据库特征', feature_decode: '解析已存特征', feature_extract: '重算缺失特征',
+  registration: 'SIFT 配准', ssim: 'SSIM 计算',
+};
+function searchDetails({ counts, timings_ms }: DuplicateStats) {
+  return Object.entries(duplicateDetails).flatMap(([key, label]) => {
+    if (timings_ms[key] == null) return [];
+    const count = counts[key];
+    return [{ label, value: (count == null ? '' : `${count} 张 · `) + milliseconds(timings_ms[key]) }];
+  });
+}
 function milliseconds(ms: number) {
   if (ms < 1) return '<1 毫秒';
   return ms < 1000 ? `${Math.round(ms)} 毫秒` : `${(ms / 1000).toFixed(2)} 秒`;
@@ -159,6 +175,21 @@ function duration(seconds: number) {
               <dt>{{ step.label }}</dt><dd>{{ milliseconds(step.ms) }}</dd>
             </div>
           </dl>
+          <section v-if="task.kind === 'recognition' && task.result.duplicate_stats" class="search-details" aria-label="查重明细">
+            <div class="facts">
+              <strong>查重明细</strong>
+              <template v-if="task.result.duplicate_stats.counts.candidates != null">
+                <span>去重后候选 {{ task.result.duplicate_stats.counts.candidates }} 张</span>
+                <span>已比对 {{ task.result.duplicate_stats.counts.verified }} 张</span>
+                <span>缺失特征 {{ task.result.duplicate_stats.counts.missing_features }} 张</span>
+              </template>
+            </div>
+            <dl class="timings">
+              <div v-for="item in searchDetails(task.result.duplicate_stats)" :key="item.label">
+                <dt>{{ item.label }}</dt><dd>{{ item.value }}</dd>
+              </div>
+            </dl>
+          </section>
           <span v-if="task.kind === 'recognition' && 'network' in task.payload">网络标识：{{ task.payload.network }}</span>
           <div class="facts">
             <span v-if="progress(task)">进度：{{ progress(task) }}</span>
@@ -200,6 +231,7 @@ small { @apply ms-1 whitespace-nowrap; }
 .timings div { display: flex; justify-content: space-between; gap: 8px; }
 .timings dt { color: var(--muted); }
 .timings dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.search-details { border-top: 1px solid var(--line); padding-top: 8px; }
 @screen lt-md {
   .task-table, tbody { display: block; }
   thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }

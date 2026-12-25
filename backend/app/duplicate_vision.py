@@ -4,6 +4,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from .duplicate_stats import measure
+
 
 FEATURE_VERSION = 1
 VERSION = 13
@@ -105,6 +107,7 @@ def descriptor_matches(first, second):
     return [best for best, other in pairs if best.distance < .76 * other.distance]
 
 
+@measure('registration')
 def registration(first, second, shapes):
     if min(len(first.points), len(second.points)) < 8:
         return None
@@ -158,6 +161,7 @@ def axis_geometry(source, target, shapes):
     return tuple(rect_a.tolist()), tuple(rect_b.tolist())
 
 
+@measure('ssim')
 def ssim_map(left, right):
     left = left.astype(np.float32)
     right = right.astype(np.float32)
