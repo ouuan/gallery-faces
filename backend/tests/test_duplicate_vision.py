@@ -825,3 +825,28 @@ def test_running_duplicate_task_cancellation(client, tmp_path, monkeypatch, kind
         row = fixture_sql(conn, 'SELECT status,finished_at,download_after FROM tasks WHERE id=%s', (task['id'],)).fetchone()
         assert row['status'] == 'cancelled' and row['finished_at'] and row['download_after'] is None
     assert worker.claim((kind,)) is None
+
+
+def test_backfill_status_separates_images_from_pairs(client):
+    with db.connect(True) as conn:
+        a, b, c, d = [image(conn) for _ in range(4)]
+        db.schedule_deduplication(conn, a, tier='maintenance')
+        db.schedule_deduplication(conn, b)
+        fixture_sql(conn, """UPDATE tasks SET download_after=now()+interval '1 hour' WHERE image_id=%s""", (a,))
+        fixture_sql(conn, """INSERT INTO duplicate_features(image_id,version,rect,points,descriptors)
+                    VALUES(%s,%s,'{}','',''),(%s,%s,'{}','','')""",
+                    (a, duplicate_vision.FEATURE_VERSION - 1, b, duplicate_vision.FEATURE_VERSION))
+        fixture_sql(conn, """INSERT INTO tasks(kind,image_id,status)
+                    VALUES ('deduplicate',%s,'done'),('deduplicate',%s,'cancelled')""", (c,d))
+    assert worker.claim(('deduplicate',))['image_id'] == b
+    endpoint = '/api/v1/admin/duplicates/backfill'
+    status = client.get(endpoint).json()
+    assert (status['to_index'], status['to_check'], status['deferred']) == (1, 1, 1)
+    assert status['rechecks'] == dict(total=0, completed=0, pending=0, deferred=0)
+    with db.connect() as conn:
+        fixture_sql(conn, """INSERT INTO duplicate_rechecks(a,b,version,retry_at)
+                    VALUES(%s,%s,%s,NULL),(%s,%s,%s,NULL),(%s,%s,%s,now()+interval '1 hour')""",
+                    (a,b,duplicate_vision.VERSION, a,c,duplicate_vision.VERSION, a,d,duplicate_vision.VERSION))
+    status = client.get(endpoint).json()
+    assert (status['to_index'], status['to_check'], status['deferred']) == (1, 1, 1)
+    assert status['rechecks'] == dict(total=3, completed=0, pending=2, deferred=1)

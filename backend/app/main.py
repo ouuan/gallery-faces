@@ -2847,9 +2847,19 @@ class DuplicatePage(BaseModel):
 @app.get('/api/v1/admin/duplicates/backfill')
 def duplicate_backfill_status(_: None = Depends(admin)):
     from .duplicate_backfill import recheck_progress
-    from .duplicate_vision import VERSION
+    from .duplicate_vision import FEATURE_VERSION, VERSION
     with connect(snapshot=True) as db:
         task_count = db.execute(sa.select(sa.func.count()).select_from(model.Task).where(model.Task.kind == 'duplicate_recheck')).fetchone()[0]
+        task, feature = model.Task, model.DuplicateFeature
+        images = db.execute(
+            sa.select(
+                sa.func.count().filter(feature.image_id.is_(None)).label('to_index'),
+                sa.func.count(feature.image_id).label('to_check'),
+                sa.func.count().filter(task.download_after > sa.func.statement_timestamp()).label('deferred'),
+            ).select_from(task).outerjoin(feature, sa.and_(
+                feature.image_id == task.image_id, feature.version == FEATURE_VERSION,
+            )).where(task.kind == 'deduplicate', task.status.in_(['queued', 'running']))
+        ).fetchone()
         outcomes = dict(
             db.execute(
                 sa.select(model.DuplicateCheck.outcome, sa.func.count())
@@ -2858,8 +2868,7 @@ def duplicate_backfill_status(_: None = Depends(admin)):
             )
         )
         rechecks = recheck_progress(db)
-    return dict(to_index=0, to_check=rechecks['pending'], deferred=rechecks['deferred'], tasks=task_count,
-                version=VERSION, pairs=outcomes, rechecks=rechecks)
+    return dict(images, tasks=task_count, version=VERSION, pairs=outcomes, rechecks=rechecks)
 
 
 @app.get("/api/v1/admin/duplicates", response_model=list[DuplicateCandidate] | DuplicatePage)
