@@ -1,7 +1,7 @@
 export const taskKindLabels: Record<string, string> = {
   recognition: '公开人脸识别',
   credential_test: '账号与代理测试',
-  download: '链接下载', import: '目录导入', monitor: '发布者监控', detect: '人脸检测',
+  download: '链接下载', import: '目录导入', monitor: '发布者监控', detect: '人脸检测', deduplicate: '视觉查重', duplicate_recheck: '算法升级复查',
   rematch: '人物匹配', restore: '图片恢复', avatar: '发布者头像',
 };
 const children: Record<string, Record<string, string>> = {

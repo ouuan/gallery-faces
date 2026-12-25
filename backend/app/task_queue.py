@@ -5,7 +5,7 @@ from .schema import Task
 
 
 Subtype = Literal['recognition', 'post', 'account', 'list', 'monitor_scheduled', 'monitor_now', 'monitor_initial',
-                  'monitor_backfill', 'monitor', 'auto', 'highres', 'unknown', 'all_faces', 'import', 'restore', 'avatar', 'trash_restore', 'cache_restore']
+                  'monitor_backfill', 'monitor', 'auto', 'highres', 'unknown', 'all_faces', 'deduplicate', 'duplicate_recheck', 'import', 'restore', 'avatar', 'trash_restore', 'cache_restore']
 Tier = Literal['interactive', 'avatar', 'single', 'scheduled', 'bulk', 'maintenance']
 TIERS = ('avatar', 'single', 'scheduled', 'bulk', 'maintenance')
 

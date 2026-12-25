@@ -7973,9 +7973,9 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
-                kind?: ("download" | "import" | "detect" | "rematch" | "restore" | "monitor" | "avatar" | "credential_test" | "recognition")[];
+                kind?: ("download" | "import" | "detect" | "rematch" | "deduplicate" | "duplicate_recheck" | "restore" | "monitor" | "avatar" | "credential_test" | "recognition")[];
                 status?: ("queued" | "running" | "done" | "failed" | "cancelled")[];
-                subtype?: ("recognition" | "post" | "account" | "list" | "monitor_scheduled" | "monitor_now" | "monitor_initial" | "monitor_backfill" | "monitor" | "auto" | "highres" | "unknown" | "all_faces" | "import" | "restore" | "avatar" | "trash_restore" | "cache_restore")[];
+                subtype?: ("recognition" | "post" | "account" | "list" | "monitor_scheduled" | "monitor_now" | "monitor_initial" | "monitor_backfill" | "monitor" | "auto" | "highres" | "unknown" | "all_faces" | "deduplicate" | "duplicate_recheck" | "import" | "restore" | "avatar" | "trash_restore" | "cache_restore")[];
                 tier?: ("interactive" | "avatar" | "single" | "scheduled" | "bulk" | "maintenance")[];
                 has_imported?: boolean | null;
             };

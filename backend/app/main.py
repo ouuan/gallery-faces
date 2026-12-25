@@ -2482,7 +2482,7 @@ def import_create(body: ImportInput, _: None = Depends(admin)) -> list[downloads
 def tasks(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    kind: list[Literal["download", "import", "detect", "rematch", "restore", "monitor", "avatar", "credential_test", "recognition"]] = Query(default=[]),
+    kind: list[Literal["download", "import", "detect", "rematch", "deduplicate", "duplicate_recheck", "restore", "monitor", "avatar", "credential_test", "recognition"]] = Query(default=[]),
     status: list[Literal["queued", "running", "done", "failed", "cancelled"]] = Query(default=[]),
     subtype: list[Subtype] = Query(default=[]),
     tier: list[Tier] = Query(default=[]),
@@ -2594,7 +2594,7 @@ def task_action(
                     if result['status'] == 'duplicate':
                         return {'ok': False, 'duplicate': True, 'task_id': result['task_id']}
                     return {'ok': False, 'conflict': result['conflict']}
-            if row["kind"] in ("detect", "rematch"):
+            if row["kind"] in ("detect", "rematch", "deduplicate"):
                 require_active(db, row["image_id"])
             if (
                 row['subtype'] == 'trash_restore'
@@ -2606,7 +2606,7 @@ def task_action(
             ):
                 fail("图片已恢复，无需重试", 409)
             if (
-                row["kind"] in ("rematch", "restore")
+                row["kind"] in ("rematch", "restore", "deduplicate")
                 and db.execute(
                     sa.select(sa.literal(1))
                     .select_from(model.Task)
@@ -2844,13 +2844,7 @@ def duplicate_backfill_status(_: None = Depends(admin)):
     from .duplicate_backfill import recheck_progress
     from .duplicate_vision import VERSION
     with connect(snapshot=True) as db:
-        progress = db.execute(
-            sa.select(
-                sa.func.count().filter(model.DuplicateBackfill.phase == 0).label('to_index'),
-                sa.func.count().filter(model.DuplicateBackfill.phase == 1).label('to_check'),
-                sa.func.count().filter(model.DuplicateBackfill.retry_at > sa.func.statement_timestamp()).label('deferred'),
-            )
-        ).fetchone()
+        task_count = db.execute(sa.select(sa.func.count()).select_from(model.Task).where(model.Task.kind == 'duplicate_recheck')).scalar_one()
         outcomes = dict(
             db.execute(
                 sa.select(model.DuplicateCheck.outcome, sa.func.count())
@@ -2859,7 +2853,8 @@ def duplicate_backfill_status(_: None = Depends(admin)):
             )
         )
         rechecks = recheck_progress(db)
-    return dict(progress, version=VERSION, pairs=outcomes, rechecks=rechecks)
+    return dict(to_index=0, to_check=rechecks['pending'], deferred=rechecks['deferred'], tasks=task_count,
+                version=VERSION, pairs=outcomes, rechecks=rechecks)
 
 
 @app.get("/api/v1/admin/duplicates", response_model=list[DuplicateCandidate] | DuplicatePage)

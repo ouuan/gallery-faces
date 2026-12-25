@@ -496,10 +496,25 @@ def uses_download_round(task):
     return task['kind'] in DOWNLOAD_KINDS or task.get('subtype') == 'cache_restore'
 
 
-def claim(kinds=("recognition", "detect", "rematch", "import", "download", "restore", "monitor", "avatar", "credential_test")):
+def importer_deduplicate(task):
+    from .importer import deduplicate
+    complete = deduplicate(task['image_id'])
+    if not complete:
+        with connect(True) as db:
+            db.execute(sa.update(model.Task).where(model.Task.id == task['id']).values(
+                status='queued', stage='等待查重补查', download_after=sa.func.statement_timestamp() + sa.text("interval '1 hour'"),
+                finished_at=None, done=0, total=1,
+            ))
+    return complete
+
+
+def claim(kinds=("recognition", "deduplicate", "detect", "rematch", "duplicate_recheck", "import", "download", "restore", "monitor", "avatar", "credential_test")):
     with connect(True) as db:
+        if 'duplicate_recheck' in kinds:
+            from .duplicate_backfill import ensure_recheck_task
+            ensure_recheck_task(db)
         task_table = model.Task
-        compute = ('detect', 'rematch')
+        compute = ('deduplicate', 'detect', 'rematch', 'duplicate_recheck')
         order = [priority(task_table.tier)]
         if set(kinds).intersection(compute):
             order.append((task_table.kind == 'rematch').desc())
@@ -511,7 +526,7 @@ def claim(kinds=("recognition", "detect", "rematch", "import", "download", "rest
         visible = sa.select(model.Image.id).where(model.Image.id == task_table.image_id, ~model.Image.hidden).exists()
         eligible = sa.and_(sa.or_(task_table.download_platform.is_not(None), task_table.download_after.is_(None),
                                   task_table.download_after <= sa.func.statement_timestamp()),
-                           download_accounts.account_ready(task_table), sa.or_(task_table.kind.not_in(compute), visible),
+                           download_accounts.account_ready(task_table), sa.or_(task_table.kind.not_in(('detect', 'rematch')), visible),
                            ~competing.where(other.status.in_(['queued', 'running']), other.id < task_table.id).exists(),
                            ~competing.where(other.status == 'running').exists())
         queued = sa.select(task_table).where(task_table.status == 'queued', eligible).limit(1).with_for_update(of=task_table, skip_locked=True)
@@ -671,6 +686,16 @@ def execute(task):
         if task["kind"] == "rematch":
             rematch(task)
             return True
+        if task["kind"] == "deduplicate":
+            complete = importer_deduplicate(task)
+            if complete:
+                with connect(True) as db:
+                    db.execute(finish.values(status='done', stage='已完成', done=1, total=1))
+            return True
+        if task["kind"] == "duplicate_recheck":
+            from .duplicate_backfill import execute_recheck_task
+            execute_recheck_task(task)
+            return True
         if task['kind'] == 'recognition':
             from .duplicate_stats import DuplicateStats
             from .recognition import StepTimings, run
@@ -797,16 +822,16 @@ def main():
             signal.signal(signum, lambda *_: stop.set())
         recover_tasks()
         cleanup_interrupted_files()
-        from .importer import recover_deduplications
-        recover_deduplications(stop)
         from . import duplicate_backfill
-        backfill = threading.Thread(target=duplicate_backfill.run, args=(stop,), name='duplicate-backfill')
-        backfill.start()
+        with connect(True) as db:
+            duplicate_backfill.ensure_recheck_task(db)
+        maintenance = threading.Thread(target=duplicate_backfill.run, args=(stop,), name='duplicate-maintenance')
+        maintenance.start()
         try:
             run_worker(stop, limits, min_idle)
         finally:
             stop.set()
-            backfill.join()
+            maintenance.join()
 
 
 def cleanup_interrupted_files():
@@ -872,7 +897,7 @@ def cleanup_completed_tasks(batch_size=1000):
     task = model.Task
     expired = (
         sa.select(task.id)
-        .where(task.kind.in_(['detect', 'rematch']), task.status == 'done',
+        .where(task.kind.in_(['detect', 'rematch', 'deduplicate']), task.status == 'done',
                task.finished_at < sa.func.statement_timestamp() - timedelta(days=7))
         .order_by(task.id)
         .limit(batch_size)
@@ -965,7 +990,7 @@ def run_worker(stop, limits, min_idle):
                 full_batch = cleanup_completed_tasks()
                 next_task_cleanup = time.monotonic() + (1 if full_batch else 3600)
             for executor, limit, kinds in (
-                (compute, concurrency, ("recognition", "detect", "rematch")),
+                (compute, concurrency, ("recognition", "deduplicate", "detect", "rematch", "duplicate_recheck")),
                 (io, 1, ("download", "import", "restore", "monitor", "avatar", "credential_test")),
             ):
                 finished = {future for future in running[executor] if future.done()}

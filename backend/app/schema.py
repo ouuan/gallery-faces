@@ -25,6 +25,8 @@ TASK_SUBTYPE = """CASE kind
         ELSE coalesce(payload->>'trigger','monitor') END
     WHEN 'detect' THEN CASE WHEN payload->>'mode'='highres' THEN 'highres' ELSE 'auto' END
     WHEN 'rematch' THEN CASE WHEN (payload->>'refresh_all')::boolean THEN 'all_faces' ELSE 'unknown' END
+    WHEN 'deduplicate' THEN 'deduplicate'
+    WHEN 'duplicate_recheck' THEN 'duplicate_recheck'
     WHEN 'restore' THEN CASE WHEN payload->>'mode'='cache_restore' THEN 'cache_restore' ELSE 'trash_restore' END
     ELSE kind END"""
 
@@ -182,14 +184,6 @@ class DownloadRotation(Base):
     last_id: Mapped[int] = mapped_column(BigInteger)
 
 
-class DuplicateBackfill(Base):
-    __tablename__ = 'duplicate_backfill'
-
-    image_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
-    phase: Mapped[int] = mapped_column(BigInteger, server_default=text('0'))
-    retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-
 class DuplicateCheck(Base):
     __tablename__ = 'duplicate_checks'
 
@@ -221,13 +215,6 @@ class DuplicateRecheck(Base):
     b: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
     version: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-
-
-class DuplicateRecheckProgress(Base):
-    __tablename__ = 'duplicate_recheck_progress'
-
-    version: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
-    completed: Mapped[int] = mapped_column(BigInteger)
 
 
 class DuplicateDecision(Base):
@@ -459,12 +446,6 @@ class Monitor(Base):
     hashtags: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     scope: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     list_title: Mapped[str | None] = mapped_column(Text)
-
-
-class PendingDeduplication(Base):
-    __tablename__ = 'pending_deduplications'
-
-    image_id: Mapped[int] = mapped_column(BigInteger, ForeignKey('images.id', ondelete='CASCADE'), primary_key=True, autoincrement=False)
 
 
 class PendingFileDeletion(Base):
@@ -844,7 +825,6 @@ Index('duplicate_trimmed_hash_0', text("substr(right('0000000000000000'||trimmed
 Index('duplicate_trimmed_hash_1', text("substr(right('0000000000000000'||trimmed_hash,16),5,4)"), postgresql_where=text('trimmed_hash IS NOT NULL'), _table=DuplicateFeature.__table__)
 Index('duplicate_trimmed_hash_2', text("substr(right('0000000000000000'||trimmed_hash,16),9,4)"), postgresql_where=text('trimmed_hash IS NOT NULL'), _table=DuplicateFeature.__table__)
 Index('duplicate_trimmed_hash_3', text("substr(right('0000000000000000'||trimmed_hash,16),13,4)"), postgresql_where=text('trimmed_hash IS NOT NULL'), _table=DuplicateFeature.__table__)
-Index('duplicate_work_order', DuplicateBackfill.phase, DuplicateBackfill.retry_at, DuplicateBackfill.image_id, _table=DuplicateBackfill.__table__)
 Index('face_image', Face.image_id, _table=Face.__table__)
 Index('feedback_image_status', Feedback.image_id, Feedback.status, Feedback.id, _table=Feedback.__table__)
 Index('feedback_submission_ip', FeedbackSubmission.ip_hash, FeedbackSubmission.submitted_at, _table=FeedbackSubmission.__table__)
@@ -860,6 +840,7 @@ Index('image_thumbnail_sha256', Image.thumbnail_sha256, _table=Image.__table__)
 Index('image_trash', Image.trashed_at, Image.id, postgresql_where=text('trashed_at IS NOT NULL'), _table=Image.__table__)
 Index('one_active_monitor', text("((payload->>'monitor_id')::bigint)"), unique=True, postgresql_where=text("kind='monitor' AND status IN ('queued','running') AND NOT cancel_requested"), _table=Task.__table__)
 Index('one_active_rematch', Task.image_id, unique=True, postgresql_where=text("kind='rematch' AND status IN ('queued','running')"), _table=Task.__table__)
+Index('one_active_deduplicate', Task.image_id, unique=True, postgresql_where=text("kind='deduplicate' AND status IN ('queued','running')"), _table=Task.__table__)
 Index('one_active_restore', Task.image_id, unique=True, postgresql_where=text("kind='restore' AND status IN ('queued','running')"), _table=Task.__table__)
 Index('post_account', Post.platform, text('lower(author)'), _table=Post.__table__)
 Index('post_date', Post.published_at, Post.id, _table=Post.__table__)
@@ -900,11 +881,11 @@ CASE tier
     WHEN 'maintenance' THEN 4
     ELSE NULL
 END)""")
-Index('task_compute_queue', queue_priority, text("(kind='rematch') DESC"), Task.id, postgresql_where=text("status='queued' AND kind IN ('detect','rematch')"), _table=Task.__table__)
+Index('task_compute_queue', queue_priority, text("(kind='rematch') DESC"), Task.id, postgresql_where=text("status='queued' AND kind IN ('deduplicate','detect','rematch','duplicate_recheck')"), _table=Task.__table__)
 Index('public_recognition_queue', Task.id, postgresql_where=text("kind='recognition' AND status='queued'"), _table=Task.__table__)
 Index('task_image_queue', Task.image_id, Task.id, postgresql_where=text("status IN ('queued','running')"), _table=Task.__table__)
 Index('task_image_status', Task.image_id, Task.status, Task.kind, Task.id, _table=Task.__table__)
-Index('task_io_queue', queue_priority, Task.queue_rank_at, Task.id, postgresql_where=text("status='queued' AND NOT (kind IN ('detect','rematch'))"), _table=Task.__table__)
+Index('task_io_queue', queue_priority, Task.queue_rank_at, Task.id, postgresql_where=text("status='queued' AND NOT (kind IN ('deduplicate','detect','rematch','duplicate_recheck'))"), _table=Task.__table__)
 Index('task_single_redetect', Task.image_id, Task.id, postgresql_where=text("status='queued' AND kind='detect' AND tier='single' AND subtype='highres'"), _table=Task.__table__)
 
 Index('duplicate_visual_words', DuplicateWordList.words, postgresql_using='gin')

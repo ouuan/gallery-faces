@@ -190,8 +190,6 @@ def import_file(path, raw, start=None, end=None, *, counts=None, task_id=None):
                            .values(result=model.Task.result.concat(sa.func.jsonb_build_object(sa.cast(outcome, sa.Text), count))))
     if counts is not None:
         counts[outcome] += 1
-    if outcome != 'skipped_trashed':
-        finish_deduplication(image_id)
     return image_id
 
 
@@ -257,9 +255,9 @@ def import_media(db, path, meta, prepared, *, tier='bulk'):
             )
             .returning(model.Image.id),
         ).fetchone()[0]
-        from .db import schedule_detection
+        from .db import schedule_detection, schedule_deduplication
+        schedule_deduplication(db, image_id, tier=tier)
         schedule_detection(db, image_id, tier=tier)
-        db.execute(sa.insert(model.PendingDeduplication).values(image_id=image_id))
     db.execute(
         sa.update(model.Image)
         .where(model.Image.id == image_id)
@@ -284,33 +282,20 @@ def import_media(db, path, meta, prepared, *, tier='bulk'):
 
 
 def finish_deduplication(image_id):
-    with connect() as db:
-        if not db.execute(sa.select(sa.literal(1)).select_from(model.PendingDeduplication).where(model.PendingDeduplication.image_id == image_id)).fetchone():
-            return
-    if deduplicate(image_id) is False:
-        with connect(True) as db:
-            db.execute(
-                pg_insert(model.DuplicateBackfill)
-                .from_select(['image_id'], sa.select(model.Image.id).where(model.Image.id == image_id, ~model.Image.hidden))
-                .on_conflict_do_nothing()
-            )
-        return
     with connect(True) as db:
-        db.execute(sa.delete(model.PendingDeduplication).where(model.PendingDeduplication.image_id == image_id))
+        from .db import schedule_deduplication
+        schedule_deduplication(db, image_id)
 
 
 def recover_deduplications(stop):
     with connect() as db:
-        pending = [r[0] for r in db.execute(sa.select(model.PendingDeduplication.image_id).order_by(model.PendingDeduplication.image_id))]
+        pending = [r[0] for r in db.execute(sa.select(model.Task.id).where(
+            model.Task.kind == 'deduplicate', model.Task.status == 'running').order_by(model.Task.id))]
     for image_id in pending:
         if stop.is_set():
             break
-        try:
-            finish_deduplication(image_id)
-        except Exception:
-            # Keep the durable entry for a later retry without blocking startup
-            # for unrelated images when an existing file is unavailable.
-            logging.getLogger(__name__).exception("Could not resume deduplication for image %s", image_id)
+        with connect(True) as db:
+            db.execute(sa.update(model.Task).where(model.Task.id == image_id).values(status='queued', finished_at=None))
 
 
 def pair_match(first, second, local, cached):

@@ -202,7 +202,7 @@ class DownloadRound:
 
     def import_ready(self):
         from contextlib import ExitStack
-        from .importer import import_transaction, import_media, finish_deduplication
+        from .importer import import_transaction, import_media
         from PIL import Image
         with storage.connect() as db:
             self.owner(db)
@@ -243,20 +243,8 @@ class DownloadRound:
                     self.record(db, meta, image_id, outcome)
             db.execute(sa.delete(model.DownloadReady).where(model.DownloadReady.task_id == self.task_id))
         path.unlink(missing_ok=True)
-        if image_id is not None and outcome != 'skipped_trashed':
-            finish_deduplication(image_id)
 
     def resume(self):
-        from .importer import finish_deduplication
-        with storage.connect() as db:
-            pending = db.execute(
-                sa.select(model.DownloadItem.image_id)
-                .join(model.PendingDeduplication, model.PendingDeduplication.image_id == model.DownloadItem.image_id)
-                .where(model.DownloadItem.task_id == self.task_id)
-                .distinct()
-            ).fetchall()
-        for row in pending:
-            finish_deduplication(row[0])
         self.import_ready()
 
 

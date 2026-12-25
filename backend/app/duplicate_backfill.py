@@ -1,9 +1,7 @@
 from datetime import timedelta
 import logging
-import time
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import insert
 
 from . import schema as model
 from . import db as storage, duplicate_index, importer
@@ -15,11 +13,49 @@ logger = logging.getLogger(__name__)
 jobs = model.DuplicateRecheck
 
 
+def ensure_recheck_task(db):
+    pending = db.execute(sa.select(sa.func.count()).select_from(jobs).where(jobs.version == VERSION)).scalar_one()
+    if not pending:
+        return None
+    active = db.execute(sa.select(model.Task.id).where(
+        model.Task.kind == 'duplicate_recheck', model.Task.payload['version'].as_integer() == VERSION,
+        model.Task.status.in_(['queued', 'running']),
+    ).limit(1)).fetchone()
+    if active:
+        return active[0]
+    return db.execute(sa.insert(model.Task).values(
+        kind='duplicate_recheck', payload={'version': VERSION}, tier='maintenance', total=pending,
+    ).returning(model.Task.id)).fetchone()[0]
+
+
+def execute_recheck_task(task):
+    for _ in range(8):
+        if not recheck_step():
+            break
+    with storage.connect(True) as db:
+        progress = recheck_progress(db)
+        completed = max(0, progress['total'] - progress['pending'] - progress['deferred'])
+        if progress['pending'] == 0 and progress['deferred'] == 0:
+            db.execute(sa.update(model.Task).where(model.Task.id == task['id']).values(
+                status='done', stage='已完成', done=completed, total=progress['total'],
+                finished_at=sa.func.statement_timestamp(), result={'completed': completed},
+            ))
+        else:
+            db.execute(sa.update(model.Task).where(model.Task.id == task['id']).values(
+                status='queued', stage='等待复查重试' if progress['deferred'] else '继续复查',
+                done=completed, total=progress['total'], finished_at=None,
+                download_after=sa.func.statement_timestamp() + sa.text("interval '1 hour'") if progress['deferred'] else None,
+            ))
+
+
 def recheck_progress(db):
     deferred = jobs.retry_at > sa.func.statement_timestamp()
-    counters = model.DuplicateRecheckProgress
-    completed = sa.func.coalesce(sa.select(counters.completed).where(counters.version == VERSION).scalar_subquery(), 0)
-    return dict(db.execute(sa.select((sa.func.count() + completed).label('total'), completed.label('completed'),
+    task = sa.select(model.Task.done, model.Task.total).where(
+        model.Task.kind == 'duplicate_recheck', model.Task.payload['version'].as_integer() == VERSION,
+    ).order_by(model.Task.id.desc()).limit(1).subquery()
+    completed = sa.func.coalesce(sa.select(task.c.done), 0)
+    total = sa.func.coalesce(sa.select(task.c.total), sa.func.count() + completed)
+    return dict(db.execute(sa.select(total.label('total'), completed.label('completed'),
         sa.func.count().filter(sa.or_(jobs.retry_at.is_(None), ~deferred)).label('pending'),
         sa.func.count().filter(deferred).label('deferred')).where(jobs.version == VERSION)).fetchone())
 
@@ -44,9 +80,6 @@ def recheck_step():
             values = dict(retry_at=sa.func.statement_timestamp() + timedelta(hours=1))
         else:
             db.execute(sa.delete(jobs).where(*key))
-            counters = model.DuplicateRecheckProgress
-            db.execute(insert(counters).values(version=VERSION, completed=1).on_conflict_do_update(
-                index_elements=[counters.version], set_={'completed': counters.completed + 1}))
             return True
         db.execute(sa.update(jobs).where(*key).values(**values))
         return True
@@ -83,92 +116,11 @@ def alignment_step():
         return True
 
 
-def step():
-    with storage.connect() as db:
-        job = None
-        for phase in (0, 1):
-            job = db.execute(
-                sa.select(model.DuplicateBackfill.phase, model.Image)
-                .select_from(model.DuplicateBackfill)
-                .join(model.Image, model.Image.id == model.DuplicateBackfill.image_id)
-                .where(
-                    model.DuplicateBackfill.phase == phase,
-                    sa.or_(
-                        model.DuplicateBackfill.retry_at.is_(None),
-                        model.DuplicateBackfill.retry_at <= sa.func.statement_timestamp(),
-                    ),
-                )
-                .order_by(model.DuplicateBackfill.retry_at, model.DuplicateBackfill.image_id)
-                .limit(1)
-            ).fetchone()
-            if job:
-                break
-    if not job:
-        return False
-    identifier, phase = job['id'], job['phase']
-    try:
-        complete = True
-        if phase == 0:
-            duplicate_index.features(job, local=True)
-        else:
-            complete = importer.deduplicate(identifier, local=True)
-    except (OSError, Unavailable):
-        complete = False
-    except Exception:
-        logging.getLogger(__name__).exception('Duplicate backfill deferred image %s', identifier)
-        complete = False
-    with storage.connect(True) as db:
-        if not complete:
-            db.execute(
-                sa.update(model.DuplicateBackfill)
-                .values(retry_at=sa.func.statement_timestamp() + timedelta(hours=1))
-                .where(model.DuplicateBackfill.image_id == identifier, model.DuplicateBackfill.phase == phase)
-            )
-        elif phase == 0:
-            db.execute(
-                sa.update(model.DuplicateBackfill)
-                .values(phase=1, retry_at=None)
-                .where(model.DuplicateBackfill.image_id == identifier, model.DuplicateBackfill.phase == 0)
-            )
-        else:
-            db.execute(sa.delete(model.DuplicateBackfill).where(model.DuplicateBackfill.image_id == identifier, model.DuplicateBackfill.phase == 1))
-            db.execute(sa.delete(model.PendingDeduplication).where(model.PendingDeduplication.image_id == identifier))
-    return True
-
-
 def run(stop):
-    logger.setLevel(logging.INFO)
-    phase = None
-    previous = None
-    next_report = 0.
     while not stop.is_set():
         try:
-            now = time.monotonic()
-            if phase != 'complete' and now >= next_report:
-                with storage.connect() as db:
-                    progress = recheck_progress(db)
-                state = ('running' if progress['pending'] else 'waiting for retry' if progress['deferred'] else 'complete')
-                if state != phase or progress != previous:
-                    event = state
-                    if state == 'running' and phase != state:
-                        event = 'resuming' if progress['completed'] or progress['deferred'] or phase else 'starting'
-                    logger.info('Duplicate recheck %s version=%d completed=%d/%d pending=%d deferred=%d',
-                                event, VERSION, progress['completed'], progress['total'], progress['pending'], progress['deferred'])
-                    previous = progress
-                next_report = time.monotonic() + 60
-                phase = state
-            worked = step()
-            if not worked and phase == 'running':
-                for _ in range(8):
-                    if stop.is_set():
-                        break
-                    if not recheck_step():
-                        next_report = 0.
-                        break
-                    worked = True
-            if not worked:
-                worked = alignment_step()
+            worked = duplicate_index.compress_batch() or alignment_step()
         except Exception:
-            logging.getLogger(__name__).exception('Could not advance duplicate backfill')
+            logger.exception('Could not advance duplicate maintenance')
             worked = False
         stop.wait(.05 if worked else 30)

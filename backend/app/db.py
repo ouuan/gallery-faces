@@ -310,3 +310,18 @@ def schedule_detection(db, image_id, mode="auto", tier=None):
             db.execute(sa.update(model.Task).values(payload=payload, tier=merged).where(model.Task.id == task['id']))
             return task['id']
     return db.execute(sa.insert(model.Task).values(kind='detect', image_id=image_id, payload={'mode': mode}, tier=tier).returning(model.Task.id)).fetchone()[0]
+
+
+def schedule_deduplication(db, image_id, tier='bulk', *, retry_at=None):
+    """Queue one visual duplicate pass for an image."""
+    active = sa.select(model.Task.id).where(
+        model.Task.kind == 'deduplicate', model.Task.image_id == image_id,
+        model.Task.status.in_(['queued', 'running']),
+    ).limit(1)
+    existing = db.execute(active).fetchone()
+    if existing:
+        return existing[0]
+    values = dict(kind='deduplicate', image_id=image_id, payload={}, tier=tier)
+    if retry_at is not None:
+        values.update(status='queued', download_after=retry_at, stage='等待查重重试')
+    return db.execute(sa.insert(model.Task).values(**values).returning(model.Task.id)).fetchone()[0]
