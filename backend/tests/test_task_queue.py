@@ -174,3 +174,39 @@ def test_retry_keeps_recheck_progress(client, monkeypatch):
     worker.execute(worker.claim(kinds))
     with db.connect() as conn:
         assert duplicate_backfill.recheck_progress(conn) == dict(total=9, completed=9, pending=0, deferred=0)
+
+
+def test_recheck_counts_once_and_checkpoints_before_restart(client, monkeypatch):
+    from sqlalchemy import event
+    from app import duplicate_backfill, duplicate_vision
+    from app.database import engine
+
+    with db.connect(True) as conn:
+        first, *others = [image(conn) for _ in range(11)]
+        for other in others:
+            fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)',
+                        (first, other, duplicate_vision.VERSION))
+    monkeypatch.setattr(importer, 'consider_pair', lambda *args, **kwargs: None)
+    counts = []
+
+    def trace(conn, cursor, statement, params, context, many):
+        if 'duplicate_rechecks' in statement and 'count(' in statement.lower():
+            counts.append(statement)
+
+    event.listen(engine(), 'before_cursor_execute', trace)
+    try:
+        kinds = ('duplicate_recheck',)
+        task = worker.claim(kinds)
+        assert len(counts) == 1
+        assert duplicate_backfill.recheck_step(task['id'])
+        worker.recover_tasks()
+        resumed = worker.claim(kinds)
+        assert (resumed['id'], resumed['done'], resumed['total']) == (task['id'], 1, 10)
+        worker.execute(resumed)
+        assert get_task(task['id'])['done'] == 9
+        worker.execute(worker.claim(kinds))
+        assert get_task(task['id'])['done'] == 10
+        assert worker.claim(kinds) is None
+        assert len(counts) == 1
+    finally:
+        event.remove(engine(), 'before_cursor_execute', trace)

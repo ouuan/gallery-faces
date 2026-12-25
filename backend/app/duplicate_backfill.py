@@ -2,7 +2,6 @@ from datetime import timedelta
 import logging
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import insert
 
 from . import schema as model
 from . import db as storage, importer
@@ -22,38 +21,43 @@ def current_recheck():
 
 
 def ensure_recheck_task(db):
-    existing = db.execute(current_recheck()).fetchone()
-    if existing:
-        return existing['id']
-    pending = db.connection.scalar(sa.select(sa.func.count()).select_from(jobs).where(jobs.version == VERSION))
-    if not pending:
+    lookup = current_recheck().with_only_columns(model.Task.id)
+    existing = db.connection.scalar(lookup)
+    if existing is not None:
+        return existing
+    remaining = sa.select(jobs.a).where(jobs.version == VERSION)
+    if not db.connection.scalar(sa.select(remaining.exists())):
         return None
-    created = db.connection.scalar(insert(model.Task).values(
+    # Serialize the initial count and creation, including against a concurrent
+    # worker that may already have created and then cancelled this job.
+    db.execute(sa.select(sa.func.pg_advisory_xact_lock(sa.func.hashtextextended(f'duplicate_recheck:{VERSION}', 0))))
+    existing = db.connection.scalar(lookup)
+    if existing is not None:
+        return existing
+    pending = db.connection.scalar(remaining.with_only_columns(sa.func.count()))
+    return db.connection.scalar(sa.insert(model.Task).values(
         kind='duplicate_recheck', payload={'version': VERSION}, tier='maintenance', total=pending,
-    ).on_conflict_do_nothing().returning(model.Task.id))
-    return created or db.execute(current_recheck()).fetchone()['id']
+    ).returning(model.Task.id))
 
 
 def execute_recheck_task(task, *, cancel):
     for _ in range(8):
-        if cancel() or not recheck_step():
+        if cancel() or not recheck_step(task['id']):
             break
     with storage.connect(True) as db:
-        progress = recheck_progress(db)
-        completed = max(0, progress['total'] - progress['pending'] - progress['deferred'])
-        if progress['pending'] == 0 and progress['deferred'] == 0:
-            finish_compute_round(db, task['id'],
-                status='done', stage='已完成', done=completed, total=progress['total'],
-                result={'completed': completed},
-            )
+        # Probe both ranges of duplicate_recheck_ready without scanning the backlog.
+        remaining = sa.select(jobs.retry_at).where(jobs.version == VERSION).limit(1)
+        next_job = db.execute(remaining.where(jobs.retry_at.is_(None))).fetchone()
+        if not next_job:
+            next_job = db.execute(remaining.where(jobs.retry_at.is_not(None)).order_by(jobs.retry_at)).fetchone()
+        if not next_job:
+            # Image deletion may have removed checkpoints by cascade.
+            finish_compute_round(db, task['id'], status='done', stage='已完成',
+                                 done=task['total'], result={'completed': task['total']})
         else:
-            waiting = progress['pending'] == 0
-            retry_at = sa.select(sa.func.min(jobs.retry_at)).where(jobs.version == VERSION).scalar_subquery()
-            finish_compute_round(db, task['id'],
-                status='queued', stage='等待复查重试' if waiting else '继续复查',
-                done=completed, total=progress['total'],
-                download_after=retry_at if waiting else None,
-            )
+            retry_at = next_job['retry_at']
+            finish_compute_round(db, task['id'], status='queued', download_after=retry_at,
+                                 stage='等待复查重试' if retry_at else '继续复查')
 
 
 def recheck_progress(db):
@@ -66,7 +70,7 @@ def recheck_progress(db):
         sa.func.count().filter(deferred).label('deferred')).where(jobs.version == VERSION)).fetchone())
 
 
-def recheck_step():
+def recheck_step(task_id=None):
     with storage.connect() as db:
         # Each range follows duplicate_recheck_ready in index order.
         claim = (sa.select(jobs).where(jobs.version == VERSION)
@@ -86,6 +90,8 @@ def recheck_step():
             values = dict(retry_at=sa.func.statement_timestamp() + timedelta(hours=1))
         else:
             db.execute(sa.delete(jobs).where(*key))
+            if task_id is not None:
+                db.execute(sa.update(model.Task).where(model.Task.id == task_id).values(done=model.Task.done + 1))
             return True
         db.execute(sa.update(jobs).where(*key).values(**values))
         return True
