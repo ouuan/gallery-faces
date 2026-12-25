@@ -523,11 +523,13 @@ def claim(kinds=("recognition", "deduplicate", "detect", "rematch", "duplicate_r
                          if set(kinds).intersection(compute) else task_table.queue_rank_at)
         other = aliased(task_table)
         competing = sa.select(other.id).where(other.image_id == task_table.image_id).correlate(task_table)
+        deferred_check = sa.and_(other.kind == 'deduplicate', other.download_after.is_not(None),
+                                 other.download_after > sa.func.statement_timestamp())
         visible = sa.select(model.Image.id).where(model.Image.id == task_table.image_id, ~model.Image.hidden).exists()
         eligible = sa.and_(sa.or_(task_table.download_platform.is_not(None), task_table.download_after.is_(None),
                                   task_table.download_after <= sa.func.statement_timestamp()),
                            download_accounts.account_ready(task_table), sa.or_(task_table.kind.not_in(('detect', 'rematch')), visible),
-                           ~competing.where(other.status.in_(['queued', 'running']), other.id < task_table.id).exists(),
+                           ~competing.where(other.status == 'queued', other.id < task_table.id, ~deferred_check).exists(),
                            ~competing.where(other.status == 'running').exists())
         queued = sa.select(task_table).where(task_table.status == 'queued', eligible).limit(1).with_for_update(of=task_table, skip_locked=True)
         task = None

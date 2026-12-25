@@ -287,14 +287,18 @@ def test_unavailable_duplicate_deferred_without_blocking_import(client, tmp_path
     run_deduplication(warm['id'])
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE images SET phash='1',image_used=1")
+        fixture_sql(conn, "UPDATE tasks SET status='done' WHERE kind='detect'")
     evict(cold, 'image')
     original = evict(cold, 'original')
     original.unlink(missing_ok=True)
     monkeypatch.setattr(worker, 'download_media', lambda *args, **kwargs: (_ for _ in ()).throw(ValueError('gone')))
     monkeypatch.setattr(importer, 'phash', lambda _: '1')
     new, _ = photo(tmp_path, 3, (232, 0, 0))
+    assert worker.claim(('detect',)) is None
     task = run_deduplication(new['id'], 'queued')
     assert task['download_after'] is not None
+    detect = worker.claim(('detect',))
+    assert detect['image_id'] == new['id']
     with db.connect() as conn:
         assert fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions WHERE a=%s AND b=%s', (warm['id'], new['id'])).fetchone()
         assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions WHERE a=%s AND b=%s', (cold['id'], new['id'])).fetchone()
@@ -302,6 +306,11 @@ def test_unavailable_duplicate_deferred_without_blocking_import(client, tmp_path
     with db.connect(True) as conn:
         fixture_sql(conn, 'UPDATE images SET cache_retry_at=NULL')
         fixture_sql(conn, 'UPDATE tasks SET download_after=NULL WHERE id=%s', (task['id'],))
+    assert worker.claim(('deduplicate',)) is None
+    monkeypatch.setattr(worker, 'Vision', lambda: SimpleNamespace(detect=lambda *args, **kwargs: []))
+    worker.execute(detect)
+    with db.connect() as conn:
+        assert fixture_sql(conn, 'SELECT status FROM tasks WHERE id=%s', (detect['id'],)).fetchone()[0] == 'done'
     assert run_deduplication(new['id'])['id'] == task['id']
     with db.connect() as conn:
         assert fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions WHERE a=%s AND b=%s', (cold['id'], new['id'])).fetchone()
