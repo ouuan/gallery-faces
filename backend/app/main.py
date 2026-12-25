@@ -2629,8 +2629,8 @@ def task_action(
             db.execute(sa.update(task).where(task.id == task_id).values(
                 status='queued', started_at=None, round_started_at=None, runtime_seconds=None, finished_at=None,
                 stage='等待重试', error=None, cancel_requested=False, stalled_rounds=0, download_after=None,
-                done=sa.case((sa.or_(task.kind == 'download', task.subtype == 'cache_restore'), task.done), else_=0),
-                total=0, speed=0, queue_rank_at=rank))
+                done=sa.case((sa.or_(task.kind.in_(['download', 'duplicate_recheck']), task.subtype == 'cache_restore'), task.done), else_=0),
+                total=task.total if row['kind'] == 'duplicate_recheck' else 0, speed=0, queue_rank_at=rank))
             if row['subtype'] == 'cache_restore':
                 from .restore_batches import finish_empty
                 finish_empty(db, batch)

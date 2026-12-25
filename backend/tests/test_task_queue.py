@@ -154,3 +154,23 @@ def test_cancelled_recheck_requires_explicit_retry(client):
     assert client.post(url + '/retry').is_success
     assert worker.claim(('duplicate_recheck',))['id'] == identifier
     assert worker.claim(('duplicate_recheck',)) is None
+
+
+def test_retry_keeps_recheck_progress(client, monkeypatch):
+    from app import duplicate_backfill, duplicate_vision
+    with db.connect(True) as conn:
+        first, *others = [image(conn) for _ in range(10)]
+        for other in others:
+            fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)',
+                        (first, other, duplicate_vision.VERSION))
+    monkeypatch.setattr(importer, 'consider_pair', lambda *args, **kwargs: None)
+    kinds = ('duplicate_recheck',)
+    task = worker.claim(kinds)
+    worker.execute(task)
+    url = f"/api/v1/admin/tasks/{task['id']}"
+    assert client.post(url + '/cancel').is_success
+    retried = client.post(url + '/retry').json()['task']
+    assert (retried['done'], retried['total']) == (8, 9)
+    worker.execute(worker.claim(kinds))
+    with db.connect() as conn:
+        assert duplicate_backfill.recheck_progress(conn) == dict(total=9, completed=9, pending=0, deferred=0)
