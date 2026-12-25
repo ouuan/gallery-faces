@@ -10,11 +10,10 @@ from PIL import Image
 
 from app import db, importer, worker, main
 from app.downloader import install_library_filter
-from test_workflows import client, image, recycle
+from test_workflows import client, image, recycle, run_deduplication
 
 
 def photo(tmp_path, monkeypatch, key="1", color="red"):
-    monkeypatch.setattr(importer, "deduplicate", lambda _: None)
     path = tmp_path / f"source-{key}.png"
     Image.new("RGB", (32, 24), color).save(path)
     raw = {"category": "twitter", "tweet_id": key, "num": 1, "author": {"name": "alice"}, "date": "2026-01-01T00:00:00Z"}
@@ -32,6 +31,19 @@ def run_restore(client, identifier, directory=None):
     worker.execute(task)
     with db.connect() as conn:
         return dict(fixture_sql(conn, "SELECT * FROM tasks WHERE id=%s", (task["id"],)).fetchone())
+
+
+def test_restore_finds_copy_imported_while_trashed(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(importer, 'IMPORT', tmp_path)
+    first, _, _ = photo(tmp_path, monkeypatch)
+    assert recycle(client, [first]).is_success
+    second, _, _ = photo(tmp_path, monkeypatch, '2', (254, 0, 0))
+    run_deduplication(second)
+    restored = run_restore(client, first)
+    assert restored['status'] == 'done'
+    assert run_deduplication(first)['tier'] == restored['tier']
+    with db.connect() as conn:
+        assert fixture_sql(conn, 'SELECT a,b FROM duplicate_decisions').fetchall() == [(first, second)]
 
 
 @pytest.mark.parametrize('action', ['delete_a', 'delete_b', 'delete_both'])

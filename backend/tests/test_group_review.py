@@ -282,13 +282,11 @@ def test_large_group_not_truncated_before_group_limit(client):
 
 def test_import_new_copy_and_selective_restore(client, tmp_path, monkeypatch):
     monkeypatch.setattr(importer, 'IMPORT', tmp_path)
-    deduplicate = importer.deduplicate
     first, _, _ = photo(tmp_path, monkeypatch, '1', 'red')
     with db.connect(True) as conn:
         group = fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (first,)).fetchone()[0]
         fixture_sql(conn, "INSERT INTO faces(image_id,box,locked) VALUES(%s,ARRAY[0,0,10,10],true)", (first,))
     assert listing(client) == []
-    monkeypatch.setattr(importer, 'deduplicate', deduplicate)
     run_deduplication(first)
     monkeypatch.setattr(importer, 'phash', lambda _: '0')
     with db.connect(True) as conn:

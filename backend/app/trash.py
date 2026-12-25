@@ -184,6 +184,7 @@ def restore_file(task, path):
             db.execute(sa.delete(model.PendingFileDeletion).where(model.PendingFileDeletion.path == 'images/' + filename))
         thumbnails.record(db, row['id'], row, media.thumbnail_hash)
         record_location(db, row["id"], path)
+        storage.schedule_deduplication(db, row["id"], tier=current['tier'])
         if row["detection"] != "done":
             storage.schedule_detection(db, row["id"], tier=current['tier'])
         if references_changed:
