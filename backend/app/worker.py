@@ -799,21 +799,14 @@ def main():
         cleanup_interrupted_files()
         from .importer import recover_deduplications
         recover_deduplications(stop)
-        from .thumbnails import migrate
-        from . import display_migration, duplicate_backfill
+        from . import duplicate_backfill
         backfill = threading.Thread(target=duplicate_backfill.run, args=(stop,), name='duplicate-backfill')
-        migration = threading.Thread(target=migrate, args=(stop,), name='thumbnail-migration')
-        migration.start()
-        displays = threading.Thread(target=display_migration.run, args=(stop,), name='display-migration')
-        displays.start()
         backfill.start()
         try:
             run_worker(stop, limits, min_idle)
         finally:
             stop.set()
             backfill.join()
-            migration.join()
-            displays.join()
 
 
 def cleanup_interrupted_files():

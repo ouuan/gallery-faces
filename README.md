@@ -25,7 +25,7 @@
 
 服务默认监听 `127.0.0.1:8000`（本机访问 <http://localhost:8000>）；对外提供服务时，请通过 HTTPS 反向代理转发至该地址。
 
-照片与模型保存在 `gallery-data` 卷，PostgreSQL 18 数据保存在 `postgres-data` 卷。如果已有旧版 SQLite 数据，请先按[迁移指南](docs/postgresql-migration.md)执行停机导入。
+照片与模型保存在 `gallery-data` 卷，PostgreSQL 18 数据保存在 `postgres-data` 卷。如果仍在使用 SQLite，请先按[迁移指南](docs/postgresql-migration.md)用支持导入的旧版本完成迁移。
 
 ### 环境变量
 

@@ -1,65 +1,79 @@
 # 从 SQLite 迁移到 PostgreSQL 18
 
-本文档用于将已有 SQLite 图库停机迁移至 PostgreSQL 18。
+当前版本只支持 PostgreSQL。仍在使用 SQLite 的图库需要先用旧版升级到 SQLite schema 26，再用支持导入的版本迁入 PostgreSQL 18。
 
-- **全新部署**：无需执行本文步骤，直接按 [README](../README.md#生产部署) 启动即可，`web` 或 `worker` 首次启动会自动建表并应用 schema migration。
-- **已有图库**：按下方步骤停机导入一次；导入命令会在同一事务中创建最新 schema 并复制数据，之后启动 `web` 和 `worker` 时升级检查为空操作。
+已经使用 PostgreSQL 的图库请跳过 SQLite 导入。如果旧版后台迁移尚未完成，先让原版本的 `web` 和 `worker` 完成处理，再按 [README 常规升级](../README.md#常规升级)。不要用下方的中间版本降级现有 PostgreSQL 数据库。
 
-> [!WARNING]
-> 生产部署目录不需要项目源码：请将仓库中的 [`compose.prod.yml`](../compose.prod.yml) 复制为部署目录中的 `compose.yml`，并在该目录执行下列命令。仓库根目录的 `compose.yml` 仅用于本地开发，**不要**用它操作已有图库。
+以下命令在生产部署目录执行。全程保持 Compose 项目名、`gallery-data` 卷和额外挂载不变。每次更换配置时只保留一个生效的 Compose 文件，避免旧的 `compose.yaml` 优先于 `compose.yml`。仓库根目录的 `compose.yml` 仅用于开发。
 
-## 迁移前准备
+## 1. 停机备份并升级 SQLite
 
-1. 使用旧版程序将 SQLite 数据库升级至 **schema 版本 26**。
-2. 停止旧版 `web` 和 `worker`，按旧版流程完整备份 `gallery-data` 数据卷。
-3. 在新环境验证通过前，保留旧版镜像与停机备份。
+停止 `web` 和 `worker`，按[旧版备份流程](https://github.com/ouuan/gallery-faces/blob/af0f27aa0afd7bf161411cfe7226108abc375243/README.md#备份与恢复)完整备份数据卷，另行备份独立挂载的媒体目录。保留原镜像、配置和备份，验收前暂停外部访问。
 
-## 停机迁移步骤
+使用 [af0f27a 的部署配置](https://github.com/ouuan/gallery-faces/blob/af0f27aa0afd7bf161411cfe7226108abc375243/compose.yaml)，将 `web` 和 `worker` 的 `image` 均固定为：
 
-以下命令均在生产部署目录执行：
-
-### 1. 更新配置并启动 PostgreSQL
-
-将新版本的 [`compose.prod.yml`](../compose.prod.yml) 覆盖部署目录中的 `compose.yml`，并在 `.env` 中新增独立的强随机 `POSTGRES_PASSWORD`。保持原有的 Compose 项目名不变，以继续挂载原有 `gallery-data` 卷（PostgreSQL 18 数据保存在新建的 `postgres-data` 卷）。
-
-拉取最新镜像并仅启动数据库：
-
-```sh
-docker compose pull
-docker compose up -d --wait postgres
+```yaml
+image: ghcr.io/ouuan/gallery-faces:sha-af0f27aa0afd7bf161411cfe7226108abc375243
 ```
 
-### 2. 导入 SQLite 数据
-
-对**空的** PostgreSQL 数据库执行一次导入（**不要**提前运行 `app.migrate upgrade`）：
+单独运行初始化，确认输出的数据库版本为 `26`。这一步也会将尚未迁移的旧 Cookie 文件导入下载账号，并清理旧文件。如果找不到已有数据库，请先核对卷和项目名。
 
 ```sh
+docker compose run --rm --no-deps web python -c '
+from app import db
+if not (db.DATA / "gallery.sqlite3").is_file():
+    raise SystemExit("Missing /data/gallery.sqlite3")
+db.init()
+with db.connect() as conn:
+    print(conn.execute("SELECT version FROM schema_version").fetchone()[0])
+'
+```
+
+## 2. 导入空的 PostgreSQL 数据库
+
+换用 [1b3ae0b 的生产配置](https://github.com/ouuan/gallery-faces/blob/1b3ae0b1f7def86d21a969906f0847121b9c57a2/compose.prod.yml) 作为 `compose.yml`，在 `.env` 中新增独立的强随机 `POSTGRES_PASSWORD`。将 `web` 和 `worker` 的 `image` 均固定为：
+
+```yaml
+image: ghcr.io/ouuan/gallery-faces:sha-1b3ae0b1f7def86d21a969906f0847121b9c57a2
+```
+
+仅启动数据库。导入前不要启动应用或运行 `app.migrate upgrade`，否则自动建表会使目标库不再为空。以下导入命令只在指定的中间版本中执行。
+
+```sh
+docker compose up -d --wait postgres
 docker compose run --rm web python -m app.migrate import-sqlite /data/gallery.sqlite3
 ```
 
-命令行为说明：
+导入器只读打开 SQLite，在一个 PostgreSQL 事务中建表、复制数据、恢复自增序列并重建分组索引。导入失败会回滚，排除原因后可对空库重试。若提示目标库非空，先核实是否已导入成功或连到了其他图库，保留已有数据。
 
-- 以只读方式打开 `/data/gallery.sqlite3`，不会搬动照片文件，也不会改写旧 SQLite 文件。
-- 在单个 PostgreSQL 事务中创建最新 schema、解析并校验 JSON 字段（转为 PostgreSQL `JSONB`）、复制全部数据、恢复自增 ID 序列并重建派生索引。
-- 若中途失败会自动回滚，修复问题后可在同一空库重新运行；若目标数据库非空，命令会直接拒绝执行。
+## 3. 运行中间版本并验收
 
-### 3. 启动服务并验收
-
-导入成功后启动完整服务：
+导入成功后保持镜像版本不变，启动两个服务。启动时会补齐可读取的媒体哈希和原图文件名，随后 worker 在后台转换旧展示图、JPEG 缩略图和未压缩的查重特征。
 
 ```sh
-docker compose up -d
+docker compose up -d web worker
+docker compose logs web worker
 ```
 
-建议按以下清单核对：
+在此版本上用以下查询检查剩余工作量。大图库需等待后台处理，重复查询可观察进度。
 
-- 浏览历史照片与人物筛选，确认图片展示、原图下载与来源信息完整。
-- 检查游戏榜单、任务队列历史及管理员设置。
-- 执行一次新照片导入，确认 `worker` 正常运行。
-- 确认无误后，按 [README 的备份与恢复流程](../README.md#备份与恢复) 制作一份新格式备份并做一次试恢复演练。
+```sh
+docker compose exec -T postgres psql -U gallery -d gallery <<'SQL'
+SELECT count(*) FILTER (WHERE NOT hidden AND display_mode = 'legacy') AS old_displays,
+       count(*) FILTER (WHERE thumbnail_format = 'jpeg') AS jpeg_thumbnails,
+       count(*) FILTER (WHERE NOT hidden AND
+           (image_sha256 IS NULL OR thumbnail_sha256 IS NULL OR original_filename IS NULL)) AS missing_metadata
+FROM images;
+SELECT count(*) AS uncompressed_features FROM duplicate_features WHERE NOT compressed;
+SQL
+```
 
-## 回退与后续升级
+若计数长期不变，检查日志、挂载和文件权限。补回缺失文件后重启中间版本重试。缺少可验证原图时，部分旧展示图可能无法转换。新版仍可读取旧展示图、JPEG 缩略图（包括回收站）和未压缩特征，但不会继续批量转换或补齐哈希。
 
-- **上线前（尚无新写入）**：恢复旧版镜像与旧版 `compose.yml`，重新挂载原 `gallery-data` 卷即可。
-- **上线后回退**：需恢复迁移停机时制作的旧版备份；切换至 PostgreSQL 后新增的数据不会自动回写到 SQLite。
-- **后续常规升级**：`web` 和 `worker` 启动时会自动执行待应用的 PostgreSQL schema migration，多进程通过 PostgreSQL advisory lock 串行加锁升级。升级前仍应按 [README](../README.md#备份与恢复) 停机备份。
+核对照片数量、人物筛选、原图下载、回收站预览、下载账号和任务历史。确认无误后停止 `web`、`worker`，保持 `postgres` 运行，按 [README 备份流程](../README.md#备份)制作 PostgreSQL 和媒体的联合备份，暂不重启应用。
+
+## 4. 升级或回退
+
+换回当前的 [`compose.prod.yml`](../compose.prod.yml)，解除两个应用镜像的版本固定，按 [README 常规升级](../README.md#常规升级)拉取镜像并启动服务。首次启动会自动应用剩余的 PostgreSQL 迁移。再次核对图库后恢复外部访问。
+
+如需回退到 SQLite，停止服务，恢复迁移前的完整备份、配置及镜像。中间版本可能已更新媒体文件，单独切换镜像无法恢复原状态。迁入 PostgreSQL 后的新增数据不会自动回写 SQLite。

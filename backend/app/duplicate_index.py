@@ -12,58 +12,12 @@ import sqlalchemy as sa
 from . import schema as model
 from .upserts import replace_on_conflict
 from . import db as storage, duplicate_stats, duplicate_vision, media_cache
-from .duplicate_vision import FEATURE_SIDE, FEATURE_VERSION, Features, PHASH_CANDIDATE_DISTANCE, POINTS_PER_CELL, extract
+from .duplicate_vision import FEATURE_VERSION, Features, PHASH_CANDIDATE_DISTANCE, extract
 from .schema import DuplicateWordList
 
 
 MASKS = [0, *(1 << bit for bit in range(16)),
          *((1 << first) | (1 << second) for first, second in itertools.combinations(range(16), 2))]
-
-
-def compress_batch():
-    with storage.connect() as db:
-        rows = db.execute(
-            sa.select(model.DuplicateFeature, model.Image.width, model.Image.height)
-            .select_from(model.DuplicateFeature)
-            .join(model.Image, model.Image.id == model.DuplicateFeature.image_id)
-            .where(model.DuplicateFeature.compressed.is_(False))
-            .limit(64)
-        ).fetchall()
-    if not rows:
-        return False
-    updates = []
-    for row in rows:
-        features = load_features(row)
-        size = np.array([row['width'], row['height']])
-        scale = min(1., FEATURE_SIDE / size.max())
-        cells = np.clip((features.points * scale * 4 / np.rint(size * scale)).astype(int), 0, 3)
-        counts = np.zeros((4, 4), dtype=int)
-        keep = []
-        for index, cell in enumerate(map(tuple, cells)):
-            if counts[cell] < POINTS_PER_CELL:
-                keep.append(index)
-                counts[cell] += 1
-        changed = len(keep) < len(cells)
-        if changed:
-            features.points = features.points[keep]
-            features.descriptors = features.descriptors[keep]
-        updates.append((row, features.points.tobytes(), zlib.compress(features.descriptors.tobytes()),
-                        features.words() if changed else None))
-    with storage.connect(True) as db:
-        for row, points, descriptors, words in updates:
-            written = db.execute(
-                sa.update(model.DuplicateFeature)
-                .values(points=points, descriptors=descriptors, compressed=True)
-                .where(
-                    model.DuplicateFeature.image_id == row['image_id'],
-                    model.DuplicateFeature.compressed == row['compressed'],
-                    model.DuplicateFeature.descriptors == row['descriptors'],
-                    model.DuplicateFeature.points == row['points'],
-                )
-            )
-            if written.rowcount and words is not None:
-                save_words(db, row['image_id'], words)
-    return True
 
 
 def decode(path):

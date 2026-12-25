@@ -1,15 +1,10 @@
-import sqlite3
 import zlib
-from contextlib import closing
 
+import numpy as np
 from alembic import command
-from sqlalchemy import select
 
-from app import duplicate_vision
 from app.database import engine
-from app.migrate import GROUP_INDEXES, import_sqlite, unpack_words
 from app.migration_config import config
-from app.schema import Base, DownloadAccount, GameBoard, PublisherRule
 from postgres_fixture import postgres_schema
 
 
@@ -115,6 +110,10 @@ def test_sparse_check_upgrade_preserves_reviews_and_recheck_progress():
 
 
 def test_visual_words_upgrade_and_downgrade():
+    def unpack_words(packed):
+        octets = np.frombuffer(zlib.decompress(packed), np.uint8).reshape(4, -1).T.copy()
+        return octets.view('<u4').ravel().cumsum().tolist()
+
     with postgres_schema(), engine().begin() as connection:
         cfg = config(connection)
         command.downgrade(cfg, '0005')
@@ -246,48 +245,17 @@ def test_distinct_threshold_recheck_upgrade():
             (1,2,13,False), (1,3,13,False), (1,4,13,False), (1,5,13,False), (2,3,13,True)]
 
 
-def test_sqlite_import_preserves_json_values():
-    with closing(sqlite3.connect(':memory:')) as source, postgres_schema(), engine().begin() as destination:
-        source.executescript('''
-            CREATE TABLE schema_version(version);
-            INSERT INTO schema_version VALUES (26);
-            CREATE TABLE private_config(key, value);
-            CREATE TABLE download_accounts(id INTEGER PRIMARY KEY AUTOINCREMENT, platform, alias, cookies, test_result);
-            INSERT INTO download_accounts(platform, alias, cookies, test_result) VALUES ('x', 'test', X'01', NULL);
-            CREATE TABLE publisher_rules(platform, username, label, blocked);
-            INSERT INTO publisher_rules VALUES ('x', 'example', 'test', '["posts"]');
-            CREATE TABLE game_boards(id, game, settings, filters);
-            INSERT INTO game_boards VALUES ('one', 'face-game', '{"rounds": 5}', '{}');
-        ''')
-        source.executescript("""
-            CREATE TABLE duplicate_groups(id);
-            INSERT INTO duplicate_groups VALUES (1);
-            CREATE TABLE images(id,sha256,filename,width,height,group_id);
-            INSERT INTO images VALUES (1,printf('%064x',1),printf('%064x.jpg',1),1,1,1);
-            INSERT INTO images VALUES (2,printf('%064x',2),printf('%064x.jpg',2),1,1,1), (3,printf('%064x',3),printf('%064x.jpg',3),1,1,1);
-            CREATE TABLE duplicate_checks(a,b,version,kind,outcome);
-            INSERT INTO duplicate_checks VALUES (1,2,1,'whole','pending'), (1,3,1,'different','excluded');
-            CREATE TABLE duplicate_word_lists(image_id,packed);
-            CREATE TABLE groups(id,name);
-            INSERT INTO groups VALUES (8,'Second'),(4,'First');
-            CREATE TABLE people(id,name);
-            INSERT INTO people VALUES (6,'X'),(2,'Y');
-            CREATE TABLE person_groups(person_id,group_id);
-            INSERT INTO person_groups VALUES (6,4),(2,4),(6,8);
-        """)
-        source.execute('INSERT INTO duplicate_word_lists VALUES (1,?)', (zlib.compress(bytes([1,2,0,0,0,0,0,0])),))
-        populated = {'duplicate_groups', 'images', 'duplicate_checks', 'duplicate_word_lists', 'private_config', 'download_accounts', 'publisher_rules', 'game_boards'}
-        for table in Base.metadata.sorted_tables:
-            if table.name not in GROUP_INDEXES | populated | {'groups','people','person_groups'}:
-                source.execute(f'CREATE TABLE "{table.name}" ("{table.columns[0].name}")')
-        import_sqlite(source, destination)
-        assert destination.exec_driver_sql('SELECT id FROM groups ORDER BY display_order').scalars().all() == [4,8]
-        assert destination.exec_driver_sql('SELECT person_id FROM person_groups ORDER BY group_id,display_order').scalars().all() == [2,6,6]
-        assert destination.exec_driver_sql('SELECT words FROM duplicate_word_lists').scalar_one() == [1,3]
-        assert destination.exec_driver_sql('SELECT word,frequency FROM duplicate_word_frequencies ORDER BY word').all() == [(1,1),(3,1)]
-        assert destination.exec_driver_sql('SELECT b,tags FROM duplicate_checks').all() == [(2, ['whole'])]
-        assert destination.exec_driver_sql('SELECT b,version FROM duplicate_rechecks ORDER BY b').all() == [
-            (2, duplicate_vision.VERSION), (3, duplicate_vision.VERSION)]
-        assert destination.scalar(select(PublisherRule.blocked)) == ['posts']
-        assert destination.scalar(select(GameBoard.settings)) == {'rounds': 5}
-        assert destination.scalar(select(DownloadAccount.test_result.is_(None)))
+def test_retired_migration_indexes():
+    indexes = {'image_jpeg_thumbnail', 'image_pending_backfill', 'legacy_display', 'duplicate_uncompacted'}
+    with postgres_schema(), engine().begin() as connection:
+        cfg = config(connection)
+
+        def present():
+            return indexes.intersection(connection.exec_driver_sql(
+                'SELECT indexname FROM pg_indexes WHERE schemaname=current_schema()').scalars())
+
+        assert not present()
+        command.downgrade(cfg, '0024')
+        assert present() == indexes
+        command.upgrade(cfg, 'head')
+        assert not present()

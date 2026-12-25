@@ -1,6 +1,5 @@
 import hashlib
 
-import pytest
 from PIL import Image
 
 from app import db, importer, main
@@ -19,9 +18,23 @@ def seed():
         (db.DATA / folder / (digest + '.jpg')).write_bytes(content)
     (db.DATA / 'originals' / (digest + '.png')).write_bytes(original)
     with db.connect(True) as conn:
-        group, = fixture_sql(conn, 'UPDATE images SET sha256=%s WHERE id=%s RETURNING group_id', (bytes.fromhex(digest), identifier)).fetchone()
-    db.backfill_media_hashes()
+        group, = fixture_sql(conn, """UPDATE images SET sha256=%s, original_extension='.png',
+            display_sha256=%s, thumbnail_sha256=%s WHERE id=%s RETURNING group_id""",
+            (bytes.fromhex(digest), hashlib.sha256(b'display bytes').digest(),
+             hashlib.sha256(b'thumbnail bytes').digest(), identifier)).fetchone()
     return identifier, group
+
+
+def test_missing_hashes_keep_id_urls_after_restart(client):
+    identifier, group = seed()
+    with db.connect(True) as conn:
+        fixture_sql(conn, 'UPDATE images SET display_sha256=NULL, thumbnail_sha256=NULL WHERE id=%s', (identifier,))
+    db.init()
+    detail = client.get(f'/api/v1/gallery/{group}').json()
+    assert detail['image_url'] == f'/api/v1/media/{identifier}'
+    assert detail['thumbnail_url'] == detail['image_url'] + '?thumbnail=true'
+    assert client.get(detail['image_url']).content == b'display bytes'
+    assert client.get(detail['thumbnail_url']).content == b'thumbnail bytes'
 
 
 def test_admin_review_thumbnail(client):
@@ -81,7 +94,8 @@ def test_missing_original_and_shared_hash(client):
         other = image(conn)
         (db.DATA / 'images' / f'{other:064x}.jpg').write_bytes(b'display bytes')
         fixture_sql(conn, 'UPDATE images SET trashed_at=now() WHERE id=%s', (identifier,))
-    db.backfill_media_hashes()
+        fixture_sql(conn, 'UPDATE images SET display_sha256=%s WHERE id=%s',
+                    (hashlib.sha256(b'display bytes').digest(), other))
     assert client.get(detail['image_url']).status_code == 200
     with db.connect(True) as conn:
         (db.DATA / 'images' / (hashlib.sha256(b'original bytes').hexdigest() + '.jpg')).unlink()
@@ -94,33 +108,6 @@ def test_missing_original_and_shared_hash(client):
     for path in ('image/nope', 'unknown/' + 'a'*64, 'image/' + 'A'*64):
         response = client.get('/api/v1/media/by-hash/' + path)
         assert response.status_code in (404, 422) and response.headers['cache-control'] == 'no-store'
-
-
-def test_migration_resume(client, monkeypatch):
-    with db.connect(True) as conn:
-        first, second = image(conn), image(conn)
-    for identifier in (first, second):
-        (db.DATA / 'images' / f'{identifier:064x}.jpg').write_bytes(b'image')
-    real_hash = db.file_hash
-    calls = 0
-    def interrupted(path):
-        nonlocal calls
-        calls += 1
-        if calls == 3:
-            raise RuntimeError('interrupted')
-        return real_hash(path)
-    monkeypatch.setattr(db, 'file_hash', interrupted)
-    with pytest.raises(RuntimeError):
-        db.backfill_media_hashes(batch_size=1)
-    with db.connect() as conn:
-        assert fixture_sql(conn, 'SELECT image_sha256 FROM images WHERE id=%s', (first,)).fetchone()[0]
-        assert fixture_sql(conn, 'SELECT image_sha256 FROM images WHERE id=%s', (second,)).fetchone()[0] is None
-    monkeypatch.setattr(db, 'file_hash', real_hash)
-    for identifier in (first, second):
-        (db.DATA / 'thumbs' / f'{identifier:064x}.jpg').write_bytes(b'thumb')
-    db.init()
-    monkeypatch.setattr(db, 'file_hash', lambda path: pytest.fail('completed hashes recomputed'))
-    db.init()
 
 
 def test_import_stable_and_changed_derivatives(client, tmp_path, monkeypatch):

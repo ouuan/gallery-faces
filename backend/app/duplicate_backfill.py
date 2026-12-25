@@ -157,8 +157,7 @@ def run(stop):
                     previous = progress
                 next_report = time.monotonic() + 60
                 phase = state
-            worked = duplicate_index.compress_batch()
-            worked = step() or worked
+            worked = step()
             if not worked and phase == 'running':
                 for _ in range(8):
                     if stop.is_set():

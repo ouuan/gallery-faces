@@ -7,8 +7,8 @@ from zipfile import ZipFile
 import pytest
 from PIL import Image, ImageOps
 
-from app import cache_status, db, display_migration, importer, main, media_cache, vision
-from test_restart_recovery import RAW, crash
+from app import cache_status, db, importer, main, media_cache, vision
+from test_restart_recovery import RAW
 from test_workflows import client
 
 
@@ -87,10 +87,9 @@ def test_faces_and_crops_use_oriented_coordinates(client, tmp_path, orientation)
         assert crop.getpixel((2, 2)) == expected.getpixel((3, 3))
 
 
-def test_migrate_only_after_verified_original(client, tmp_path, monkeypatch):
+def test_legacy_display_without_original(client, tmp_path):
     source = tmp_path / 'source.png'
     Image.new('RGB', (20, 10), 'blue').save(source)
-    monkeypatch.setattr(importer, 'IMPORT', tmp_path)
     row = imported(source)
     display = db.DATA / 'images' / row['filename']
     with Image.open(source) as image:
@@ -100,27 +99,10 @@ def test_migrate_only_after_verified_original(client, tmp_path, monkeypatch):
         fixture_sql(conn, "UPDATE images SET display_mode='legacy',display_sha256=%s", (bytes.fromhex(old_hash),))
     original = media_cache.asset_path(row, 'original')
     original.unlink()
-    offline = source.rename(tmp_path / 'offline')
-    display_migration.migrate_one(row['id'])
+    db.init()
     old_url = f'/api/v1/media/by-hash/image/{old_hash}'
     assert client.get(old_url).content == display.read_bytes()
-    offline.rename(source)
-    with display.open('rb') as pinned:
-        crash(tmp_path, f'''
-import os
-from app import display_migration, importer
-from pathlib import Path
-importer.IMPORT = Path({str(tmp_path)!r})
-importer.retire_display = lambda *_: os._exit(73)
-display_migration.migrate_one({row['id']})
-''')
-        assert client.get(old_url).content == display.read_bytes()
-        display_migration.migrate_one(row['id'])
-        display_migration.migrate_one(row['id'])
-        assert display.exists() and not db.cleanup_deleted_files() and not display.exists()
-        assert pinned.read() and original.read_bytes() == source.read_bytes()
-    assert client.get(old_url).status_code == 404
-    assert client.get(main.variant_url(row, 'image')).content == source.read_bytes()
+    assert client.get(f'/api/v1/admin/media/{row["id"]}').content == display.read_bytes()
 
 
 def test_shared_recovery(client, tmp_path, monkeypatch):

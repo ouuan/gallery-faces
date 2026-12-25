@@ -66,11 +66,11 @@ def init():
     with startup_phase('database schema check'), engine().connect() as connection:
         check_schema(connection)
     with startup_phase('data directory setup'):
-        for folder in ('images', 'originals', 'thumbs', 'references', 'models', 'cookies', 'downloads'):
+        for folder in ('images', 'originals', 'thumbs', 'references', 'models', 'downloads'):
             (DATA / folder).mkdir(parents=True, exist_ok=True)
     with startup_phase('database defaults and file recovery'), connect() as db:
         with startup_phase('database defaults'):
-            # Existing installations and SQLite imports used one margin for everyone.
+            # Existing installations used one margin for everyone.
             margin = settings(db).get('margin', DEFAULT_SETTINGS['margin'])
             if float(margin) > 1:
                 margin = '1'
@@ -89,11 +89,6 @@ def init():
             recover_hidden_files(db)
         with startup_phase('group index refresh'):
             group_index.refresh(db)
-    with startup_phase('download cookie migration'):
-        from .download_accounts import migrate_cookies
-        migrate_cookies()
-    with startup_phase('media hash backfill'):
-        backfill_media_hashes()
 
 
 ORIGINAL_SUFFIXES = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp', 'AVIF': '.avif'}
@@ -150,47 +145,6 @@ def recover_hidden_files(db):
 def file_hash(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def backfill_media_hashes(batch_size=100):
-    # Commit each batch; completed fields survive interrupted upgrades. Missing
-    # files remain NULL and can be retried after storage has been repaired.
-    last_id = 0
-    while True:
-        with connect(True) as db:
-            rows = db.execute(
-                sa.select(model.Image)
-                .where(
-                    model.Image.trashed_at.is_(None),
-                    model.Image.id > last_id,
-                    sa.or_(
-                        sa.and_(model.Image.display_mode != 'original', model.Image.display_sha256.is_(None)),
-                        model.Image.thumbnail_sha256.is_(None),
-                        model.Image.original_extension.is_(None),
-                    ),
-                )
-                .order_by(model.Image.id)
-                .limit(batch_size),
-            ).fetchall()
-            if not rows:
-                break
-            for row in rows:
-                for column, folder in (("image_sha256", "images"), ("thumbnail_sha256", "thumbs")):
-                    if row[column] is None:
-                        try:
-                            digest = file_hash(DATA / folder / (thumbnails.name(row) if folder == 'thumbs' else row['filename']))
-                        except OSError:
-                            logging.getLogger(__name__).warning("%s unavailable for image %s", folder, row["id"])
-                        else:
-                            target = 'display_sha256' if column == 'image_sha256' else column
-                            db.execute(sa.update(model.Image).where(model.Image.id == row['id']).values({target: digest}))
-                if row["original_filename"] is None:
-                    original = next(existing_originals(row), None)
-                    if original:
-                        db.execute(sa.update(model.Image).values(original_extension=original.suffix).where(model.Image.id == row['id']))
-                    else:
-                        logging.getLogger(__name__).warning("Original unavailable for image %s", row["id"])
-            last_id = rows[-1]["id"]
 
 
 def settings(db):

@@ -6,13 +6,13 @@ from .upserts import replace_on_conflict
 from .security import download_url
 
 
-def create(db, last_id, *, after=0, legacy_task=None):
+def create(db, last_id):
     from . import media_cache
-    batch = db.execute(sa.insert(model.RestoreBatch).values(last_id=last_id, legacy_task=legacy_task).returning(model.RestoreBatch.id)).fetchone()[0]
+    batch = db.execute(sa.insert(model.RestoreBatch).values(last_id=last_id).returning(model.RestoreBatch.id)).fetchone()[0]
     scan = db.execute(
         sa.select(model.Image.id, model.Image.original_filename, model.Image.original_evicted, model.Image.original_lost)
         .where(
-            model.Image.id > after,
+            model.Image.id > 0,
             model.Image.id <= last_id,
             model.Image.hidden.is_(False),
             model.Image.original_filename.is_not(None),

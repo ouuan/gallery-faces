@@ -43,6 +43,16 @@ def test_import_finds_transformed_versions(client, tmp_path, variant, decision, 
             assert (hashes[0] ^ hashes[1]).bit_count() > 10
 
 
+def test_read_uncompressed_features():
+    points = np.array([[3, 5]], dtype=np.float32)
+    descriptors = np.arange(128, dtype=np.uint8).reshape(1, 128)
+    saved = dict(rect=[0, 0, 10, 10], trimmed_hash=None, compressed=False,
+                 points=points.tobytes(), descriptors=descriptors.tobytes())
+    features = duplicate_index.load_features(saved)
+    np.testing.assert_array_equal(features.points, points)
+    np.testing.assert_array_equal(features.descriptors, descriptors)
+
+
 def test_alignment_backfill_preserves_review_and_retries(client, monkeypatch):
     seed = import_module('app.migrations.versions.0013_duplicate_alignments').seed_alignments
     with db.connect(True) as conn:

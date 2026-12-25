@@ -17,7 +17,7 @@ Verifier v2 reuses the existing feature index. On upgrade, the worker rechecks o
 
 For a denser synthetic workload, pass `--noise 30000 --noise-words 350`. Each simulated image draws 280 words from the full vocabulary and 70 from a shared pool of 8,192, then removes duplicates. Use `--noise-words 1000` to simulate the older feature density. The timing includes both pHash and visual-word candidate retrieval. Verification runs only on the supplied photos and their variants. Use the same source directory and settings for comparisons.
 
-PostgreSQL stores each image's sorted visual words as an `integer[]` with a GIN index and keeps compressed feature descriptors as `bytea`. Benchmark database growth and lookup latency against a disposable copy of the expected production size. There is no FTS5 rebuild or SQLite vacuum step.
+PostgreSQL stores each image's sorted visual words as an `integer[]` with a GIN index and keeps compressed feature descriptors as `bytea`. Benchmark database growth and lookup latency against a disposable copy of the expected production size. Older uncompressed descriptors remain readable.
 
 Migration 0024 builds document frequencies from the existing word lists. Statement triggers maintain counts in the same transaction as inserts, replacements and deletes. Each image contributes once per word, including trashed images until their index rows are deleted. Both search orientations skip words with more than 256 images before probing GIN. The same counts supply inverse-frequency weights.
 

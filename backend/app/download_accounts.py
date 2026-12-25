@@ -121,18 +121,6 @@ def legacy(conn, platform, content):
                  set_=dict(cookies=statement.excluded.cookies, hint=None, **RESET_TEST)))
 
 
-def migrate_cookies():
-    with db.connect(True) as conn:
-        marker = pg_insert(model.PrivateConfig).values(key='download-accounts:migrated', value='1').on_conflict_do_nothing()
-        if conn.connection.scalar(marker.returning(model.PrivateConfig.key)) is not None:
-            for platform in PLATFORMS:
-                path = db.DATA / 'cookies' / f'{platform}.txt'
-                if path.is_file():
-                    legacy(conn, platform, cookie_bytes(path.read_bytes(), platform))
-    for platform in PLATFORMS:
-        (db.DATA / 'cookies' / f'{platform}.txt').unlink(missing_ok=True)
-
-
 def lookup(conn, kind, identifier):
     row = conn.session.get(TABLES[kind], identifier)
     if not row:

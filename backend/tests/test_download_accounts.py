@@ -305,19 +305,19 @@ def test_task_details_show_selected_accounts(client):
     assert accounts() == [dict(platform='x', id=replacement, alias='备用')]
 
 
-def test_legacy_migration_once(client):
+def test_default_cookie_account_is_independent(client):
     content = b'# Netscape HTTP Cookie File\n.x.com\tTRUE\t/\tTRUE\t0\tauth_token\told\n'
-    with db.connect(True) as conn:
-        fixture_sql(conn, "DELETE FROM private_config WHERE key='download-accounts:migrated'")
     path = db.DATA / 'cookies' / 'x.txt'
+    path.parent.mkdir()
     path.write_bytes(content)
-    download_accounts.migrate_cookies()
-    assert not path.exists()
+    db.init()
+    assert path.read_bytes() == content
+    assert client.get(ADMIN + '/accounts').json() == []
+    client.post(ADMIN + '/cookies/x', files={'file': ('x.txt', content)})
     create(client, 'x', 'B', 'auth_token=second')
     client.post(ADMIN + '/cookies/x', files={'file': ('x.txt', content.replace(b'old', b'new'))})
     assert b'new' in download_accounts.select_credentials('x').cookies
     client.delete(ADMIN + '/cookies/x')
-    download_accounts.migrate_cookies()
     assert [row['alias'] for row in client.get(ADMIN + '/accounts').json()] == ['B']
 
 

@@ -3,7 +3,7 @@
 ## Platform
 web
 ## Stack
-Vue 3, TypeScript, Vite, Router, Pinia, Naive UI; FastAPI, SQLite, CPU worker, Docker Compose.
+Vue 3, TypeScript, Vite, Router, Pinia, Naive UI; FastAPI, PostgreSQL 18, CPU worker, Docker Compose.
 ## Users
 Visitors browse photographs on phones and computers. One administrator imports photographs and organizes a library of 30–100 people, primarily on desktop.
 ## Product Purpose

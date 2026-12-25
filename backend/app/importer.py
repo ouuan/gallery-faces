@@ -77,7 +77,7 @@ class PreparedMedia:
     original: Path
     mode: str
     display_hash: str | None
-    thumbnail_hash: str | None
+    thumbnail_hash: str
     phash: str | None
     files: list
 
@@ -94,8 +94,7 @@ class PreparedMedia:
 
 
 @contextmanager
-def prepare_media(path, digest, *, refresh=False, thumbnail=True, calculate_phash=True, expected_display=None,
-                  original_hint=None):
+def prepare_media(path, digest, *, refresh=False, calculate_phash=True, original_hint=None):
     with ExitStack() as stack:
         guard = stack.enter_context((DATA / 'prepared-media.lock').open('a'))
         fcntl.flock(guard, fcntl.LOCK_SH)
@@ -131,7 +130,7 @@ def prepare_media(path, digest, *, refresh=False, thumbnail=True, calculate_phas
             filename = digest + '.jpg'
             display = raw
 
-            def derivative(folder, name, encoding, encode, expected=None):
+            def derivative(folder, name, encoding, encode):
                 target = DATA / folder / name
                 temporary = stage(folder)
                 before = stamp(target)
@@ -142,7 +141,7 @@ def prepare_media(path, digest, *, refresh=False, thumbnail=True, calculate_phas
                     except FileNotFoundError:
                         pass
                     else:
-                        if valid_image(temporary, encoding) and (not expected or file_hash(temporary) == expected):
+                        if valid_image(temporary, encoding):
                             reusable = before
                 if reusable is None:
                     encode(oriented, temporary)
@@ -150,10 +149,10 @@ def prepare_media(path, digest, *, refresh=False, thumbnail=True, calculate_phas
                 return temporary
 
             if mode == 'frame':
-                display = derivative('images', filename, 'jpeg', encode_display, expected_display)
-            thumb = derivative('thumbs', thumbnails.filename(filename, thumbnails.WRITE_FORMAT), thumbnails.WRITE_FORMAT, thumbnails.encode) if thumbnail else None
+                display = derivative('images', filename, 'jpeg', encode_display)
+            thumb = derivative('thumbs', thumbnails.filename(filename, thumbnails.WRITE_FORMAT), thumbnails.WRITE_FORMAT, thumbnails.encode)
         yield PreparedMedia(digest, raw.stat().st_size, filename, width, height, original, mode,
-                            None if mode == 'original' else file_hash(display), file_hash(thumb) if thumb else None,
+                            None if mode == 'original' else file_hash(display), file_hash(thumb),
                             phash(display) if calculate_phash else None, files)
 
 
