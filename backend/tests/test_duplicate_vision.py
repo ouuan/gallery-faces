@@ -502,6 +502,46 @@ def test_word_frequency_cutoff_includes_hidden_documents(client):
         assert duplicate_index.candidates(connection, row, descriptor) == [2]
 
 
+def test_feature_screen_preserves_fallback_and_mirror():
+    photo = data.astronaut()
+    first, second = map(duplicate_vision.extract, (photo, data.coffee()))
+    far = 'ffffffffffffffff'
+    reject = duplicate_vision.reject_candidate
+    assert reject(first, second, '0', far)
+    assert not reject(first, second, None, far)
+    assert not reject(first, second, '0', 'fffff')
+    assert not reject(first, duplicate_vision.extract(photo[:, ::-1]), '0', far)
+    assert not reject(first, duplicate_vision.extract(photo[100:409, 57:381]), '0', far)
+    sparse = duplicate_vision.Features(second.rect, None, second.points[:63], second.descriptors[:63])
+    assert not reject(first, sparse, '0', far)
+    second.trimmed_hash = '1'
+    assert not reject(first, second, '0', far)
+
+
+def test_import_and_backfill_skip_pixels_only_for_new_unrelated_pairs(client, tmp_path, monkeypatch):
+    a = store(tmp_path, 1, data.astronaut())
+    b = store(tmp_path, 2, data.coffee())
+    with db.connect(True) as conn:
+        fixture_sql(conn, 'DELETE FROM duplicate_checks')
+        fixture_sql(conn, 'DELETE FROM duplicate_decisions')
+    read = duplicate_index.pixels
+    reads = []
+    def tracked(row, local):
+        reads.append(row['id'])
+        return read(row, local)
+    monkeypatch.setattr(duplicate_index, 'pixels', tracked)
+    monkeypatch.setattr(duplicate_index, 'candidates', lambda conn, row, f: [a if row['id'] == b else b])
+    assert importer.deduplicate(b)
+    assert importer.deduplicate(a, local=True)
+    assert reads == [b, a]
+    with db.connect(True) as conn:
+        assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_checks').fetchone()
+        fixture_sql(conn, "INSERT INTO duplicate_decisions VALUES(%s,%s,'pending',.8)", (a,b))
+    reads.clear()
+    assert importer.deduplicate(b, local=True)
+    assert reads == [b, a]
+
+
 @pytest.mark.parametrize('variant,tags', [
     ('tilt', ['crop', 'rotation']), ('expand', ['rotation']),
     ('quarter', ['rotation']), ('half', ['rotation']), ('three_quarters', ['rotation']),

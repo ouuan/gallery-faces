@@ -42,7 +42,8 @@ const duplicateSteps = {
 };
 const stepLabels = { ...faceSteps, ...duplicateSteps, result_write: '写入结果' };
 const duplicateDetails = {
-  phash: 'pHash 检索', visual_words: '视觉词检索', file_read: '读取候选文件', image_decode: '解码候选图片',
+  phash: 'pHash 检索', visual_words: '视觉词检索', prefilter: '特征预筛选',
+  file_read: '读取候选文件', image_decode: '解码候选图片',
   feature_query: '查询数据库特征', feature_decode: '解析已存特征', feature_extract: '重算缺失特征',
   registration: 'SIFT 配准', ssim: 'SSIM 计算',
 };
@@ -180,6 +181,7 @@ function duration(seconds: number) {
               <strong>查重明细</strong>
               <template v-if="task.result.duplicate_stats.counts.candidates != null">
                 <span>去重后候选 {{ task.result.duplicate_stats.counts.candidates }} 张</span>
+                <span v-if="task.result.duplicate_stats.counts.prefiltered != null">预筛排除 {{ task.result.duplicate_stats.counts.prefiltered }} 张</span>
                 <span>已比对 {{ task.result.duplicate_stats.counts.verified }} 张</span>
                 <span>缺失特征 {{ task.result.duplicate_stats.counts.missing_features }} 张</span>
               </template>

@@ -10,6 +10,10 @@ from .duplicate_stats import measure
 FEATURE_VERSION = 1
 VERSION = 13
 PHASH_CANDIDATE_DISTANCE = 10
+# Keep a wider margin for the pixel fallback than for hash-only retrieval.
+PREFILTER_DISTANCE = 20
+MIN_DISTINCT_POINTS = 64
+MIN_REVIEW_MATCHES = 5
 FEATURE_SIDE = 960
 POINTS_PER_CELL = 8
 PROJECTIONS = np.random.default_rng(7142).standard_normal((128, 60)).astype(np.float32)
@@ -105,6 +109,25 @@ def extract(pixels):
 def descriptor_matches(first, second):
     pairs = cv2.BFMatcher(cv2.NORM_L2).knnMatch(first.descriptors, second.descriptors, k=2)
     return [best for best, other in pairs if best.distance < .76 * other.distance]
+
+
+@measure('prefilter')
+def reject_candidate(first, second, first_hash, second_hash):
+    """Screen new pairs only. Weak descriptors alone cannot rule out whole-image matches."""
+    if not first_hash or not second_hash or min(len(first.points), len(second.points)) < MIN_DISTINCT_POINTS:
+        return False
+    for a in (first_hash, first.trimmed_hash):
+        for b in (second_hash, second.trimmed_hash):
+            if a and b and (int(a, 16) ^ int(b, 16)).bit_count() <= PREFILTER_DISTANCE:
+                return False
+
+    # Five distinct targets are necessary for five mutual matches and
+    # registration needs at least eight. No reverse match or fit is needed
+    # when even this upper bound is too low in both orientations.
+    def enough(source):
+        return len({m.trainIdx for m in descriptor_matches(source, second)}) >= MIN_REVIEW_MATCHES
+
+    return not enough(first) and not enough(Features(first.rect, None, first.points, first.mirrored_descriptors()))
 
 
 @measure('registration')
@@ -362,12 +385,12 @@ def mutual_match_count(first, second):
 
 
 def unregistered_match(first, second, score):
-    if score is None or score >= .7 or min(len(first.points), len(second.points)) < 64:
+    if score is None or score >= .7 or min(len(first.points), len(second.points)) < MIN_DISTINCT_POINTS:
         return Match(['no_geometry'], score)
-    if mutual_match_count(first, second) >= 5:
+    if mutual_match_count(first, second) >= MIN_REVIEW_MATCHES:
         return Match(['no_geometry'], score)
     mirrored = Features(first.rect, None, first.points, first.mirrored_descriptors())
-    distinct = mutual_match_count(mirrored, second) < 5
+    distinct = mutual_match_count(mirrored, second) < MIN_REVIEW_MATCHES
     return Match(['distinct'] if distinct else ['no_geometry'], score)
 
 

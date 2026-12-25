@@ -355,6 +355,15 @@ def consider_pair(first, second, config, *, local=False, cached=None):
         if len(rows) != 2 or any(row['hidden'] for row in rows):
             return
         left, right = rows
+        # Only screen fresh retrievals. Rechecks, existing decisions and
+        # cross-group merge checks require the full pixel comparison.
+        if state == (None, None) and cached and first in cached and second not in cached:
+            query, other = (left, right) if first == left['id'] else (right, left)
+            loaded = duplicate_index.candidate(other, query['phash'], cached[first][1], local=local,
+                                               persist=True, candidate_first=other is left)
+            if loaded is None:
+                return
+            cached = {**cached, second: loaded}
         # Distinct and burst results withdraw pending pairs. Unaligned and
         # uncertain results keep a score and remain available for review.
         match = pair_match(left, right, local, cached or {})

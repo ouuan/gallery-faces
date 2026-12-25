@@ -68,7 +68,8 @@ def import_sqlite(source, destination):
     if source.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
         raise ValueError('SQLite integrity check failed')
     tables = {name for name, in source.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
-    expected = set(metadata.tables) - GROUP_INDEXES - {'duplicate_rechecks', 'duplicate_recheck_progress', 'duplicate_alignments'}
+    expected = set(metadata.tables) - GROUP_INDEXES - {
+        'duplicate_rechecks', 'duplicate_recheck_progress', 'duplicate_alignments', 'duplicate_word_frequencies'}
     if missing := expected - tables:
         raise ValueError(f'SQLite v26 is missing tables: {", ".join(sorted(missing))}')
     if unknown := tables - set(metadata.tables) - LEGACY_INTERNAL_TABLES:
@@ -191,6 +192,7 @@ def import_sqlite(source, destination):
     import_module('.migrations.versions.0021_distinct_rechecks', __package__).seed_rechecks(destination)
     import_module('.migrations.versions.0022_registration_rechecks', __package__).seed_rechecks(destination)
     import_module('.migrations.versions.0023_distinct_threshold_rechecks', __package__).seed_rechecks(destination)
+    import_module('.migrations.versions.0024_word_frequencies', __package__).seed_frequencies(destination)
     copied['duplicate_checks'] = destination.scalar(select(func.count()).select_from(metadata.tables['duplicate_checks']))
     with Session(bind=destination) as session:
         refresh(Database(session))

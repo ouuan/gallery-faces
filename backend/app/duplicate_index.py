@@ -11,7 +11,7 @@ import sqlalchemy as sa
 
 from . import schema as model
 from .upserts import replace_on_conflict
-from . import db as storage, duplicate_stats, media_cache
+from . import db as storage, duplicate_stats, duplicate_vision, media_cache
 from .duplicate_vision import FEATURE_SIDE, FEATURE_VERSION, Features, PHASH_CANDIDATE_DISTANCE, POINTS_PER_CELL, extract
 from .schema import DuplicateWordList
 
@@ -126,15 +126,41 @@ def load_features(saved):
                     np.frombuffer(descriptors, np.uint8).reshape(-1, 128))
 
 
-def features(row, *, local=False, image=None, persist=True):
+def indexed_features(row):
     with duplicate_stats.measure('feature_query'), storage.connect() as db:
         saved = db.execute(sa.select(model.DuplicateFeature).where(model.DuplicateFeature.image_id == row['id'], model.DuplicateFeature.version == FEATURE_VERSION)).fetchone()
     if saved:
         with duplicate_stats.measure('feature_decode'):
             return load_features(saved)
+    return None
+
+
+def candidate(row, query_hash, query_features, *, local, persist, candidate_first=False):
+    """Read the candidate's pixels only after checking its stored features."""
+    saved = indexed_features(row)
+    if saved is not None:
+        if candidate_first:
+            reject = duplicate_vision.reject_candidate(saved, query_features, row['phash'], query_hash)
+        else:
+            reject = duplicate_vision.reject_candidate(query_features, saved, query_hash, row['phash'])
+        if reject:
+            duplicate_stats.count('prefiltered')
+            return None
+    image = pixels(row, local)
+    return image, saved if saved is not None else extract_features(row, image, persist)
+
+
+def features(row, *, local=False, image=None, persist=True):
+    saved = indexed_features(row)
+    if saved is not None:
+        return saved
+    return extract_features(row, image if image is not None else pixels(row, local), persist)
+
+
+def extract_features(row, image, persist):
     duplicate_stats.count('missing_features')
     with duplicate_stats.measure('feature_extract'):
-        result = extract(image if image is not None else pixels(row, local))
+        result = extract(image)
     if not persist:
         return result
     words = result.words()
@@ -206,12 +232,15 @@ def retrieve(db, phash, descriptor, *, exclude=None, visibility=None):
 
 def word_candidates(db, descriptor, exclude, visibility):
     found = set()
-    votes = sa.text('''WITH postings AS MATERIALIZED (
-        SELECT ARRAY(SELECT image_id FROM duplicate_word_lists WHERE words @> ARRAY[word] LIMIT 257) AS ids
-        FROM unnest(CAST(:words AS integer[])) word)
-        SELECT image_id,sum(1.0/cardinality(ids)) AS score
+    votes = sa.text('''WITH eligible AS MATERIALIZED (
+        SELECT word, frequency FROM duplicate_word_frequencies
+        WHERE word = ANY(CAST(:words AS integer[])) AND frequency BETWEEN 1 AND 256
+        ), postings AS MATERIALIZED (
+        SELECT frequency, ARRAY(SELECT image_id FROM duplicate_word_lists
+                                WHERE words @> ARRAY[word] LIMIT eligible.frequency) AS ids
+        FROM eligible)
+        SELECT image_id,sum(1.0/frequency) AS score
         FROM postings CROSS JOIN unnest(ids) hit(image_id)
-        WHERE cardinality(ids) BETWEEN 1 AND 256
         GROUP BY image_id HAVING count(*)>=3''').columns(image_id=sa.BigInteger, score=sa.Numeric).subquery()
     query = (sa.select(votes.c.image_id).join(model.Image, model.Image.id == votes.c.image_id)
              .where(~model.Image.hidden).order_by(votes.c.score.desc(), votes.c.image_id).limit(50))

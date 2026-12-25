@@ -56,7 +56,7 @@ def test_submit_poll_cleanup(client, monkeypatch, tmp_path):
     assert not list((tmp_path/'recognition-tmp').iterdir())
     history = client.get('/api/v1/admin/tasks?kind=recognition').json()['items'][0]
     stats = history['result']['duplicate_stats']
-    assert stats['counts'] == dict(phash=0, visual_words=0, candidates=0, verified=0, missing_features=0)
+    assert stats['counts'] == dict(phash=0, visual_words=0, candidates=0, prefiltered=0, verified=0, missing_features=0)
     assert set(stats['timings_ms']) == {'phash', 'visual_words'}
     timings = history['result']['timings_ms']
     assert set(timings) == {'references', 'image_info', 'models', 'face_detection', 'face_features',
@@ -190,9 +190,20 @@ def test_public_duplicates(client, monkeypatch, tmp_path):
     exact = add(2, photo)
     crop = add(3, photo[100:409, 57:381])
     pending = add(4, np.rot90(photo))
+    unrelated = add(5, data.coffee())
     with db.connect() as conn:
         conn.execute(sa.update(Photo).where(Photo.id != pending).values(detection='done'))
         conn.execute(sa.delete(DuplicateFeature).where(DuplicateFeature.image_id == crop))
+        # Force a visual-word collision without changing the stored SIFT descriptors.
+        from app.schema import DuplicateWordList
+        words = conn.connection.scalar(sa.select(DuplicateWordList.words).where(DuplicateWordList.image_id == exact))
+        conn.execute(sa.update(DuplicateWordList).where(DuplicateWordList.image_id == unrelated).values(words=words))
+
+    read = recognition.duplicate_index.pixels
+    def tracked(row, local):
+        assert row['id'] != unrelated
+        return read(row, local)
+    monkeypatch.setattr(recognition.duplicate_index, 'pixels', tracked)
 
     def counts():
         with db.connect() as conn:
@@ -218,13 +229,15 @@ def test_public_duplicates(client, monkeypatch, tmp_path):
     timings = record['timings_ms']
     stats = record['duplicate_stats']
     assert 'duplicate_stats' not in result
-    assert stats['counts']['candidates'] == stats['counts']['verified'] == 2
+    assert stats['counts']['candidates'] == 3
+    assert stats['counts']['prefiltered'] == 1
+    assert stats['counts']['verified'] == 2
     assert stats['counts']['missing_features'] == 1
-    assert stats['counts']['visual_words'] == 2
+    assert stats['counts']['visual_words'] == 3
     assert 1 <= stats['counts']['phash'] <= 2
     for parent, keys in {
         'candidate_search': ['phash', 'visual_words'],
-        'candidate_load': ['file_read', 'image_decode', 'feature_query', 'feature_decode', 'feature_extract'],
+        'candidate_load': ['file_read', 'image_decode', 'feature_query', 'feature_decode', 'feature_extract', 'prefilter'],
         'candidate_verify': ['registration', 'ssim'],
     }.items():
         values = [stats['timings_ms'][key] for key in keys]

@@ -130,6 +130,32 @@ def test_visual_words_upgrade_and_downgrade():
         assert [unpack_words(row.packed) for row in sql('SELECT packed FROM duplicate_word_lists ORDER BY image_id')] == [[0,3145727], []]
 
 
+def test_document_frequency_migration_and_updates():
+    with postgres_schema(), engine().begin() as connection:
+        cfg = config(connection)
+        command.downgrade(cfg, '0023')
+        sql = connection.exec_driver_sql
+        sql('INSERT INTO duplicate_groups(id) VALUES (1)')
+        sql("""INSERT INTO images(id,sha256,width,height,group_id)
+               SELECT i,sha256(convert_to(i::text,'UTF8')),10,10,1 FROM generate_series(1,3) i""")
+        sql("INSERT INTO duplicate_word_lists VALUES (1,'{0,0,2}'),(2,'{0,3}'),(3,'{}')")
+        command.upgrade(cfg, 'head')
+        def frequencies():
+            return sql("SELECT word,frequency FROM duplicate_word_frequencies ORDER BY word").all()
+        assert frequencies() == [(0, 2), (2, 1), (3, 1)]
+        sql("INSERT INTO duplicate_word_lists VALUES (1,'{0,3,3}') ON CONFLICT (image_id) DO UPDATE SET words=excluded.words")
+        assert frequencies() == [(0, 2), (3, 2)]
+        with connection.begin_nested() as savepoint:
+            sql("UPDATE duplicate_word_lists SET words='{4}'")
+            assert frequencies() == [(4, 3)]
+            savepoint.rollback()
+        assert frequencies() == [(0, 2), (3, 2)]
+        sql("DELETE FROM images WHERE id=1")
+        assert frequencies() == [(0, 1), (3, 1)]
+        sql("TRUNCATE duplicate_word_lists")
+        assert frequencies() == []
+
+
 def test_filter_upgrade_rechecks_old_evidence():
     with postgres_schema(), engine().begin() as connection:
         cfg = config(connection)
@@ -258,6 +284,7 @@ def test_sqlite_import_preserves_json_values():
         assert destination.exec_driver_sql('SELECT id FROM groups ORDER BY display_order').scalars().all() == [4,8]
         assert destination.exec_driver_sql('SELECT person_id FROM person_groups ORDER BY group_id,display_order').scalars().all() == [2,6,6]
         assert destination.exec_driver_sql('SELECT words FROM duplicate_word_lists').scalar_one() == [1,3]
+        assert destination.exec_driver_sql('SELECT word,frequency FROM duplicate_word_frequencies ORDER BY word').all() == [(1,1),(3,1)]
         assert destination.exec_driver_sql('SELECT b,tags FROM duplicate_checks').all() == [(2, ['whole'])]
         assert destination.exec_driver_sql('SELECT b,version FROM duplicate_rechecks ORDER BY b').all() == [
             (2, duplicate_vision.VERSION), (3, duplicate_vision.VERSION)]

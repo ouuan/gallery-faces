@@ -264,6 +264,13 @@ class DuplicateWordList(Base):
     words: Mapped[list[int]] = mapped_column(ARRAY(Integer))
 
 
+class DuplicateWordFrequency(Base):
+    __tablename__ = 'duplicate_word_frequencies'
+
+    word: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    frequency: Mapped[int] = mapped_column(Integer)
+
+
 class Face(Base):
     __tablename__ = 'faces'
 

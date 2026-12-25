@@ -273,6 +273,7 @@ def find_duplicates(path, task_id, deadline, *, step=lambda name: None):
             ids = duplicate_index.retrieve(db, image_hash, descriptor, exclude=exact, visibility=public_image(Photo))
             rows = db.execute(sa.select(Photo).where(Photo.id.in_(ids), public_image(Photo)).order_by(Photo.id)).fetchall()
         duplicate_stats.count('candidates', len(rows))
+        duplicate_stats.count('prefiltered', 0)
         duplicate_stats.count('verified', 0)
         duplicate_stats.count('missing_features', 0)
         for row in rows:
@@ -282,8 +283,10 @@ def find_duplicates(path, task_id, deadline, *, step=lambda name: None):
             try:
                 # A visitor search must not trigger remote restores or write index entries.
                 step('candidate_load')
-                other = duplicate_index.pixels(row, local=True)
-                features = duplicate_index.features(row, image=other, persist=False)
+                loaded = duplicate_index.candidate(row, image_hash, descriptor, local=True, persist=False)
+                if loaded is None:
+                    continue
+                other, features = loaded
                 step('candidate_verify')
                 match = duplicate_vision.verify(pixels, other, descriptor, features, similarity_only=True)
                 duplicate_stats.count('verified')
