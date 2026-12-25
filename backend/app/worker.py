@@ -498,7 +498,7 @@ def uses_download_round(task):
 
 def importer_deduplicate(task):
     from .importer import deduplicate
-    complete = deduplicate(task['image_id'])
+    complete = deduplicate(task['image_id'], local=task['tier'] == 'maintenance')
     if not complete:
         with connect(True) as db:
             db.execute(sa.update(model.Task).where(model.Task.id == task['id']).values(
@@ -578,9 +578,9 @@ def claim(kinds=("recognition", "deduplicate", "detect", "rematch", "duplicate_r
                 started_at=sa.func.coalesce(model.Task.started_at, sa.func.statement_timestamp()),
                 finished_at=None,
                 stage='检测人脸' if task['kind'] == 'detect' else '开始处理',
-                done=0,
+                done=task['done'] if task['kind'] == 'duplicate_recheck' else 0,
                 speed=0,
-                total=sa.case((model.Task.kind == 'detect', 1), else_=0),
+                total=task['total'] if task['kind'] == 'duplicate_recheck' else int(task['kind'] in ('detect', 'deduplicate')),
             )
             .where(model.Task.id == task['id']),
         )

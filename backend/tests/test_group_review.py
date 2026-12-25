@@ -8,7 +8,7 @@ from app import schema as model
 
 from app import db, importer
 from psycopg.types.json import Jsonb as jsonb
-from test_workflows import client, image, recycle
+from test_workflows import client, run_deduplication, image, recycle
 from test_trash import photo, run_restore
 
 
@@ -289,6 +289,7 @@ def test_import_new_copy_and_selective_restore(client, tmp_path, monkeypatch):
         fixture_sql(conn, "INSERT INTO faces(image_id,box,locked) VALUES(%s,ARRAY[0,0,10,10],true)", (first,))
     assert listing(client) == []
     monkeypatch.setattr(importer, 'deduplicate', deduplicate)
+    run_deduplication(first)
     monkeypatch.setattr(importer, 'phash', lambda _: '0')
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE images SET phash='0' WHERE id=%s", (first,))
@@ -296,6 +297,7 @@ def test_import_new_copy_and_selective_restore(client, tmp_path, monkeypatch):
     Image.new('RGB', (128, 96), 'red').save(path)
     second = importer.import_file(path, {'category': 'twitter', 'tweet_id': '2', 'num': 1,
         'author': {'name': 'alice'}, 'date': '2026-01-01T00:00:00Z'})
+    run_deduplication(second)
     with db.connect() as conn:
         assert fixture_sql(conn, 'SELECT group_id FROM images WHERE id=%s', (second,)).fetchone()[0] == group
     assert listing(client)[0]['id'] == second

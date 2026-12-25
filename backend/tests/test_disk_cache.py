@@ -17,7 +17,7 @@ from PIL import Image
 from app import db, importer, main, media_cache as cache, worker
 from app import cache_status
 from psycopg.types.json import Jsonb as jsonb
-from test_workflows import client, recycle
+from test_workflows import client, run_deduplication, recycle
 
 
 def photo(tmp_path, number=1, color='red'):
@@ -280,9 +280,11 @@ def test_cleanup_skips_inaccessible_candidate(client, tmp_path, monkeypatch):
 
 def test_unavailable_duplicate_deferred_without_blocking_import(client, tmp_path, monkeypatch):
     cold, _ = photo(tmp_path)
+    run_deduplication(cold['id'])
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE settings SET value='1' WHERE key='ssim_threshold'")
     warm, _ = photo(tmp_path, 2, (245, 0, 0))
+    run_deduplication(warm['id'])
     with db.connect(True) as conn:
         fixture_sql(conn, "UPDATE images SET phash='1',image_used=1")
     evict(cold, 'image')
@@ -291,16 +293,17 @@ def test_unavailable_duplicate_deferred_without_blocking_import(client, tmp_path
     monkeypatch.setattr(worker, 'download_media', lambda *args, **kwargs: (_ for _ in ()).throw(ValueError('gone')))
     monkeypatch.setattr(importer, 'phash', lambda _: '1')
     new, _ = photo(tmp_path, 3, (232, 0, 0))
+    task = run_deduplication(new['id'], 'queued')
+    assert task['download_after'] is not None
     with db.connect() as conn:
-        assert fixture_sql(conn, 'SELECT 1 FROM pending_deduplications WHERE image_id=%s', (new['id'],)).fetchone()
         assert fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions WHERE a=%s AND b=%s', (warm['id'], new['id'])).fetchone()
         assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions WHERE a=%s AND b=%s', (cold['id'], new['id'])).fetchone()
     original.write_bytes((tmp_path / 'input-1.png').read_bytes())
     with db.connect(True) as conn:
         fixture_sql(conn, 'UPDATE images SET cache_retry_at=NULL')
-    importer.recover_deduplications(threading.Event())
+        fixture_sql(conn, 'UPDATE tasks SET download_after=NULL WHERE id=%s', (task['id'],))
+    assert run_deduplication(new['id'])['id'] == task['id']
     with db.connect() as conn:
-        assert not fixture_sql(conn, 'SELECT 1 FROM pending_deduplications').fetchone()
         assert fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions WHERE a=%s AND b=%s', (cold['id'], new['id'])).fetchone()
 
 
@@ -566,6 +569,7 @@ def test_invalid_min_idle_hours(monkeypatch, value):
 
 def test_evicted_image_urls_and_local_dedup(client, tmp_path, monkeypatch):
     row, _ = photo(tmp_path)
+    run_deduplication(row['id'])
     before = main.media_urls(row)
     path = evict(row, 'image')
     assert not path.exists()
@@ -573,6 +577,7 @@ def test_evicted_image_urls_and_local_dedup(client, tmp_path, monkeypatch):
     assert client.get(f'/api/v1/gallery/{row["group_id"]}').json()['image_url'] == before['image_url']
     assert not path.exists()
     other, _ = photo(tmp_path, number=2, color=(254, 0, 0))
+    run_deduplication(other['id'])
     assert path.exists()
     with db.connect() as conn:
         assert fixture_sql(conn, 'SELECT count(*) FROM duplicate_decisions WHERE a=%s AND b=%s', (row['id'], other['id'])).fetchone()[0] == 1

@@ -281,23 +281,6 @@ def import_media(db, path, meta, prepared, *, tier='bulk'):
     return image_id, 'skipped_existing' if image else 'imported'
 
 
-def finish_deduplication(image_id):
-    with connect(True) as db:
-        from .db import schedule_deduplication
-        schedule_deduplication(db, image_id)
-
-
-def recover_deduplications(stop):
-    with connect() as db:
-        pending = [r[0] for r in db.execute(sa.select(model.Task.id).where(
-            model.Task.kind == 'deduplicate', model.Task.status == 'running').order_by(model.Task.id))]
-    for image_id in pending:
-        if stop.is_set():
-            break
-        with connect(True) as db:
-            db.execute(sa.update(model.Task).where(model.Task.id == image_id).values(status='queued', finished_at=None))
-
-
 def pair_match(first, second, local, cached):
     def descriptor(row):
         return cached[row['id']][1] if row['id'] in cached else duplicate_index.features(row, local=local)

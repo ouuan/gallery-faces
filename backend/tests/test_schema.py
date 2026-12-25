@@ -104,9 +104,33 @@ def test_sparse_check_upgrade_preserves_reviews_and_recheck_progress():
                SELECT 1,i,2,false,'2030-01-01 UTC' FROM generate_series(7,10) i""")
         command.upgrade(cfg, 'head')
         assert sql('SELECT b FROM duplicate_checks ORDER BY b').scalars().all() == [2,5,6,8,9]
-        assert sql('SELECT version,completed FROM duplicate_recheck_progress').all() == [(2,1)]
+        assert sql("SELECT (payload->>'version')::bigint,done FROM tasks WHERE kind='duplicate_recheck'").all() == [(2,1)]
         assert sql('SELECT b,retry_at IS NOT NULL FROM duplicate_rechecks ORDER BY b').all() == [
             (2,False),(3,False),(4,True),(6,False),(8,True),(9,True),(10,True)]
+
+
+def test_deduplication_queue_upgrade_and_downgrade():
+    with postgres_schema(), engine().begin() as connection:
+        cfg = config(connection)
+        command.downgrade(cfg, '0025')
+        sql = connection.exec_driver_sql
+        sql('INSERT INTO duplicate_groups(id) VALUES (1)')
+        sql("""INSERT INTO images(id,sha256,width,height,group_id)
+               SELECT i,sha256(convert_to(i::text,'UTF8')),10,10,1 FROM generate_series(1,3) i""")
+        sql('INSERT INTO pending_deduplications VALUES (1),(2)')
+        sql("""INSERT INTO duplicate_backfill(image_id,retry_at) VALUES (2,'2030-01-01 UTC'),(3,NULL)""")
+        sql('INSERT INTO duplicate_rechecks(a,b,version) VALUES (1,2,13)')
+        sql('INSERT INTO duplicate_recheck_progress VALUES (13,4)')
+        command.upgrade(cfg, 'head')
+        assert sql("""SELECT image_id,tier,download_after IS NOT NULL FROM tasks
+                      WHERE subtype='deduplicate' ORDER BY image_id""").all() == [
+            (1, 'bulk', False), (2, 'bulk', True), (3, 'maintenance', False)]
+        assert sql("SELECT status,done,total FROM tasks WHERE subtype='duplicate_recheck'").one() == ('queued',4,5)
+        command.downgrade(cfg, '0025')
+        assert sql('SELECT image_id FROM pending_deduplications ORDER BY image_id').scalars().all() == [1,2]
+        assert sql("""SELECT image_id,retry_at='2030-01-01 UTC' FROM duplicate_backfill ORDER BY image_id""").all() == [
+            (2,True), (3,None)]
+        assert sql('SELECT version,completed FROM duplicate_recheck_progress').one() == (13,4)
 
 
 def test_visual_words_upgrade_and_downgrade():

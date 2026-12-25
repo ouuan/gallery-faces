@@ -66,8 +66,13 @@ def test_io_origin_rotation_and_derived_work(client, ready_accounts, tmp_path, m
         fixture_sql(conn, "UPDATE tasks SET status='failed' WHERE id=%s", (task['id'],))
     retry = client.post(f"{api}/tasks/{task['id']}/retry").json()['task_id']
     assert (get_task(retry)['tier'], get_task(retry)['payload']) == ('scheduled', task['payload'])
-    assert worker.claim(('detect', 'rematch'))['id'] == highres
-    detect = worker.claim(('detect', 'rematch'))
+    compute = ('deduplicate', 'detect', 'rematch')
+    assert worker.claim(compute)['id'] == highres
+    duplicate = worker.claim(compute)
+    assert (duplicate['subtype'], duplicate['tier']) == ('deduplicate', 'scheduled')
+    worker.execute(duplicate)
+    detect = worker.claim(compute)
+    assert detect['image_id'] == duplicate['image_id']
     assert (detect['subtype'], detect['tier']) == ('auto', 'scheduled')
     monkeypatch.setattr(worker, 'Vision', lambda: SimpleNamespace(detect=lambda *args, **kw: [([1, 1, 5, 5], b'x')]))
     worker.execute(detect)
@@ -101,14 +106,9 @@ def test_directory_counts_visible_on_commit_and_imports_idempotently(client, tmp
     (directory / 'bad.png').touch()
     task_id = client.post('/api/v1/admin/import', json={'directory': '.'}).json()[0]['task_id']
     query = '/api/v1/admin/tasks?has_imported=true'
-    finish = importer.finish_deduplication
-    observed = []
-    def after_commit(image_id):
-        observed.extend(row['id'] for row in client.get(query + '&status=running').json()['items'])
-        finish(image_id)
-    monkeypatch.setattr(importer, 'finish_deduplication', after_commit)
     task = worker.claim(('import',))
     importer.import_file(photo, RAW, task_id=task_id)
+    assert [row['id'] for row in client.get(query + '&status=running').json()['items']] == [task_id]
     worker.recover_tasks()
     worker.execute(worker.claim(('import',)))
     failed = client.get(query + '&status=failed').json()
@@ -116,7 +116,7 @@ def test_directory_counts_visible_on_commit_and_imports_idempotently(client, tmp
     assert client.post(f'/api/v1/admin/tasks/{task_id}/retry').status_code == 200
     (directory / 'bad.png').unlink()
     worker.execute(worker.claim(('import',)))
-    assert observed == [task_id] * 3
+    assert client.get('/api/v1/admin/tasks?kind=deduplicate&status=queued').json()['total'] == 1
     result = get_task(task_id)['result']
     assert {key: result.get(key, 0) for key in ('imported', 'skipped_existing', 'skipped_trashed')} == {
         'imported': 1, 'skipped_existing': 0, 'skipped_trashed': 0}

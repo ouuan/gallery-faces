@@ -2844,7 +2844,7 @@ def duplicate_backfill_status(_: None = Depends(admin)):
     from .duplicate_backfill import recheck_progress
     from .duplicate_vision import VERSION
     with connect(snapshot=True) as db:
-        task_count = db.execute(sa.select(sa.func.count()).select_from(model.Task).where(model.Task.kind == 'duplicate_recheck')).scalar_one()
+        task_count = db.execute(sa.select(sa.func.count()).select_from(model.Task).where(model.Task.kind == 'duplicate_recheck')).fetchone()[0]
         outcomes = dict(
             db.execute(
                 sa.select(model.DuplicateCheck.outcome, sa.func.count())

@@ -25,6 +25,16 @@ def client(tmp_path, monkeypatch, database):
         yield client
 
 
+def run_deduplication(image_id, status='done'):
+    task = worker.claim(('deduplicate',))
+    assert task and task['image_id'] == image_id
+    worker.execute(task)
+    with db.connect() as conn:
+        row = conn.execute(sa.select(model.Task).where(model.Task.id == task['id'])).fetchone()
+    assert row['status'] == status, row['error']
+    return row
+
+
 def image(dbh, faces=True, date="2026-01-01T00:00:00Z", author="alice", group=None):
     group = (
         group or fixture_sql(dbh, "INSERT INTO duplicate_groups DEFAULT VALUES RETURNING id").fetchone()[0]

@@ -14,7 +14,7 @@ from PIL import Image
 
 from app import db, duplicate_stats, recognition, worker
 from app.schema import Person, RecognitionClaim, ReferenceImage, Task
-from test_workflows import client
+from test_workflows import client, run_deduplication
 
 
 def picture():
@@ -183,8 +183,10 @@ def test_public_duplicates(client, monkeypatch, tmp_path):
     def add(number, pixels):
         path = tmp_path / f'{number}.png'
         Image.fromarray(pixels).save(path)
-        return importer.import_file(path, {'category': 'twitter', 'tweet_id': str(number), 'num': 1,
-                                           'date': '2026-01-01', 'user': {'name': 'alice'}})
+        identifier = importer.import_file(path, {'category': 'twitter', 'tweet_id': str(number), 'num': 1,
+                                                'date': '2026-01-01', 'user': {'name': 'alice'}})
+        run_deduplication(identifier)
+        return identifier
 
     padded = add(1, np.pad(photo, ((20, 50), (10, 25), (0, 0)), constant_values=240))
     exact = add(2, photo)

@@ -25,8 +25,6 @@ TASK_SUBTYPE = """CASE kind
         ELSE coalesce(payload->>'trigger','monitor') END
     WHEN 'detect' THEN CASE WHEN payload->>'mode'='highres' THEN 'highres' ELSE 'auto' END
     WHEN 'rematch' THEN CASE WHEN (payload->>'refresh_all')::boolean THEN 'all_faces' ELSE 'unknown' END
-    WHEN 'deduplicate' THEN 'deduplicate'
-    WHEN 'duplicate_recheck' THEN 'duplicate_recheck'
     WHEN 'restore' THEN CASE WHEN payload->>'mode'='cache_restore' THEN 'cache_restore' ELSE 'trash_restore' END
     ELSE kind END"""
 

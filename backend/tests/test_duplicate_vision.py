@@ -2,7 +2,6 @@ from sqlalchemy import select
 from app.schema import Image as ImageRecord
 from postgres_fixture import fixture_sql
 from importlib import import_module
-import logging
 from types import SimpleNamespace
 import cv2
 import numpy as np
@@ -10,15 +9,17 @@ import pytest
 from PIL import Image, ImageCms
 from skimage import data
 
-from app import db, duplicate_backfill, duplicate_index, duplicate_vision, importer
-from test_workflows import client, image
+from app import db, duplicate_backfill, duplicate_index, duplicate_vision, importer, worker
+from test_workflows import client, run_deduplication, image
 
 
 def store(tmp_path, number, pixels):
     path = tmp_path / f'photo-{number}.png'
     Image.fromarray(pixels).save(path)
-    return importer.import_file(path, {'category': 'twitter', 'tweet_id': str(number), 'num': 1,
-                                      'user': {'name': 'alice'}})
+    identifier = importer.import_file(path, {'category': 'twitter', 'tweet_id': str(number), 'num': 1,
+                                          'user': {'name': 'alice'}})
+    run_deduplication(identifier)
+    return identifier
 
 
 @pytest.mark.parametrize('variant,decision,kind', [('crop', 'pending', 'crop'), ('pattern', 'pending', 'crop'),
@@ -97,10 +98,10 @@ def test_unexplained_local_change_retains_legacy_review(client, tmp_path):
         assert fixture_sql(connection, 'SELECT decision FROM duplicate_decisions WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'pending'
         fixture_sql(connection, 'DELETE FROM duplicate_checks WHERE a=%s AND b=%s', (first, second))
         fixture_sql(connection, 'UPDATE duplicate_decisions SET score=.99 WHERE a=%s AND b=%s', (first, second))
-        fixture_sql(connection, 'INSERT INTO duplicate_backfill(image_id) VALUES(%s)', (first,))
-    assert duplicate_backfill.step()
+        fixture_sql(connection, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)',
+                    (first, second, duplicate_vision.VERSION))
     db.init()
-    assert duplicate_backfill.step()
+    worker.execute(worker.claim(('duplicate_recheck',)))
     with db.connect() as connection:
         assert fixture_sql(connection, 'SELECT outcome FROM duplicate_checks WHERE a=%s AND b=%s', (first, second)).fetchone()[0] == 'updated'
     rows = client.get('/api/v1/admin/duplicates?decision=pending&detection=uncertain').json()
@@ -194,7 +195,7 @@ def test_negative_evidence_retention(client, monkeypatch, phash, stored, pending
                         VALUES(%s,%s,1,ARRAY['whole'],'pending')""", (a,b))
         fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)', (a,b,duplicate_vision.VERSION))
     monkeypatch.setattr(importer, 'pair_match', lambda *args: duplicate_vision.Match(['distinct']))
-    assert duplicate_backfill.recheck_step()
+    worker.execute(worker.claim(('duplicate_recheck',)))
     with db.connect() as conn:
         assert not fixture_sql(conn, 'SELECT 1 FROM duplicate_decisions').fetchone()
         assert bool(fixture_sql(conn, 'SELECT 1 FROM duplicate_checks').fetchone()) == stored
@@ -277,7 +278,7 @@ def test_distinct_rechecks(client):
         assert [row[0] for row in rows] == others[:2]
 
 
-def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
+def test_targeted_seed_and_worker_retry_progress(client, monkeypatch):
     with db.connect(True) as conn:
         a, *others = [image(conn) for _ in range(10)]
         states = [('pending', 0, None), (None, 5, 'distinct'), (None, 1, 'no_geometry'),
@@ -297,30 +298,49 @@ def test_targeted_seed_and_worker_retry_logs(client, monkeypatch, caplog):
         if second == others[1] and unavailable:
             raise FileNotFoundError(second)
     monkeypatch.setattr(importer, 'consider_pair', verify)
-    caplog.set_level(logging.INFO, logger=duplicate_backfill.__name__)
-    clock = 0
-    monkeypatch.setattr(duplicate_backfill, 'time', SimpleNamespace(monotonic=lambda: clock))
+    kinds = ('duplicate_recheck',)
+    task = worker.claim(kinds)
+    assert (task['tier'], task['total']) == ('maintenance', 4)
+    worker.execute(task)
+    assert worker.claim(kinds) is None
+    with db.connect(True) as conn:
+        assert duplicate_backfill.recheck_progress(conn) == dict(total=4, completed=3, pending=0, deferred=1)
+        fixture_sql(conn, 'UPDATE duplicate_rechecks SET retry_at=NULL')
+        fixture_sql(conn, 'UPDATE tasks SET download_after=NULL WHERE id=%s', (task['id'],))
+    unavailable = False
+    retry = worker.claim(kinds)
+    assert retry['id'] == task['id']
+    with db.connect() as conn:
+        assert duplicate_backfill.recheck_progress(conn) == dict(total=4, completed=3, pending=1, deferred=0)
+    worker.execute(retry)
+    with db.connect() as conn:
+        assert duplicate_backfill.recheck_progress(conn) == dict(total=4, completed=4, pending=0, deferred=0)
+        assert fixture_sql(conn, 'SELECT status FROM tasks WHERE id=%s', (task['id'],)).fetchone()[0] == 'done'
 
-    class Stop:
-        def is_set(self):
-            return any('recheck complete' in msg for msg in caplog.messages)
 
-        def wait(self, seconds):
-            nonlocal unavailable, clock
-            clock += seconds
-            if unavailable and any('waiting for retry' in msg for msg in caplog.messages):
-                unavailable = False
-                with db.connect(True) as conn:
-                    fixture_sql(conn, 'UPDATE duplicate_rechecks SET retry_at=NULL')
+def test_deferred_pair_does_not_delay_ready_recheck_batch(client, monkeypatch):
+    with db.connect(True) as conn:
+        first, *others = [image(conn) for _ in range(10)]
+        for second in others:
+            fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)',
+                        (first, second, duplicate_vision.VERSION))
 
-    duplicate_backfill.run(Stop())
-    messages = [msg for msg in caplog.messages if msg.startswith('Duplicate recheck')]
-    assert messages == [
-        f'Duplicate recheck starting version={duplicate_vision.VERSION} completed=0/4 pending=4 deferred=0',
-        f'Duplicate recheck waiting for retry version={duplicate_vision.VERSION} completed=3/4 pending=0 deferred=1',
-        f'Duplicate recheck resuming version={duplicate_vision.VERSION} completed=3/4 pending=1 deferred=0',
-        f'Duplicate recheck complete version={duplicate_vision.VERSION} completed=4/4 pending=0 deferred=0',
-    ]
+    def verify(a, b, *args, **kwargs):
+        if b == others[0]:
+            raise FileNotFoundError(b)
+
+    monkeypatch.setattr(importer, 'consider_pair', verify)
+    kinds = ('duplicate_recheck',)
+    task = worker.claim(kinds)
+    worker.execute(task)
+    progress = client.get('/api/v1/admin/duplicates/backfill').json()
+    assert progress['rechecks'] == dict(total=9, completed=7, pending=1, deferred=1)
+    next_batch = worker.claim(kinds)
+    assert next_batch['id'] == task['id']
+    worker.execute(next_batch)
+    assert worker.claim(kinds) is None
+    with db.connect() as conn:
+        assert duplicate_backfill.recheck_progress(conn) == dict(total=9, completed=8, pending=0, deferred=1)
 
 
 def test_registration_recovers_flipped_crop_without_changing_valid_fit():
@@ -431,20 +451,22 @@ def test_backfill_defers_and_resumes_using_local_original(client, tmp_path, monk
         fixture_sql(connection, 'DELETE FROM duplicate_checks')
         fixture_sql(connection, 'DELETE FROM duplicate_features')
         fixture_sql(connection, 'DELETE FROM duplicate_word_lists')
-        fixture_sql(connection, 'INSERT INTO duplicate_backfill(image_id) SELECT id FROM images')
+        fixture_sql(connection, "UPDATE tasks SET status='done' WHERE kind='detect'")
+        for identifier in (first, second):
+            db.schedule_deduplication(connection, identifier, tier='maintenance')
         row = connection.execute(select(ImageRecord).where(ImageRecord.id == second)).fetchone()
     monkeypatch.setattr(duplicate_index.media_cache, 'start_recovery', lambda *_: pytest.fail('background network fetch'))
     assert not (db.DATA / 'images' / row['filename']).exists()
     original = db.DATA / 'originals' / row['original_filename']
     original.rename(tmp_path / 'cold.png')
-    while duplicate_backfill.step():
-        pass
+    run_deduplication(first)
+    deferred = run_deduplication(second, 'queued')
+    assert deferred['download_after'] is not None
+    assert worker.claim(('deduplicate',)) is None
     with db.connect(True) as connection:
-        assert fixture_sql(connection, 'SELECT count(*) FROM duplicate_backfill WHERE retry_at IS NOT NULL').fetchone()[0] >= 1
-        fixture_sql(connection, 'UPDATE duplicate_backfill SET retry_at=NULL')
+        fixture_sql(connection, 'UPDATE tasks SET download_after=NULL WHERE id=%s', (deferred['id'],))
     (tmp_path / 'cold.png').rename(original)
-    while duplicate_backfill.step():
-        pass
+    assert run_deduplication(second)['id'] == deferred['id']
     result, = client.get('/api/v1/admin/duplicates?decision=pending').json()
     assert [result['a'], result['b']] == [first, second]
 

@@ -6,12 +6,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import threading
 
 import pytest
 from PIL import Image
 from app import db, importer, worker
-from test_workflows import client
+from test_workflows import client, run_deduplication
 
 RAW = {'category': 'twitter', 'tweet_id': '123', 'num': 1,
        'author': {'name': 'alice'}, 'date': '2026-01-01T00:00:00Z'}
@@ -99,42 +98,40 @@ def test_retry_repairs_legacy_partial_assets(client, tmp_path):
 
 def test_committed_import_resumes_deduplication_without_reimport(client, tmp_path):
     first = importer.import_file(source(tmp_path, 'first.png', 0), {**RAW, 'tweet_id': '122'})
+    run_deduplication(first)
     path = source(tmp_path)
     crash(tmp_path, f'''
 import os
 from pathlib import Path
-from app import db, importer
+from app import db, importer, worker
 db.init()
-importer.deduplicate = lambda _: os._exit(73)
+importer.deduplicate = lambda *args, **kwargs: os._exit(73)
 importer.import_file(Path({str(path)!r}), {RAW!r})
+worker.execute(worker.claim(('deduplicate',)))
 ''')
     db.init()
     with db.connect() as conn:
         assert fixture_sql(conn, 'SELECT count(*) FROM images').fetchone()[0] == 2
-        assert fixture_sql(conn, 'SELECT count(*) FROM pending_deduplications').fetchone()[0] == 1
-    importer.recover_deduplications(threading.Event())
+        task_id, second = fixture_sql(conn, "SELECT id,image_id FROM tasks WHERE kind='deduplicate' AND status='running'").fetchone()
+    worker.recover_tasks()
+    assert run_deduplication(second)['id'] == task_id
     with db.connect() as conn:
         assert fixture_sql(conn, 'SELECT count(DISTINCT group_id) FROM images').fetchone()[0] == 1
-        assert fixture_sql(conn, 'SELECT count(*) FROM pending_deduplications').fetchone()[0] == 0
         assert fixture_sql(conn, 'SELECT decision FROM duplicate_decisions WHERE a=%s', (first,)).fetchone()[0] == 'auto'
-    importer.recover_deduplications(threading.Event())
+    worker.recover_tasks()
+    assert worker.claim(('deduplicate',)) is None
 
 
 def test_failed_deduplication_remains_retryable(client, tmp_path, monkeypatch):
-    path = source(tmp_path)
-    original = importer.deduplicate
-    def fail(_):
+    def fail(*args, **kwargs):
         raise OSError('temporary failure')
-    monkeypatch.setattr(importer, 'deduplicate', fail)
-    with pytest.raises(OSError):
-        importer.import_file(path, RAW)
-    importer.recover_deduplications(threading.Event())
-    with db.connect() as conn:
-        assert fixture_sql(conn, 'SELECT count(*) FROM pending_deduplications').fetchone()[0] == 1
-    monkeypatch.setattr(importer, 'deduplicate', original)
-    importer.import_file(path, RAW)
-    with db.connect() as conn:
-        assert fixture_sql(conn, 'SELECT count(*) FROM pending_deduplications').fetchone()[0] == 0
+    with monkeypatch.context() as patch:
+        patch.setattr(importer, 'deduplicate', fail)
+        identifier = importer.import_file(source(tmp_path), RAW)
+        task = run_deduplication(identifier, 'failed')
+    assert task['error'] == 'OSError'
+    assert client.post(f"/api/v1/admin/tasks/{task['id']}/retry").is_success
+    assert run_deduplication(identifier)['id'] == task['id']
 
 
 def test_crashed_restore_cleanup(client, tmp_path, monkeypatch):

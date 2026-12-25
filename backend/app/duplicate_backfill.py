@@ -4,7 +4,7 @@ import logging
 import sqlalchemy as sa
 
 from . import schema as model
-from . import db as storage, duplicate_index, importer
+from . import db as storage, importer
 from .media_cache import Unavailable
 from .duplicate_vision import VERSION, rect_matrix
 
@@ -14,7 +14,7 @@ jobs = model.DuplicateRecheck
 
 
 def ensure_recheck_task(db):
-    pending = db.execute(sa.select(sa.func.count()).select_from(jobs).where(jobs.version == VERSION)).scalar_one()
+    pending = db.execute(sa.select(sa.func.count()).select_from(jobs).where(jobs.version == VERSION)).fetchone()[0]
     if not pending:
         return None
     active = db.execute(sa.select(model.Task.id).where(
@@ -41,10 +41,12 @@ def execute_recheck_task(task):
                 finished_at=sa.func.statement_timestamp(), result={'completed': completed},
             ))
         else:
+            waiting = progress['pending'] == 0
+            retry_at = sa.select(sa.func.min(jobs.retry_at)).where(jobs.version == VERSION).scalar_subquery()
             db.execute(sa.update(model.Task).where(model.Task.id == task['id']).values(
-                status='queued', stage='等待复查重试' if progress['deferred'] else '继续复查',
+                status='queued', stage='等待复查重试' if waiting else '继续复查',
                 done=completed, total=progress['total'], finished_at=None,
-                download_after=sa.func.statement_timestamp() + sa.text("interval '1 hour'") if progress['deferred'] else None,
+                download_after=retry_at if waiting else None,
             ))
 
 
@@ -53,8 +55,8 @@ def recheck_progress(db):
     task = sa.select(model.Task.done, model.Task.total).where(
         model.Task.kind == 'duplicate_recheck', model.Task.payload['version'].as_integer() == VERSION,
     ).order_by(model.Task.id.desc()).limit(1).subquery()
-    completed = sa.func.coalesce(sa.select(task.c.done), 0)
-    total = sa.func.coalesce(sa.select(task.c.total), sa.func.count() + completed)
+    completed = sa.func.coalesce(sa.select(task.c.done).scalar_subquery(), 0)
+    total = sa.func.coalesce(sa.select(task.c.total).scalar_subquery(), sa.func.count() + completed)
     return dict(db.execute(sa.select(total.label('total'), completed.label('completed'),
         sa.func.count().filter(sa.or_(jobs.retry_at.is_(None), ~deferred)).label('pending'),
         sa.func.count().filter(deferred).label('deferred')).where(jobs.version == VERSION)).fetchone())
@@ -119,7 +121,7 @@ def alignment_step():
 def run(stop):
     while not stop.is_set():
         try:
-            worked = duplicate_index.compress_batch() or alignment_step()
+            worked = alignment_step()
         except Exception:
             logger.exception('Could not advance duplicate maintenance')
             worked = False
