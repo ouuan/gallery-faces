@@ -839,6 +839,10 @@ Index('image_trash', Image.trashed_at, Image.id, postgresql_where=text('trashed_
 Index('one_active_monitor', text("((payload->>'monitor_id')::bigint)"), unique=True, postgresql_where=text("kind='monitor' AND status IN ('queued','running') AND NOT cancel_requested"), _table=Task.__table__)
 Index('one_active_rematch', Task.image_id, unique=True, postgresql_where=text("kind='rematch' AND status IN ('queued','running')"), _table=Task.__table__)
 Index('one_active_deduplicate', Task.image_id, unique=True, postgresql_where=text("kind='deduplicate' AND status IN ('queued','running')"), _table=Task.__table__)
+Index('one_active_recheck', text("(payload->>'version')"), unique=True,
+      postgresql_where=text("kind='duplicate_recheck' AND status IN ('queued','running')"), _table=Task.__table__)
+Index('recheck_history', text("(payload->>'version')"), Task.id,
+      postgresql_where=text("kind='duplicate_recheck'"), _table=Task.__table__)
 Index('one_active_restore', Task.image_id, unique=True, postgresql_where=text("kind='restore' AND status IN ('queued','running')"), _table=Task.__table__)
 Index('post_account', Post.platform, text('lower(author)'), _table=Post.__table__)
 Index('post_date', Post.published_at, Post.id, _table=Post.__table__)

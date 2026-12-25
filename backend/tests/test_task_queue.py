@@ -137,3 +137,20 @@ def test_filter_unions_intersections_count_and_page(client):
     for page, kind in [(1, 'download'), (2, 'monitor'), (3, 'monitor')]:
         data = client.get(query + f'&page={page}').json()
         assert (data['page'], data['total'], [row['kind'] for row in data['items']]) == (min(page, 2), 2, [kind])
+
+
+def test_cancelled_recheck_requires_explicit_retry(client):
+    from app import duplicate_backfill, duplicate_vision
+    with db.connect(True) as conn:
+        a, b = image(conn), image(conn)
+        fixture_sql(conn, 'INSERT INTO duplicate_rechecks(a,b,version) VALUES(%s,%s,%s)', (a,b,duplicate_vision.VERSION))
+        identifier = duplicate_backfill.ensure_recheck_task(conn)
+    url = f'/api/v1/admin/tasks/{identifier}'
+    assert client.post(url + '/cancel').is_success
+    assert worker.claim(('duplicate_recheck',)) is None
+    with db.connect() as conn:
+        assert duplicate_backfill.ensure_recheck_task(conn) == identifier
+        assert fixture_sql(conn, 'SELECT count(*) FROM duplicate_rechecks').fetchone()[0] == 1
+    assert client.post(url + '/retry').is_success
+    assert worker.claim(('duplicate_recheck',))['id'] == identifier
+    assert worker.claim(('duplicate_recheck',)) is None

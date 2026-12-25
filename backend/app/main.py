@@ -2556,6 +2556,11 @@ def task_action(
         if action == "cancel":
             downloads.cancel_tasks(db, model.Task.id == task_id)
         elif row["status"] in ("failed", "cancelled"):
+            if row['kind'] == 'duplicate_recheck':
+                from .duplicate_backfill import current_recheck
+                latest = db.execute(current_recheck().with_for_update()).fetchone()
+                if not latest or latest['id'] != task_id or latest['status'] not in ('failed', 'cancelled'):
+                    fail('只能重试当前算法版本的最新失败或已取消复查任务', 409)
             if row['kind'] == 'recognition':
                 fail('图片不保留，请重新上传', 409)
             if row['subtype'] == 'cache_restore':

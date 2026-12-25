@@ -283,3 +283,16 @@ def test_retired_migration_indexes():
         assert present() == indexes
         command.upgrade(cfg, 'head')
         assert not present()
+
+
+def test_recheck_upgrade_retires_duplicate_jobs():
+    with postgres_schema(), engine().begin() as connection:
+        cfg = config(connection)
+        command.downgrade(cfg, '0026')
+        sql = connection.exec_driver_sql
+        submit = """INSERT INTO tasks(kind,payload) VALUES ('duplicate_recheck','{"version":13}')
+                    ON CONFLICT DO NOTHING RETURNING id"""
+        first, second = sql(submit).scalar_one(), sql(submit).scalar_one()
+        command.upgrade(cfg, 'head')
+        assert sql('SELECT id,status FROM tasks ORDER BY id').all() == [(first,'cancelled'),(second,'queued')]
+        assert sql(submit).first() is None

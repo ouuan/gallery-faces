@@ -2,6 +2,7 @@ from datetime import timedelta
 import logging
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
 
 from . import schema as model
 from . import db as storage, importer
@@ -13,19 +14,23 @@ logger = logging.getLogger(__name__)
 jobs = model.DuplicateRecheck
 
 
+def current_recheck():
+    return sa.select(model.Task).where(
+        model.Task.kind == 'duplicate_recheck', model.Task.payload['version'].astext == str(VERSION),
+    ).order_by(model.Task.id.desc()).limit(1)
+
+
 def ensure_recheck_task(db):
-    pending = db.execute(sa.select(sa.func.count()).select_from(jobs).where(jobs.version == VERSION)).fetchone()[0]
+    existing = db.execute(current_recheck()).fetchone()
+    if existing:
+        return existing['id']
+    pending = db.connection.scalar(sa.select(sa.func.count()).select_from(jobs).where(jobs.version == VERSION))
     if not pending:
         return None
-    active = db.execute(sa.select(model.Task.id).where(
-        model.Task.kind == 'duplicate_recheck', model.Task.payload['version'].as_integer() == VERSION,
-        model.Task.status.in_(['queued', 'running']),
-    ).limit(1)).fetchone()
-    if active:
-        return active[0]
-    return db.execute(sa.insert(model.Task).values(
+    created = db.connection.scalar(insert(model.Task).values(
         kind='duplicate_recheck', payload={'version': VERSION}, tier='maintenance', total=pending,
-    ).returning(model.Task.id)).fetchone()[0]
+    ).on_conflict_do_nothing().returning(model.Task.id))
+    return created or db.execute(current_recheck()).fetchone()['id']
 
 
 def execute_recheck_task(task):
@@ -52,9 +57,7 @@ def execute_recheck_task(task):
 
 def recheck_progress(db):
     deferred = jobs.retry_at > sa.func.statement_timestamp()
-    task = sa.select(model.Task.done, model.Task.total).where(
-        model.Task.kind == 'duplicate_recheck', model.Task.payload['version'].as_integer() == VERSION,
-    ).order_by(model.Task.id.desc()).limit(1).subquery()
+    task = current_recheck().with_only_columns(model.Task.done, model.Task.total).subquery()
     completed = sa.func.coalesce(sa.select(task.c.done).scalar_subquery(), 0)
     total = sa.func.coalesce(sa.select(task.c.total).scalar_subquery(), sa.func.count() + completed)
     return dict(db.execute(sa.select(total.label('total'), completed.label('completed'),
